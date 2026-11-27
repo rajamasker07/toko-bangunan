@@ -33,3 +33,9 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+# Expo / Mobile (CNG generated native folders)
+mobile/.expo/
+mobile/android/
+mobile/ios/
+mobile/web-build/

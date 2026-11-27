@@ -11,7 +11,10 @@
     "release:dry": "node scripts/release.mjs patch --dry-run",
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
+    "dev:mobile": "npm --prefix mobile run start",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
-    "test:version": "npm --prefix backend run test:version"
+    "typecheck:mobile": "npm --prefix mobile run typecheck",
+    "test:version": "npm --prefix backend run test:version",
+    "test:mobile": "npm --prefix mobile run test:foundation"
   }
 }
