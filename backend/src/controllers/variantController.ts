@@ -44,11 +44,11 @@ export class VariantController {
 
   static async updateVariant(req: Request, res: Response) {
     try {
-      const id = String(req.params.id);
+      const id = String(req.params.id ?? '').trim();
       const variant = await VariantService.updateVariant(id, req.body);
       res.json({ success: true, data: variant, message: 'Varian berhasil diperbarui' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, message: error.message });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
     }
   }
 

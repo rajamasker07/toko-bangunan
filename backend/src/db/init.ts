@@ -1003,6 +1003,73 @@ export async function initializeDatabase() {
     `);
     await client.query('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP;');
 
+    // 8f. Goods Receipts (Penerimaan Barang per Nota/Truk Supplier — Issue #15)
+    //     Terpisah dari HPP/nominal hutang agar staf gudang dapat memproses penerimaan
+    //     parsial maupun penolakan barang rusak langsung di truk tanpa memotong stok rak.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS goods_receipts (
+        id UUID PRIMARY KEY,
+        receipt_code VARCHAR(50) UNIQUE NOT NULL,
+        supplier_id UUID NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+        supplier_invoice_id UUID REFERENCES supplier_invoices(id) ON DELETE SET NULL,
+        delivery_note_no VARCHAR(100),
+        purchase_order_no VARCHAR(100),
+        driver_name VARCHAR(150),
+        vehicle_plate VARCHAR(50),
+        status VARCHAR(30) DEFAULT 'PENDING' NOT NULL,
+        notes TEXT,
+        received_at TIMESTAMPTZ,
+        completed_at TIMESTAMPTZ,
+        closed_at TIMESTAMPTZ,
+        cancelled_at TIMESTAMPTZ,
+        cancel_reason TEXT,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_supplier ON goods_receipts(supplier_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_status ON goods_receipts(status);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_created ON goods_receipts(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_code_upper
+        ON goods_receipts (UPPER(BTRIM(receipt_code)));
+
+      CREATE TABLE IF NOT EXISTS goods_receipt_items (
+        id UUID PRIMARY KEY,
+        goods_receipt_id UUID NOT NULL REFERENCES goods_receipts(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id),
+        variant_id UUID NOT NULL REFERENCES product_variants(id),
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(12, 4) DEFAULT 1 NOT NULL,
+        qty_expected_unit NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_expected_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_received_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_rejected_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        rejection_reason TEXT,
+        notes TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_receipt ON goods_receipt_items(goods_receipt_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_variant ON goods_receipt_items(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_product ON goods_receipt_items(product_id);
+
+      CREATE TABLE IF NOT EXISTS goods_receipt_events (
+        id UUID PRIMARY KEY,
+        goods_receipt_id UUID NOT NULL REFERENCES goods_receipts(id) ON DELETE CASCADE,
+        driver_name VARCHAR(150),
+        vehicle_plate VARCHAR(50),
+        delivery_note_no VARCHAR(100),
+        notes TEXT,
+        received_by VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        items JSONB NOT NULL,
+        received_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_receipt ON goods_receipt_events(goods_receipt_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_date ON goods_receipt_events(received_at DESC);
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

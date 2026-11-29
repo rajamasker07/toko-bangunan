@@ -440,3 +440,210 @@ export interface DashboardSummaryPayload {
   recent_movements: StockMovementItem[];
   low_stock_items: DashboardLowStockItem[];
 }
+
+// ==========================================
+// Issue #15 & #10: Goods Receipt & Quick Bind Barcode Types
+// ==========================================
+
+export interface SupplierOptionItem {
+  id: string;
+  name: string;
+  code: string | null;
+  contact_person: string | null;
+  phone: string | null;
+  city: string | null;
+  is_active: boolean;
+  product_count?: number;
+  active_sales_count?: number;
+}
+
+export interface UpdateVariantRequest {
+  variant_name?: string;
+  sku?: string;
+  barcode?: string | null;
+  min_stock?: number;
+  is_active?: boolean;
+  attributes?: Record<string, string>;
+}
+
+export interface UpdateVariantResponse {
+  id: string;
+  product_id: string;
+  variant_name: string;
+  sku: string;
+  barcode: string | null;
+  current_stock: number | string;
+  reserved_stock: number | string;
+  min_stock: number | string;
+  is_active: boolean;
+  product_barcode_synced?: boolean;
+}
+
+export type GoodsReceiptStatus =
+  | 'PENDING'
+  | 'PARTIAL'
+  | 'COMPLETED'
+  | 'CLOSED_PARTIAL'
+  | 'CANCELLED';
+
+export interface GoodsReceiptSummaryStats {
+  active_count: number;
+  pending_count: number;
+  partial_count: number;
+  completed_today_count: number;
+  with_rejection_count: number;
+}
+
+export interface GoodsReceiptItemRecord {
+  id: string;
+  goods_receipt_id?: string;
+  product_id: string;
+  product_name: string;
+  product_has_variants?: boolean;
+  product_barcode?: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku?: string;
+  barcode: string | null;
+  effective_barcode?: string | null;
+  current_stock?: number | string;
+  unit_name: string;
+  conversion_factor: number | string;
+  base_unit_name: string;
+  qty_expected_unit: number | string;
+  qty_expected_base: number | string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  remaining_base: number | string;
+  rejection_reason: string | null;
+  notes?: string | null;
+  units?: VariantUnitItem[];
+}
+
+export interface GoodsReceiptEventItemRecord {
+  item_id: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  unit_name: string;
+  base_unit_name: string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  rejection_reason?: string | null;
+  remaining_base_after: number | string;
+  stock_movement_id?: string | null;
+}
+
+export interface GoodsReceiptEventRecord {
+  id: string;
+  goods_receipt_id: string;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  delivery_note_no: string | null;
+  notes: string | null;
+  received_by: string;
+  user_id?: string | null;
+  received_by_username?: string | null;
+  items: GoodsReceiptEventItemRecord[];
+  received_at: string;
+}
+
+export interface GoodsReceiptDetailPayload {
+  id: string;
+  receipt_code: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_code?: string | null;
+  supplier_phone?: string | null;
+  supplier_contact_person?: string | null;
+  supplier_invoice_id?: string | null;
+  supplier_invoice_number?: string | null;
+  delivery_note_no: string | null;
+  purchase_order_no: string | null;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  status: GoodsReceiptStatus;
+  notes: string | null;
+  received_at: string | null;
+  completed_at: string | null;
+  closed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  user_id: string | null;
+  created_by: string;
+  created_by_username?: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count?: number;
+  total_expected_base: number | string;
+  total_received_base: number | string;
+  total_rejected_base: number | string;
+  total_remaining_base: number | string;
+  items: GoodsReceiptItemRecord[];
+  events?: GoodsReceiptEventRecord[];
+  active_sales?: SupplierSalesItem[];
+}
+
+export interface GoodsReceiptListFilters {
+  status?: string;
+  supplierId?: string;
+  hasRejection?: boolean;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface GoodsReceiptListResponse {
+  total: number;
+  items: GoodsReceiptDetailPayload[];
+}
+
+export interface CreateGoodsReceiptItemInput {
+  variant_id: string;
+  unit_name?: string;
+  conversion_factor?: number;
+  qty_expected_unit?: number;
+  qty_expected_base?: number;
+  qty_received_base?: number;
+  qty_rejected_base?: number;
+  rejection_reason?: string;
+  notes?: string;
+}
+
+export interface CreateGoodsReceiptRequest {
+  supplier_id: string;
+  supplier_invoice_id?: string;
+  delivery_note_no?: string;
+  purchase_order_no?: string;
+  driver_name?: string;
+  vehicle_plate?: string;
+  notes?: string;
+  items: CreateGoodsReceiptItemInput[];
+}
+
+export interface ReceiveGoodsReceiptItemInput {
+  item_id: string;
+  qty_received_base: number;
+  qty_rejected_base: number;
+  rejection_reason?: string;
+  notes?: string;
+}
+
+export interface ReceiveGoodsReceiptRequest {
+  items: ReceiveGoodsReceiptItemInput[];
+  driver_name?: string;
+  vehicle_plate?: string;
+  delivery_note_no?: string;
+  notes?: string;
+  allow_over_receive?: boolean;
+}
+
+export interface AddGoodsReceiptItemRequest {
+  variant_id: string;
+  unit_name?: string;
+  conversion_factor?: number;
+  qty_expected_unit?: number;
+  qty_expected_base?: number;
+  notes?: string;
+}

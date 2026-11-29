@@ -59,6 +59,16 @@ export default function HomeDashboardScreen() {
     enabled: canReadReservations,
   });
 
+  const {
+    data: grSummary,
+    isFetching: grFetching,
+    refetch: refetchGrSummary,
+  } = useQuery({
+    queryKey: ['goods-receipts-summary'],
+    queryFn: () => mobileApi.getGoodsReceiptSummary(),
+    enabled: canReadMovements,
+  });
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -66,6 +76,7 @@ export default function HomeDashboardScreen() {
   const handleRefresh = () => {
     if (canReadDashboard) void refetchSummary();
     if (canReadReservations) void refetchAlerts();
+    if (canReadMovements) void refetchGrSummary();
   };
 
   return (
@@ -74,7 +85,7 @@ export default function HomeDashboardScreen() {
       contentContainerStyle={styles.content}
       refreshControl={
         <RefreshControl
-          refreshing={(summaryFetching || alertsFetching) && !summaryLoading}
+          refreshing={(summaryFetching || alertsFetching || grFetching) && !summaryLoading}
           onRefresh={handleRefresh}
           tintColor={colors.primary}
         />
@@ -371,6 +382,19 @@ export default function HomeDashboardScreen() {
               icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
             />
           </View>
+          {canReadMovements ? (
+            <FieldButton
+              label={
+                (grSummary?.active_count ?? 0) > 0
+                  ? `Penerimaan Truk / Nota (${grSummary?.active_count} Aktif)`
+                  : 'Penerimaan Truk / Nota Supplier'
+              }
+              variant="success"
+              compact
+              onPress={() => router.push('/receiving' as any)}
+              icon={<Ionicons name="cube-outline" size={18} color="#ffffff" />}
+            />
+          ) : null}
           {canReadMovements ? (
             <FieldButton
               label="Riwayat Audit Mutasi Stok"

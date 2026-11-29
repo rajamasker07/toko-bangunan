@@ -1,6 +1,7 @@
 import { SECURE_KEYS, secureStorage } from '../storage/secureStorage';
 import { preferencesStore } from '../storage/preferences';
 import type {
+  AddGoodsReceiptItemRequest,
   AdjustStockRequest,
   AdjustStockResponse,
   AuthMePayload,
@@ -9,17 +10,26 @@ import type {
   BrandItem,
   CatalogProductItem,
   CategoryTreeNode,
+  CreateGoodsReceiptRequest,
   DashboardSummaryPayload,
+  GoodsReceiptDetailPayload,
+  GoodsReceiptListFilters,
+  GoodsReceiptListResponse,
+  GoodsReceiptSummaryStats,
   PickupReservationRequest,
   ProductListFilters,
+  ReceiveGoodsReceiptRequest,
   ReservationAlertStats,
   ReservationDetailPayload,
   ReservationListFilters,
   ReservationListResponse,
   StockMovementsFilters,
   StockMovementsListResponse,
+  SupplierOptionItem,
   SupplierSalesItem,
   SystemVersionPayload,
+  UpdateVariantRequest,
+  UpdateVariantResponse,
   VariantDetailPayload,
 } from '../types';
 
@@ -450,6 +460,32 @@ export function buildReservationsQueryString(filters?: ReservationListFilters): 
   return qs ? `?${qs}` : '';
 }
 
+export function buildGoodsReceiptsQueryString(filters?: GoodsReceiptListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') {
+    params.set('status', filters.status);
+  }
+  if (filters.supplierId) {
+    params.set('supplierId', filters.supplierId);
+  }
+  if (typeof filters.hasRejection === 'boolean') {
+    params.set('hasRejection', String(filters.hasRejection));
+  }
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -539,6 +575,82 @@ export const mobileApi = {
         method: 'POST',
         idempotencyKey,
         body: JSON.stringify(payload),
+      }
+    ),
+
+  // Issue #15 & #10: Goods Receipt & Quick Bind Barcode endpoints
+  getSuppliers: (params?: { search?: string; isActive?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (typeof params?.isActive === 'boolean') qs.set('isActive', String(params.isActive));
+    const qStr = qs.toString();
+    return fetchJson<SupplierOptionItem[]>(`/suppliers${qStr ? `?${qStr}` : ''}`);
+  },
+
+  updateVariant: (variantId: string, payload: UpdateVariantRequest) =>
+    fetchJson<UpdateVariantResponse>(`/variants/${encodeURIComponent(variantId.trim())}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getGoodsReceiptSummary: () =>
+    fetchJson<GoodsReceiptSummaryStats>('/goods-receipts/summary'),
+
+  getGoodsReceipts: (filters?: GoodsReceiptListFilters) =>
+    fetchJson<GoodsReceiptListResponse>(
+      `/goods-receipts${buildGoodsReceiptsQueryString(filters)}`
+    ),
+
+  getGoodsReceiptById: (idOrCode: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(idOrCode.trim())}`
+    ),
+
+  createGoodsReceipt: (payload: CreateGoodsReceiptRequest, idempotencyKey: string) =>
+    fetchJson<GoodsReceiptDetailPayload>('/goods-receipts', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  receiveGoodsReceipt: (
+    receiptId: string,
+    payload: ReceiveGoodsReceiptRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/receive`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  addGoodsReceiptItem: (receiptId: string, payload: AddGoodsReceiptItemRequest) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  closePartialGoodsReceipt: (receiptId: string, notes: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/close-partial`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }
+    ),
+
+  cancelGoodsReceipt: (receiptId: string, reason: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
       }
     ),
 };

@@ -22,6 +22,7 @@ import {
   StockOperationModal,
   type StockOperationTab,
 } from '../../src/components/operations/StockOperationModal';
+import { QuickBindBarcodeModal } from '../../src/components/operations/QuickBindBarcodeModal';
 import { SupplierSalesSheet } from '../../src/components/operations/SupplierSalesSheet';
 import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
 import { FieldButton } from '../../src/components/ui/FieldButton';
@@ -41,6 +42,7 @@ export default function VariantDetailScreen() {
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [stockModalTab, setStockModalTab] = useState<StockOperationTab>('inbound');
   const [salesSheetOpen, setSalesSheetOpen] = useState(false);
+  const [bindBarcodeOpen, setBindBarcodeOpen] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   useWarehouseKeepAwake('variant-detail-screen', true);
@@ -126,6 +128,7 @@ export default function VariantDetailScreen() {
       : colors.successBorder;
 
   const canAdjustStock = can('stock:adjust');
+  const canUpdateProduct = can('products:update');
   const canReadSuppliers = can('suppliers:read');
   const hasSupplier = Boolean(data.product.supplier_id);
   const recentMovements = variantMovementsRes?.items || [];
@@ -354,8 +357,8 @@ export default function VariantDetailScreen() {
           </View>
         ) : null}
 
-        {/* 3. Operational Field Actions (B1 Inbound Restock + WA Sales, D1 Opname/Rusak/Retur) */}
-        {canAdjustStock || (canReadSuppliers && hasSupplier) ? (
+        {/* 3. Operational Field Actions (B1 Inbound Restock + WA Sales, B2 Quick Bind Barcode, D1 Opname/Rusak/Retur) */}
+        {canAdjustStock || canUpdateProduct || (canReadSuppliers && hasSupplier) ? (
           <View
             style={[
               styles.card,
@@ -388,6 +391,23 @@ export default function VariantDetailScreen() {
                   icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
                 />
               </View>
+            ) : null}
+
+            {canUpdateProduct ? (
+              <FieldButton
+                label={
+                  data.barcode || data.product.barcode
+                    ? `Ubah Barcode (${data.barcode || data.product.barcode})`
+                    : 'Quick Bind Barcode Kemasan Baru'
+                }
+                variant="secondary"
+                compact
+                onPress={() => {
+                  setSuccessToast(null);
+                  setBindBarcodeOpen(true);
+                }}
+                icon={<Ionicons name="barcode-outline" size={18} color={colors.text} />}
+              />
             ) : null}
 
             {canReadSuppliers && hasSupplier ? (
@@ -498,6 +518,25 @@ export default function VariantDetailScreen() {
           variantName={data.variant_name}
           currentStockText={`${formatQty(currentStock)} ${baseUnitName}`}
           onClose={() => setSalesSheetOpen(false)}
+        />
+      ) : null}
+
+      {canUpdateProduct ? (
+        <QuickBindBarcodeModal
+          visible={bindBarcodeOpen}
+          onClose={() => setBindBarcodeOpen(false)}
+          variantId={data.id}
+          productName={data.product.name}
+          variantName={data.variant_name}
+          currentBarcode={data.barcode || data.product.barcode}
+          onBoundSuccess={({ barcode, productBarcodeSynced }) => {
+            setSuccessToast(
+              barcode
+                ? `Barcode "${barcode}" berhasil ditautkan ke ${data.variant_name}${productBarcodeSynced ? ' & tersinkron ke produk induk' : ''}.`
+                : `Barcode varian ${data.variant_name} dikosongkan.`
+            );
+            void refetch();
+          }}
         />
       ) : null}
     </View>

@@ -131,6 +131,33 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="receiving/index"
+          options={{
+            headerShown: true,
+            title: 'Penerimaan Truk (Goods Receipt)',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="receiving/create"
+          options={{
+            headerShown: true,
+            title: 'Terima Truk / Nota Baru',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="receiving/[id]"
+          options={{
+            headerShown: true,
+            title: 'Bongkar & Verifikasi Truk',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}
