@@ -1,14 +1,24 @@
 import { SECURE_KEYS, secureStorage } from '../storage/secureStorage';
 import { preferencesStore } from '../storage/preferences';
 import type {
+  AdjustStockRequest,
+  AdjustStockResponse,
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
   BrandItem,
   CatalogProductItem,
   CategoryTreeNode,
+  DashboardSummaryPayload,
+  PickupReservationRequest,
   ProductListFilters,
+  ReservationAlertStats,
   ReservationDetailPayload,
+  ReservationListFilters,
+  ReservationListResponse,
+  StockMovementsFilters,
+  StockMovementsListResponse,
+  SupplierSalesItem,
   SystemVersionPayload,
   VariantDetailPayload,
 } from '../types';
@@ -403,6 +413,43 @@ export function buildProductsQueryString(filters?: ProductListFilters): string {
   return qs ? `?${qs}` : '';
 }
 
+export function buildMovementsQueryString(filters?: StockMovementsFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.variantId) params.set('variantId', filters.variantId);
+  if (filters.productId) params.set('productId', filters.productId);
+  if (filters.type && filters.type !== 'ALL') params.set('type', filters.type);
+  const q = filters.search?.trim();
+  if (q) params.set('search', q);
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildReservationsQueryString(filters?: ReservationListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
+  const q = filters.search?.trim();
+  if (q) params.set('search', q);
+  if (filters.deadlineStatus && filters.deadlineStatus !== 'all') {
+    params.set('deadlineStatus', filters.deadlineStatus);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -457,4 +504,41 @@ export const mobileApi = {
   getCategoriesTree: () => fetchJson<CategoryTreeNode[]>('/categories?tree=true'),
 
   getBrands: () => fetchJson<BrandItem[]>('/brands'),
+
+  // Issue #14 Core Warehouse Operations endpoints
+  getDashboardSummary: () => fetchJson<DashboardSummaryPayload>('/dashboard/summary'),
+
+  adjustStock: (payload: AdjustStockRequest, idempotencyKey: string) =>
+    fetchJson<AdjustStockResponse>('/stock/adjust', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  getStockMovements: (filters?: StockMovementsFilters) =>
+    fetchJson<StockMovementsListResponse>(`/stock/movements${buildMovementsQueryString(filters)}`),
+
+  getSupplierSales: (supplierId: string, activeOnly = true) =>
+    fetchJson<SupplierSalesItem[]>(
+      `/suppliers/${encodeURIComponent(supplierId.trim())}/sales${activeOnly ? '?isActive=true' : ''}`
+    ),
+
+  getReservations: (filters?: ReservationListFilters) =>
+    fetchJson<ReservationListResponse>(`/reservations${buildReservationsQueryString(filters)}`),
+
+  getReservationAlerts: () => fetchJson<ReservationAlertStats>('/reservations/alerts'),
+
+  pickupReservation: (
+    reservationId: string,
+    payload: PickupReservationRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<ReservationDetailPayload>(
+      `/reservations/${encodeURIComponent(reservationId.trim())}/pickup`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
 };

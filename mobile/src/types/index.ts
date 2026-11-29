@@ -173,6 +173,32 @@ export interface ReservationItemDetail {
   qty_remaining_base: number | string;
 }
 
+export interface ReservationPickupItemRecord {
+  item_id?: string;
+  product_id?: string;
+  product_name?: string;
+  variant_id?: string;
+  variant_name?: string;
+  unit_name?: string;
+  base_unit_name?: string;
+  qty_picked_up_base?: number | string;
+  qty_picked_up?: number | string;
+  remaining_base_after?: number | string;
+}
+
+export interface ReservationPickupRecord {
+  id: string;
+  reservation_id?: string;
+  receiver_name: string;
+  vehicle_plate: string | null;
+  notes: string | null;
+  handed_by: string | null;
+  user_id?: string | null;
+  handed_by_username?: string | null;
+  picked_up_at: string;
+  items: ReservationPickupItemRecord[];
+}
+
 export interface ReservationDetailPayload {
   id: string;
   reservation_code: string;
@@ -188,16 +214,11 @@ export interface ReservationDetailPayload {
   is_due_soon: boolean;
   days_overdue: number;
   days_remaining: number;
+  total_items_count?: number;
+  total_reserved_base?: number | string;
+  total_picked_up_base?: number | string;
   items: ReservationItemDetail[] | null;
-  pickups: Array<{
-    id: string;
-    receiver_name: string;
-    vehicle_plate: string | null;
-    notes: string | null;
-    handed_by: string | null;
-    picked_up_at: string;
-    items: any[];
-  }> | null;
+  pickups: ReservationPickupRecord[] | null;
   created_at: string;
 }
 
@@ -260,4 +281,162 @@ export interface ProductListFilters {
   hasBarcode?: boolean;
   limit?: number;
   offset?: number;
+}
+
+// ==========================================
+// Issue #14: Core Warehouse Operations Types
+// ==========================================
+
+export type StockAdjustmentMode = 'SET' | 'ADD' | 'SUBTRACT';
+
+export type ManualStockActionType =
+  | 'STOCK_OPNAME'
+  | 'PURCHASE_RESTOCK'
+  | 'SALE_DEDUCT'
+  | 'DAMAGED_EXPIRED'
+  | 'RETURN_IN'
+  | 'RETURN_OUT'
+  | 'MANUAL_ADJUSTMENT';
+
+export type StockActionType =
+  | ManualStockActionType
+  | 'RESERVATION_HOLD'
+  | 'RESERVATION_PICKUP'
+  | 'RESERVATION_RELEASE'
+  | 'VARIANT_MOVED';
+
+export interface AdjustStockRequest {
+  variant_id: string;
+  adjustment_mode: StockAdjustmentMode;
+  amount: number;
+  movement_type: ManualStockActionType;
+  reference_no?: string;
+  notes: string;
+}
+
+export interface AdjustStockResponse {
+  movement_id: string;
+  product_id: string;
+  variant_id: string;
+  product_name: string;
+  variant_name: string;
+  previous_stock: number;
+  quantity_change: number;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  movement_type: ManualStockActionType;
+  reference_no: string | null;
+  notes: string;
+  created_by: string;
+  user_id: string | null;
+  price_updated?: boolean;
+}
+
+export interface StockMovementItem {
+  id: string;
+  product_id: string;
+  variant_id: string;
+  product_name: string;
+  variant_name: string;
+  variant_sku?: string;
+  movement_type: StockActionType;
+  previous_stock: number | string;
+  quantity_change: number | string;
+  current_stock: number | string;
+  reference_no: string | null;
+  notes: string | null;
+  created_by: string | null;
+  user_id?: string | null;
+  created_by_username?: string | null;
+  created_by_role?: string | null;
+  created_at: string;
+}
+
+export interface StockMovementsListResponse {
+  total: number;
+  items: StockMovementItem[];
+}
+
+export interface StockMovementsFilters {
+  variantId?: string;
+  productId?: string;
+  type?: StockActionType | 'ALL';
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SalesPhoneItem {
+  number: string;
+  label?: string;
+  is_primary?: boolean;
+}
+
+export interface SupplierSalesItem {
+  id: string;
+  supplier_id: string;
+  name: string;
+  email: string | null;
+  is_active: boolean;
+  phones: SalesPhoneItem[];
+  notes: string | null;
+}
+
+export interface ReservationAlertStats {
+  total_active: number;
+  overdue_count: number;
+  due_soon_count: number;
+  total_items_held: number | string;
+}
+
+export interface ReservationListFilters {
+  status?: string;
+  search?: string;
+  deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
+  limit?: number;
+  offset?: number;
+}
+
+export interface ReservationListResponse {
+  total: number;
+  items: ReservationDetailPayload[];
+  reservations?: ReservationDetailPayload[];
+}
+
+export interface PickupReservationItemInput {
+  item_id: string;
+  qty_picked_up_base: number;
+}
+
+export interface PickupReservationRequest {
+  receiver_name: string;
+  vehicle_plate?: string;
+  notes?: string;
+  items: PickupReservationItemInput[];
+}
+
+export interface DashboardLowStockItem {
+  variant_id: string;
+  variant_name: string;
+  sku: string;
+  current_stock: number | string;
+  min_stock: number | string;
+  product_id: string;
+  product_name: string;
+  category_name: string | null;
+}
+
+export interface DashboardSummaryPayload {
+  total_products: number;
+  total_variants: number;
+  total_categories: number;
+  total_brands: number;
+  total_suppliers: number;
+  total_sales: number;
+  active_sales: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  recent_movements: StockMovementItem[];
+  low_stock_items: DashboardLowStockItem[];
 }

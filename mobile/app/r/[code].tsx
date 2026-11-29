@@ -1,31 +1,233 @@
-import React from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
-import { formatQty } from '../../src/utils/decimal';
+import { formatQty, parseDecimal } from '../../src/utils/decimal';
+import { generateIdempotencyKey } from '../../src/utils/idempotency';
+import {
+  sharePickupReceiptPdf,
+  sharePickupReceiptTextWa,
+} from '../../src/utils/pickupReceiptPdf';
+import { buildReservationCustomerMessage, openWhatsApp } from '../../src/utils/whatsapp';
+import { triggerFieldFeedback } from '../../src/utils/feedback';
+import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
 import { FieldButton } from '../../src/components/ui/FieldButton';
-import { RADII } from '../../src/theme/tokens';
+import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
+import type { ReservationPickupRecord } from '../../src/types';
 
 /**
- * Target Deep Link QR: `udsahabat://r/:code` (dan alias `bangunjaya://r/:code`).
- * Mengambil detail tiket titip barang langsung dari `GET /api/v1/reservations/by-code/:code` (Issue #11).
+ * Layar Detail Tiket Titip Barang, Checklist Muat Parsial/Penuh (C2) & Share PDF WhatsApp (C3).
+ * Sekaligus target Deep Link QR `udsahabat://r/:code` (`bangunjaya://r/:code`).
  */
-export default function ReservationDeepLinkScreen() {
+export default function ReservationDetailAndPickupScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
+  const { can } = useAuth();
   const { colors } = useAppTheme();
+  const queryClient = useQueryClient();
 
   useWarehouseKeepAwake('reservation-detail-screen', true);
 
   const reservationCode = typeof code === 'string' ? code : '';
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['reservation-code', reservationCode],
     queryFn: () => mobileApi.getReservationByCode(reservationCode),
     enabled: Boolean(reservationCode),
   });
+
+  // State checklist muat (itemId -> qty_picked_up_base)
+  const [selectedItems, setSelectedItems] = useState<Record<string, boolean>>({});
+  const [pickupQtyMap, setPickupQtyMap] = useState<Record<string, number>>({});
+  const [receiverName, setReceiverName] = useState('');
+  const [vehiclePlate, setVehiclePlate] = useState('');
+  const [pickupNotes, setPickupNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [latestCompletedPickup, setLatestCompletedPickup] =
+    useState<ReservationPickupRecord | null>(null);
+  const [sharingPdfId, setSharingPdfId] = useState<string | null>(null);
+  const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const isSharingPdfRef = useRef(false);
+
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey('pickup'));
+  const lastFingerprintRef = useRef<string>('');
+
+  const items = useMemo(() => (Array.isArray(data?.items) ? data.items : []), [data?.items]);
+  const pickups = useMemo(
+    () => (Array.isArray(data?.pickups) ? data.pickups : []),
+    [data?.pickups]
+  );
+
+  const pickableItems = useMemo(
+    () => items.filter((it) => parseDecimal(it.remaining_base, 0) > 0),
+    [items]
+  );
+
+  // Inisialisasi default nilai checklist ketika data pertama kali dimuat atau berubah
+  useEffect(() => {
+    if (!data) return;
+    setSelectedItems((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const it of pickableItems) {
+        next[it.id] = prev[it.id] ?? false;
+      }
+      return next;
+    });
+    setPickupQtyMap((prev) => {
+      const next: Record<string, number> = {};
+      for (const it of pickableItems) {
+        const rem = parseDecimal(it.remaining_base, 0);
+        const existing = prev[it.id];
+        next[it.id] =
+          existing !== undefined && existing > 0 ? Math.min(existing, rem) : rem;
+      }
+      return next;
+    });
+  }, [data, pickableItems]);
+
+  const handleSelectAllRemaining = () => {
+    triggerFieldFeedback('tap');
+    const nextSel: Record<string, boolean> = {};
+    const nextQty: Record<string, number> = {};
+    for (const it of pickableItems) {
+      nextSel[it.id] = true;
+      nextQty[it.id] = parseDecimal(it.remaining_base, 0);
+    }
+    setSelectedItems(nextSel);
+    setPickupQtyMap(nextQty);
+    setFormError(null);
+  };
+
+  const selectedPickupPayloadItems = useMemo(() => {
+    return pickableItems
+      .filter((it) => selectedItems[it.id])
+      .map((it) => ({
+        item_id: it.id,
+        qty_picked_up_base: parseDecimal(pickupQtyMap[it.id], 0),
+      }))
+      .filter((it) => it.qty_picked_up_base > 0);
+  }, [pickableItems, selectedItems, pickupQtyMap]);
+
+  const handleSubmitPickup = async () => {
+    if (!data) return;
+    setFormError(null);
+    setPdfFeedback(null);
+
+    if (selectedPickupPayloadItems.length === 0) {
+      setFormError('Centang minimal 1 barang yang akan dimuat dengan jumlah > 0.');
+      await triggerFieldFeedback('warning');
+      return;
+    }
+
+    const cleanReceiver = receiverName.trim();
+    if (!cleanReceiver) {
+      setFormError('Nama penerima / supir wajib diisi.');
+      await triggerFieldFeedback('warning');
+      return;
+    }
+
+    const payload = {
+      receiver_name: cleanReceiver,
+      vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
+      notes: pickupNotes.trim() || undefined,
+      items: selectedPickupPayloadItems,
+    };
+
+    const fingerprint = JSON.stringify({ reservationId: data.id, ...payload });
+    if (lastFingerprintRef.current && lastFingerprintRef.current !== fingerprint) {
+      idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+    }
+    lastFingerprintRef.current = fingerprint;
+
+    setSubmitting(true);
+    try {
+      const updated = await mobileApi.pickupReservation(
+        data.id,
+        payload,
+        idempotencyKeyRef.current
+      );
+      await triggerFieldFeedback('success');
+
+      // Rotasi key untuk pickup berikutnya
+      idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+      lastFingerprintRef.current = '';
+
+      // Reset form checklist & ambil record pickup terbaru untuk tombol 1-tap Share PDF WA
+      setSelectedItems({});
+      setReceiverName('');
+      setVehiclePlate('');
+      setPickupNotes('');
+      const newestPickup = Array.isArray(updated?.pickups) ? updated.pickups[0] || null : null;
+      setLatestCompletedPickup(newestPickup);
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['reservation-code', reservationCode] }),
+        queryClient.invalidateQueries({ queryKey: ['reservations-list'] }),
+        queryClient.invalidateQueries({ queryKey: ['reservation-alerts'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['stock-movements'] }),
+      ]);
+    } catch (err: any) {
+      await triggerFieldFeedback('error');
+      setFormError(err?.message || 'Gagal memproses serah terima. Anda bisa mencoba kirim ulang.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSharePdf = async (pickup: ReservationPickupRecord) => {
+    if (!data || isSharingPdfRef.current) return;
+    isSharingPdfRef.current = true;
+    setPdfFeedback(null);
+    setPdfNotice(null);
+    setSharingPdfId(pickup.id);
+
+    try {
+      await triggerFieldFeedback('tap');
+      const res = await sharePickupReceiptPdf(data, pickup);
+
+      if (res.ok) {
+        await triggerFieldFeedback('success');
+        if (res.notice) {
+          setPdfNotice(res.notice);
+        }
+      } else if (!res.busy) {
+        await triggerFieldFeedback('error');
+        setPdfFeedback(res.error || 'Gagal membuat PDF bukti serah terima.');
+      }
+    } finally {
+      setSharingPdfId(null);
+      isSharingPdfRef.current = false;
+    }
+  };
+
+  const handleShareTextWa = async (pickup: ReservationPickupRecord) => {
+    if (!data) return;
+    setPdfFeedback(null);
+    await triggerFieldFeedback('tap');
+    const sent = await sharePickupReceiptTextWa(data, pickup);
+    if (!sent) {
+      await triggerFieldFeedback('warning');
+      setPdfFeedback('Tidak dapat membuka WhatsApp atau menu bagikan di perangkat ini.');
+    }
+  };
 
   if (isLoading) {
     return (
@@ -41,91 +243,516 @@ export default function ReservationDeepLinkScreen() {
   if (error || !data) {
     return (
       <View style={[styles.center, { backgroundColor: colors.bg }]}>
+        <Ionicons name="alert-circle-outline" size={44} color={colors.danger} />
         <Text style={[styles.errorTitle, { color: colors.danger }]}>
           {(error as Error)?.message || 'Tiket reservasi tidak ditemukan.'}
         </Text>
-        <FieldButton label="Muat Ulang" variant="secondary" compact onPress={() => refetch()} />
+        <FieldButton
+          label="Muat Ulang"
+          variant="secondary"
+          compact
+          onPress={() => {
+            void refetch();
+          }}
+        />
       </View>
     );
   }
 
-  const items = Array.isArray(data.items) ? data.items : [];
+  const canPickup =
+    can('reservations:pickup') &&
+    (data.status === 'PENDING' || data.status === 'PARTIAL') &&
+    pickableItems.length > 0;
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.container, { backgroundColor: colors.bg }]}
-      contentContainerStyle={styles.content}
     >
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: data.is_overdue ? colors.dangerBorder : colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={isFetching && !isLoading}
+            onRefresh={() => {
+              void refetch();
+            }}
+            tintColor={colors.primary}
+          />
+        }
       >
-        <View style={styles.headerRow}>
-          <Text style={[styles.code, { color: colors.primary }]}>{data.reservation_code}</Text>
+        {/* 1. Success Banner + 1-Tap Share PDF to WhatsApp immediately after pickup */}
+        {latestCompletedPickup ? (
           <View
             style={[
-              styles.statusPill,
+              styles.successBanner,
               {
-                backgroundColor: data.is_overdue ? colors.dangerSoft : colors.primarySoft,
-                borderColor: data.is_overdue ? colors.dangerBorder : colors.primaryBorder,
+                backgroundColor: colors.successSoft,
+                borderColor: colors.successBorder,
+                borderWidth: colors.borderWidth,
               },
             ]}
           >
-            <Text
+            <View style={styles.successHeader}>
+              <Ionicons name="checkmark-circle" size={24} color={colors.success} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.successTitle, { color: colors.success }]}>
+                  Serah Terima Barang Berhasil!
+                </Text>
+                <Text style={[styles.successSub, { color: colors.success }]}>
+                  Diterima oleh {latestCompletedPickup.receiver_name}
+                  {latestCompletedPickup.vehicle_plate
+                    ? ` (${latestCompletedPickup.vehicle_plate})`
+                    : ''}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.shareActionsRow}>
+              <FieldButton
+                label="Bukti PDF"
+                variant="success"
+                style={{ flex: 1 }}
+                loading={sharingPdfId === latestCompletedPickup.id}
+                disabled={sharingPdfId !== null && sharingPdfId !== latestCompletedPickup.id}
+                onPress={() => handleSharePdf(latestCompletedPickup)}
+                icon={<Ionicons name="document-text-outline" size={20} color="#ffffff" />}
+              />
+              <FieldButton
+                label="Kirim Teks WA"
+                variant="outline"
+                style={{ flex: 1 }}
+                disabled={sharingPdfId !== null}
+                onPress={() => handleShareTextWa(latestCompletedPickup)}
+                icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        {pdfNotice ? (
+          <View
+            style={[
+              styles.errorBox,
+              {
+                backgroundColor: colors.successSoft,
+                borderColor: colors.successBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+            <Text style={[styles.errorText, { color: colors.success }]}>{pdfNotice}</Text>
+          </View>
+        ) : null}
+
+        {pdfFeedback ? (
+          <View
+            style={[
+              styles.errorBox,
+              {
+                backgroundColor: colors.dangerSoft,
+                borderColor: colors.dangerBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons name="alert-circle" size={18} color={colors.danger} />
+            <Text style={[styles.errorText, { color: colors.danger }]}>{pdfFeedback}</Text>
+          </View>
+        ) : null}
+
+        {/* 2. Ticket Header & Customer Info */}
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: data.is_overdue ? colors.dangerBorder : colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.headerRow}>
+            <Text style={[styles.code, { color: colors.primary }]}>{data.reservation_code}</Text>
+            <View
               style={[
-                styles.statusText,
-                { color: data.is_overdue ? colors.danger : colors.primary },
+                styles.statusPill,
+                {
+                  backgroundColor: data.is_overdue
+                    ? colors.dangerSoft
+                    : data.status === 'COMPLETED'
+                      ? colors.successSoft
+                      : colors.primarySoft,
+                  borderColor: data.is_overdue
+                    ? colors.dangerBorder
+                    : data.status === 'COMPLETED'
+                      ? colors.successBorder
+                      : colors.primaryBorder,
+                },
               ]}
             >
-              {data.is_overdue ? `OVERDUE (${data.days_overdue}H)` : data.status}
-            </Text>
-          </View>
-        </View>
-
-        <Text style={[styles.customer, { color: colors.text }]}>{data.customer_name}</Text>
-        <Text style={[styles.muted, { color: colors.textSecondary }]}>
-          Batas Ambil: {new Date(data.pickup_deadline).toLocaleDateString('id-ID')}
-          {data.customer_phone ? ` • ${data.customer_phone}` : ''}
-        </Text>
-      </View>
-
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
-      >
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>
-          Daftar Barang Dititipkan ({items.length})
-        </Text>
-        {items.map((item) => (
-          <View key={item.id} style={[styles.itemRow, { borderTopColor: colors.border }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.itemName, { color: colors.text }]}>
-                {item.product_name} — {item.variant_name}
-              </Text>
-              <Text style={[styles.muted, { color: colors.textMuted }]}>
-                Diambil: {formatQty(item.qty_picked_up_base)} / {formatQty(item.qty_reserved_base)}{' '}
-                {item.base_unit_name || item.unit_name}
+              <Text
+                style={[
+                  styles.statusText,
+                  {
+                    color: data.is_overdue
+                      ? colors.danger
+                      : data.status === 'COMPLETED'
+                        ? colors.success
+                        : colors.primary,
+                  },
+                ]}
+              >
+                {data.is_overdue ? `OVERDUE ${data.days_overdue}H` : data.status}
               </Text>
             </View>
-            <Text style={[styles.remQty, { color: colors.primary }]}>
-              Sisa {formatQty(item.remaining_base)}
-            </Text>
           </View>
-        ))}
-      </View>
-    </ScrollView>
+
+          <Text style={[styles.customer, { color: colors.text }]}>{data.customer_name}</Text>
+          <Text style={[styles.muted, { color: colors.textSecondary }]}>
+            Batas Ambil: {new Date(data.pickup_deadline).toLocaleDateString('id-ID')}
+            {data.invoice_no ? ` • Nota: ${data.invoice_no}` : ''}
+          </Text>
+          {data.customer_address ? (
+            <Text style={[styles.muted, { color: colors.textMuted }]}>
+              Alamat: {data.customer_address}
+            </Text>
+          ) : null}
+          {data.notes ? (
+            <Text style={[styles.muted, { color: colors.textSecondary }]}>
+              Catatan Tiket: {data.notes}
+            </Text>
+          ) : null}
+
+          {data.customer_phone ? (
+            <FieldButton
+              label={`Chat WA Pelanggan (${data.customer_phone})`}
+              variant="outline"
+              compact
+              onPress={() =>
+                openWhatsApp(
+                  data.customer_phone,
+                  buildReservationCustomerMessage({
+                    customerName: data.customer_name,
+                    reservationCode: data.reservation_code,
+                  })
+                )
+              }
+              icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+            />
+          ) : null}
+        </View>
+
+        {/* 3. Checklist Muat Parsial / Penuh (C2) */}
+        {canPickup ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.primaryBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <View style={styles.sectionHeaderRow}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                Checklist Muat Barang ({pickableItems.length} item tersisa)
+              </Text>
+            </View>
+
+            <FieldButton
+              label="Pilih & Muat Semua Sisa Barang (Penuh)"
+              variant="secondary"
+              compact
+              onPress={handleSelectAllRemaining}
+              icon={<Ionicons name="checkbox-outline" size={18} color={colors.text} />}
+            />
+
+            {pickableItems.map((item) => {
+              const checked = Boolean(selectedItems[item.id]);
+              const remBase = parseDecimal(item.remaining_base, 0);
+              const baseName = item.base_unit_name || item.unit_name;
+
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.checkCard,
+                    {
+                      backgroundColor: checked ? colors.primarySoft : colors.surfaceAlt,
+                      borderColor: checked ? colors.primaryBorder : colors.border,
+                      borderWidth: colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <Pressable
+                    onPress={() => {
+                      triggerFieldFeedback('tap');
+                      setSelectedItems((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
+                    }}
+                    style={styles.checkHeader}
+                  >
+                    <Ionicons
+                      name={checked ? 'checkbox' : 'square-outline'}
+                      size={26}
+                      color={checked ? colors.primary : colors.textMuted}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.itemName, { color: colors.text }]}>
+                        {item.product_name} — {item.variant_name}
+                      </Text>
+                      <Text style={[styles.muted, { color: colors.textSecondary }]}>
+                        Sisa Ditahan: {formatQty(remBase)} {baseName} (Diambil:{' '}
+                        {formatQty(item.qty_picked_up_base)} / {formatQty(item.qty_reserved_base)})
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  {checked ? (
+                    <View style={styles.stepperWrap}>
+                      <QuantityStepper
+                        label={`Jumlah Muat (${baseName})`}
+                        unitLabel={baseName}
+                        value={pickupQtyMap[item.id] ?? remBase}
+                        onChange={(val) =>
+                          setPickupQtyMap((prev) => ({
+                            ...prev,
+                            [item.id]: Math.min(val, remBase),
+                          }))
+                        }
+                        min={0}
+                        max={remBase}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+
+            {/* Receiver & Vehicle Form */}
+            <View style={[styles.formDivider, { borderTopColor: colors.border }]}>
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                Nama Penerima / Supir (Wajib)
+              </Text>
+              <TextInput
+                value={receiverName}
+                onChangeText={setReceiverName}
+                placeholder="Contoh: Pak Budi (Supir Pick Up)"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: colors.borderStrong,
+                    borderWidth: colors.borderWidth,
+                    color: colors.text,
+                  },
+                ]}
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                Plat Kendaraan (Opsional)
+              </Text>
+              <TextInput
+                value={vehiclePlate}
+                onChangeText={setVehiclePlate}
+                autoCapitalize="characters"
+                placeholder="Contoh: B 9123 KLM"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: colors.borderStrong,
+                    borderWidth: colors.borderWidth,
+                    color: colors.text,
+                  },
+                ]}
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                Catatan Muat (Opsional)
+              </Text>
+              <TextInput
+                value={pickupNotes}
+                onChangeText={setPickupNotes}
+                placeholder="Contoh: Muat tahap 1 kondisi utuh"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: colors.borderStrong,
+                    borderWidth: colors.borderWidth,
+                    color: colors.text,
+                  },
+                ]}
+              />
+            </View>
+
+            {formError ? (
+              <View
+                style={[
+                  styles.errorBox,
+                  {
+                    backgroundColor: colors.dangerSoft,
+                    borderColor: colors.dangerBorder,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Ionicons name="alert-circle" size={18} color={colors.danger} />
+                <Text style={[styles.errorText, { color: colors.danger }]}>{formError}</Text>
+              </View>
+            ) : null}
+
+            <FieldButton
+              label={`Proses Serah Terima (${selectedPickupPayloadItems.length} Item)`}
+              variant="primary"
+              loading={submitting}
+              onPress={handleSubmitPickup}
+              icon={<Ionicons name="bag-check-outline" size={20} color={colors.primaryText} />}
+            />
+          </View>
+        ) : null}
+
+        {/* 4. Full Items Summary */}
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>
+            Ringkasan Seluruh Item Tiket ({items.length})
+          </Text>
+          {items.map((item) => {
+            const rem = parseDecimal(item.remaining_base, 0);
+            const unitName = item.base_unit_name || item.unit_name;
+            return (
+              <View key={item.id} style={[styles.itemRow, { borderTopColor: colors.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.itemName, { color: colors.text }]}>
+                    {item.product_name} — {item.variant_name}
+                  </Text>
+                  <Text style={[styles.muted, { color: colors.textMuted }]}>
+                    Diambil: {formatQty(item.qty_picked_up_base)} / {formatQty(item.qty_reserved_base)}{' '}
+                    {unitName}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.remQty,
+                    { color: rem <= 0 ? colors.success : colors.primary },
+                  ]}
+                >
+                  {rem <= 0 ? 'Selesai' : `Sisa ${formatQty(rem)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* 5. Pickup History + Share PDF Receipt via WhatsApp (C3) */}
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>
+            Riwayat Serah Terima & Bukti PDF ({pickups.length})
+          </Text>
+          {pickups.length === 0 ? (
+            <Text style={[styles.muted, { color: colors.textMuted }]}>
+              Belum ada riwayat pengambilan barang untuk tiket ini.
+            </Text>
+          ) : (
+            pickups.map((pickup, idx) => {
+              const pItems = Array.isArray(pickup.items) ? pickup.items : [];
+              return (
+                <View
+                  key={pickup.id || `pickup-${idx}`}
+                  style={[
+                    styles.pickupCard,
+                    {
+                      backgroundColor: colors.surfaceAlt,
+                      borderColor: colors.border,
+                      borderWidth: colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <View style={styles.pickupHeader}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.pickupReceiver, { color: colors.text }]}>
+                        Penerima: {pickup.receiver_name}
+                        {pickup.vehicle_plate ? ` • ${pickup.vehicle_plate}` : ''}
+                      </Text>
+                      <Text style={[styles.muted, { color: colors.textMuted }]}>
+                        {new Date(pickup.picked_up_at).toLocaleString('id-ID')} • Petugas:{' '}
+                        {pickup.handed_by || '-'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {pItems.map((pi, pIdx) => (
+                    <Text
+                      key={`${pickup.id}-i-${pIdx}`}
+                      style={[styles.pickupItemLine, { color: colors.textSecondary }]}
+                    >
+                      • {[pi.product_name, pi.variant_name].filter(Boolean).join(' — ')}:{' '}
+                      <Text style={{ fontWeight: '800', color: colors.text }}>
+                        {formatQty(pi.qty_picked_up_base ?? pi.qty_picked_up)}{' '}
+                        {pi.base_unit_name || pi.unit_name || 'Unit'}
+                      </Text>
+                    </Text>
+                  ))}
+
+                  {pickup.notes ? (
+                    <Text style={[styles.muted, { color: colors.textMuted }]}>
+                      Catatan: {pickup.notes}
+                    </Text>
+                  ) : null}
+
+                  <View style={styles.shareActionsRow}>
+                    <FieldButton
+                      label="Bagikan PDF"
+                      variant="secondary"
+                      compact
+                      style={{ flex: 1 }}
+                      loading={sharingPdfId === pickup.id}
+                      disabled={sharingPdfId !== null && sharingPdfId !== pickup.id}
+                      onPress={() => handleSharePdf(pickup)}
+                      icon={<Ionicons name="document-text-outline" size={18} color={colors.text} />}
+                    />
+                    <FieldButton
+                      label="Kirim WA"
+                      variant="outline"
+                      compact
+                      style={{ flex: 1 }}
+                      disabled={sharingPdfId !== null}
+                      onPress={() => handleShareTextWa(pickup)}
+                      icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+                    />
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -139,6 +766,18 @@ const styles = StyleSheet.create({
     padding: 24,
     gap: 12,
   },
+  successBanner: {
+    borderRadius: RADII.xl,
+    padding: 16,
+    gap: 12,
+  },
+  successHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  successTitle: { fontSize: 15, fontWeight: '900' },
+  successSub: { fontSize: 12, fontWeight: '700', marginTop: 2 },
   card: {
     borderRadius: RADII.xl,
     padding: 16,
@@ -150,6 +789,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   code: { fontSize: 16, fontWeight: '900' },
   statusPill: {
     paddingHorizontal: 10,
@@ -160,6 +804,37 @@ const styles = StyleSheet.create({
   statusText: { fontSize: 11, fontWeight: '800' },
   customer: { fontSize: 18, fontWeight: '800' },
   sectionTitle: { fontSize: 15, fontWeight: '800' },
+  checkCard: {
+    borderRadius: RADII.lg,
+    padding: 12,
+    gap: 10,
+  },
+  checkHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: MIN_TOUCH_SIZE,
+  },
+  stepperWrap: {
+    paddingTop: 4,
+  },
+  formDivider: {
+    borderTopWidth: 1,
+    paddingTop: 10,
+    gap: 8,
+    marginTop: 4,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  input: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.lg,
+    paddingHorizontal: 14,
+    fontSize: 14,
+    fontWeight: '600',
+  },
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -168,8 +843,34 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     gap: 10,
   },
-  itemName: { fontSize: 14, fontWeight: '700' },
-  remQty: { fontSize: 14, fontWeight: '900' },
-  muted: { fontSize: 12 },
+  itemName: { fontSize: 14, fontWeight: '800' },
+  remQty: { fontSize: 13, fontWeight: '900' },
+  pickupCard: {
+    borderRadius: RADII.lg,
+    padding: 12,
+    gap: 8,
+  },
+  pickupHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+  },
+  pickupReceiver: { fontSize: 14, fontWeight: '800' },
+  pickupItemLine: { fontSize: 12, lineHeight: 18 },
+  shareActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: RADII.lg,
+  },
+  errorText: { flex: 1, fontSize: 12, fontWeight: '700' },
+  muted: { fontSize: 12, fontWeight: '600' },
   errorTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
 });

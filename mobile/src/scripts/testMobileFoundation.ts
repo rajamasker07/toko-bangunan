@@ -6,7 +6,9 @@ import { setSecureStorageBackendForTest } from '../storage/secureStorage';
 import { quickPinManager } from '../utils/quickPin';
 import {
   ApiError,
+  buildMovementsQueryString,
   buildProductsQueryString,
+  buildReservationsQueryString,
   fetchJson,
   getAccessToken,
   getRefreshToken,
@@ -21,7 +23,27 @@ import {
   getCatalogDisplayVariants,
   sumMixedUnitQuantities,
 } from '../utils/unitConversion';
-import type { CatalogProductItem, CategoryTreeNode, VariantUnitItem } from '../types';
+import { generateIdempotencyKey } from '../utils/idempotency';
+import {
+  buildWhatsAppUrl,
+  normalizeIndonesianPhoneToWa,
+  pickBestSalesPhone,
+} from '../utils/whatsapp';
+import { formatSignedQtyChange, getMovementMeta } from '../utils/movementLabels';
+import {
+  buildPickupReceiptHtml,
+  buildPickupReceiptWhatsappText,
+  buildSafeReceiptPdfFilename,
+  escapeHtml,
+} from '../utils/pickupReceiptPdf';
+import type {
+  CatalogProductItem,
+  CategoryTreeNode,
+  ReservationDetailPayload,
+  ReservationPickupRecord,
+  SupplierSalesItem,
+  VariantUnitItem,
+} from '../types';
 
 async function runTests() {
   console.log('🧪 Memulai pengujian fondasi Mobile Expo (Issue #12)...\n');
@@ -277,7 +299,111 @@ async function runTests() {
   assert.equal(bulkOrdered[0].variant.id, 'v2', 'Varian tanpa barcode wajib tampil pertama pada tab Curah');
   console.log('   ✓ Query builder Omni-Search, pohon kategori & prioritas varian habis/curah valid.');
 
-  console.log('\n✅ Semua pengujian fondasi & katalog Mobile Expo (Issue #12 & #13) LULUS 100%!');
+  // 8. Uji Idempotency Key, Normalisasi WhatsApp Sales & Query Builder Issue #14
+  console.log('8. Menguji generator idempotency key, WhatsApp sales & query builder operasional...');
+  const keyA = generateIdempotencyKey('restock');
+  const keyB = generateIdempotencyKey('restock');
+  assert.notEqual(keyA, keyB, 'Idempotency key baru harus unik');
+  assert.ok(keyA.startsWith('mob-restock-') && keyA.length >= 20 && keyA.length <= 80);
+
+  assert.equal(normalizeIndonesianPhoneToWa('0812-3456-7890'), '6281234567890');
+  assert.equal(normalizeIndonesianPhoneToWa('+62 813 9988 7766'), '6281399887766');
+  assert.equal(normalizeIndonesianPhoneToWa('123'), null);
+
+  const mockSales: SupplierSalesItem = {
+    id: 's1',
+    supplier_id: 'sup1',
+    name: 'Andi Sales',
+    email: null,
+    is_active: true,
+    notes: null,
+    phones: [
+      { number: '021-5551234', label: 'Kantor', is_primary: false },
+      { number: '0812-9000-1111', label: 'WhatsApp', is_primary: true },
+    ],
+  };
+  assert.equal(pickBestSalesPhone(mockSales)?.number, '0812-9000-1111');
+  const waUrl = buildWhatsAppUrl('0812-9000-1111', 'Halo tes stok');
+  assert.equal(waUrl, 'https://wa.me/6281290001111?text=Halo%20tes%20stok');
+
+  const movQs = buildMovementsQueryString({
+    variantId: 'v-1',
+    type: 'PURCHASE_RESTOCK',
+    search: 'semen',
+    limit: 30,
+    offset: 0,
+  });
+  assert.ok(movQs.includes('variantId=v-1') && movQs.includes('type=PURCHASE_RESTOCK'));
+
+  const resQs = buildReservationsQueryString({
+    status: 'ACTIVE',
+    deadlineStatus: 'overdue',
+    search: 'TTP-2026',
+  });
+  assert.ok(resQs.includes('status=ACTIVE') && resQs.includes('deadlineStatus=overdue'));
+  console.log('   ✓ Idempotency key, WhatsApp sales & query builder operasional akurat.');
+
+  // 9. Uji Template HTML Bukti Serah Terima PDF & Label Mutasi (Issue #14 C3 & E1)
+  console.log('9. Menguji generator HTML PDF bukti pickup (C3) & pemetaan label mutasi (E1)...');
+  assert.equal(escapeHtml('<script>"&\'</script>'), '&lt;script&gt;&quot;&amp;&#39;&lt;/script&gt;');
+  const mockReservation: ReservationDetailPayload = {
+    id: 'res-1',
+    reservation_code: 'TTP-20261129-A1B2',
+    invoice_no: 'INV-009',
+    customer_name: 'CV Bangun <Jaya>',
+    customer_phone: '081200001111',
+    customer_address: null,
+    status: 'PARTIAL',
+    pickup_deadline: '2026-12-02T00:00:00.000Z',
+    notes: null,
+    created_by: 'Kasir 1',
+    is_overdue: false,
+    is_due_soon: true,
+    days_overdue: 0,
+    days_remaining: 2,
+    items: [],
+    pickups: [],
+    created_at: '2026-11-29T00:00:00.000Z',
+  };
+  const mockPickup: ReservationPickupRecord = {
+    id: 'pk-1',
+    receiver_name: 'Pak Slamet',
+    vehicle_plate: 'B 9988 ZZZ',
+    notes: 'Muat tahap 1',
+    handed_by: 'Staf Gudang',
+    picked_up_at: '2026-11-29T10:30:00.000Z',
+    items: [
+      {
+        product_name: 'Semen Gresik',
+        variant_name: '40kg',
+        base_unit_name: 'Sak',
+        qty_picked_up_base: 25,
+        remaining_base_after: 15,
+      },
+    ],
+  };
+  const pdfHtml = buildPickupReceiptHtml(mockReservation, mockPickup);
+  assert.ok(pdfHtml.includes('UD SAHABAT GUDANG'));
+  assert.ok(pdfHtml.includes('TTP-20261129-A1B2'));
+  assert.ok(pdfHtml.includes('CV Bangun &lt;Jaya&gt;'), 'Nama pelanggan wajib ter-escape HTML');
+  assert.ok(pdfHtml.includes('Pak Slamet') && pdfHtml.includes('B 9988 ZZZ'));
+  assert.ok(pdfHtml.includes('25 Sak') && pdfHtml.includes('15 Sak'));
+
+  const safePdfName = buildSafeReceiptPdfFilename('TTP/2026 11#29-A1B2', '01950f00-abcd-7890-cdef');
+  assert.equal(safePdfName, 'Bukti-Serah-Terima-TTP-2026-11-29-A1B2-90cdef.pdf');
+
+  const waReceiptText = buildPickupReceiptWhatsappText(mockReservation, mockPickup);
+  assert.ok(waReceiptText.includes('*BUKTI SERAH TERIMA BARANG — UD SAHABAT GUDANG*'));
+  assert.ok(waReceiptText.includes('TTP-20261129-A1B2') && waReceiptText.includes('*25 Sak*'));
+
+  assert.equal(getMovementMeta('PURCHASE_RESTOCK').shortLabel, 'Restock');
+  assert.equal(getMovementMeta('RESERVATION_PICKUP').shortLabel, 'Pickup');
+  assert.equal(formatSignedQtyChange(12.5), '+12,5');
+  assert.equal(formatSignedQtyChange(-4), '-4');
+  assert.equal(formatSignedQtyChange(0), '0');
+  console.log('   ✓ Template PDF serah terima (HTML-safe) & label 11 tipe mutasi valid.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13 & #14) LULUS 100%!');
 }
 
 runTests().catch((err) => {

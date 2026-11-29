@@ -1,17 +1,32 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
+import { mobileApi } from '../../src/services/apiClient';
+import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { FieldButton } from '../../src/components/ui/FieldButton';
-import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
+import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { getRoleDisplayLabel } from '../../src/utils/rbac';
 import type { ThemeMode } from '../../src/storage/preferences';
 
+/**
+ * Dashboard Tugas Harian & Ringkasan Audit Mutasi (E1)
+ * + Akses Cepat 1-Tap ke Kamera Scan, Material Curah, Varian Habis, dan Titipan.
+ */
 export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
@@ -19,16 +34,53 @@ export default function HomeDashboardScreen() {
 
   useWarehouseKeepAwake('gudang-home-screen', true);
 
-  const [demoQty, setDemoQty] = useState<number>(10);
+  const canReadDashboard = can('dashboard:read');
+  const canReadReservations = can('reservations:read');
+  const canReadMovements = can('stock:read');
+
+  const {
+    data: summary,
+    isLoading: summaryLoading,
+    isFetching: summaryFetching,
+    refetch: refetchSummary,
+  } = useQuery({
+    queryKey: ['dashboard-summary'],
+    queryFn: () => mobileApi.getDashboardSummary(),
+    enabled: canReadDashboard,
+  });
+
+  const {
+    data: reservationAlerts,
+    isFetching: alertsFetching,
+    refetch: refetchAlerts,
+  } = useQuery({
+    queryKey: ['reservation-alerts'],
+    queryFn: () => mobileApi.getReservationAlerts(),
+    enabled: canReadReservations,
+  });
 
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
+  const lowStockItems = summary?.low_stock_items || [];
+  const recentMovements = (summary?.recent_movements || []).slice(0, 5);
+
+  const handleRefresh = () => {
+    if (canReadDashboard) void refetchSummary();
+    if (canReadReservations) void refetchAlerts();
+  };
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: colors.bg }]}
       contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl
+          refreshing={(summaryFetching || alertsFetching) && !summaryLoading}
+          onRefresh={handleRefresh}
+          tintColor={colors.primary}
+        />
+      }
     >
-      {/* Operator Card */}
+      {/* 1. Operator Header Card + Shift Lock */}
       <View
         style={[
           styles.card,
@@ -40,7 +92,12 @@ export default function HomeDashboardScreen() {
         ]}
       >
         <View style={styles.operatorRow}>
-          <View style={[styles.avatar, { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder }]}>
+          <View
+            style={[
+              styles.avatar,
+              { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder },
+            ]}
+          >
             <Ionicons name="person" size={24} color={colors.primary} />
           </View>
           <View style={styles.operatorMeta}>
@@ -48,7 +105,7 @@ export default function HomeDashboardScreen() {
               {user?.full_name || 'Operator Gudang'}
             </Text>
             <Text style={[styles.operatorRole, { color: colors.textMuted }]}>
-              @{user?.username} &bull; {getRoleDisplayLabel(user?.role)}
+              @{user?.username} • {getRoleDisplayLabel(user?.role)}
             </Text>
           </View>
           {pinEnabled || biometricEnabled ? (
@@ -72,37 +129,7 @@ export default function HomeDashboardScreen() {
           ) : null}
         </View>
 
-        <View style={styles.permBadges}>
-          {can('stock:adjust') ? (
-            <View style={[styles.badge, { backgroundColor: colors.successSoft, borderColor: colors.successBorder }]}>
-              <Text style={[styles.badgeText, { color: colors.success }]}>Izin Mutasi Stok</Text>
-            </View>
-          ) : null}
-          {can('reservations:pickup') ? (
-            <View style={[styles.badge, { backgroundColor: colors.infoSoft, borderColor: colors.infoBorder }]}>
-              <Text style={[styles.badgeText, { color: colors.info }]}>Izin Serah Terima Titipan</Text>
-            </View>
-          ) : null}
-          {!can('products:view_buy_price') ? (
-            <View style={[styles.badge, { backgroundColor: colors.warningSoft, borderColor: colors.warningBorder }]}>
-              <Text style={[styles.badgeText, { color: colors.warning }]}>Harga Modal Tersensor</Text>
-            </View>
-          ) : null}
-        </View>
-      </View>
-
-      {/* Quick Theme Switcher (Selaras Frontend Light/Dark + Outdoor High-Contrast) */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
-      >
-        <Text style={[styles.cardTitle, { color: colors.text }]}>Tema Tampilan Lapangan</Text>
+        {/* Compact Theme Switcher */}
         <View style={styles.themeRow}>
           {themeOptions.map((opt) => {
             const active = mode === opt;
@@ -137,7 +164,171 @@ export default function HomeDashboardScreen() {
         </View>
       </View>
 
-      {/* Operational Shortcuts (<= 2 tap: 1 tap langsung ke Kamera, Curah, dan Varian Habis) */}
+      {/* 2. Daily Warehouse Tasks KPI Grid (Live Summary + Reservation Alerts) */}
+      <View style={styles.kpiSection}>
+        <View style={styles.sectionHeader}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>
+            Ringkasan Tugas Harian
+          </Text>
+          {summaryLoading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+        </View>
+
+        <View style={styles.kpiGrid}>
+          <Pressable
+            onPress={() => {
+              triggerFieldFeedback('tap');
+              router.push({ pathname: '/(tabs)/scan', params: { tab: 'out' } } as any);
+            }}
+            style={({ pressed }) => [
+              styles.kpiTile,
+              {
+                backgroundColor: colors.dangerSoft,
+                borderColor: colors.dangerBorder,
+                borderWidth: colors.borderWidth,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <View style={styles.kpiTileTop}>
+              <Ionicons name="alert-circle" size={18} color={colors.danger} />
+              <Ionicons name="chevron-forward" size={16} color={colors.danger} />
+            </View>
+            <Text style={[styles.kpiVal, { color: colors.danger }]}>
+              {summary?.out_of_stock_count ?? 0}
+            </Text>
+            <Text style={[styles.kpiLbl, { color: colors.danger }]}>Varian Habis</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              triggerFieldFeedback('tap');
+              router.push({ pathname: '/(tabs)/scan', params: { tab: 'low' } } as any);
+            }}
+            style={({ pressed }) => [
+              styles.kpiTile,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+                borderWidth: colors.borderWidth,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <View style={styles.kpiTileTop}>
+              <Ionicons name="trending-down" size={18} color={colors.warning} />
+              <Ionicons name="chevron-forward" size={16} color={colors.warning} />
+            </View>
+            <Text style={[styles.kpiVal, { color: colors.warning }]}>
+              {summary?.low_stock_count ?? 0}
+            </Text>
+            <Text style={[styles.kpiLbl, { color: colors.warning }]}>Stok Menipis</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              triggerFieldFeedback('tap');
+              router.push({
+                pathname: '/(tabs)/reservations',
+                params: { filter: 'overdue' },
+              } as any);
+            }}
+            style={({ pressed }) => [
+              styles.kpiTile,
+              {
+                backgroundColor:
+                  (reservationAlerts?.overdue_count ?? 0) > 0
+                    ? colors.dangerSoft
+                    : colors.surface,
+                borderColor:
+                  (reservationAlerts?.overdue_count ?? 0) > 0
+                    ? colors.dangerBorder
+                    : colors.border,
+                borderWidth: colors.borderWidth,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <View style={styles.kpiTileTop}>
+              <Ionicons
+                name="time-outline"
+                size={18}
+                color={
+                  (reservationAlerts?.overdue_count ?? 0) > 0
+                    ? colors.danger
+                    : colors.textMuted
+                }
+              />
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={
+                  (reservationAlerts?.overdue_count ?? 0) > 0
+                    ? colors.danger
+                    : colors.textMuted
+                }
+              />
+            </View>
+            <Text
+              style={[
+                styles.kpiVal,
+                {
+                  color:
+                    (reservationAlerts?.overdue_count ?? 0) > 0
+                      ? colors.danger
+                      : colors.text,
+                },
+              ]}
+            >
+              {reservationAlerts?.overdue_count ?? 0}
+            </Text>
+            <Text
+              style={[
+                styles.kpiLbl,
+                {
+                  color:
+                    (reservationAlerts?.overdue_count ?? 0) > 0
+                      ? colors.danger
+                      : colors.textSecondary,
+                },
+              ]}
+            >
+              Titipan Overdue
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              triggerFieldFeedback('tap');
+              router.push({
+                pathname: '/(tabs)/reservations',
+                params: { filter: 'active' },
+              } as any);
+            }}
+            style={({ pressed }) => [
+              styles.kpiTile,
+              {
+                backgroundColor: colors.infoSoft,
+                borderColor: colors.infoBorder,
+                borderWidth: colors.borderWidth,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <View style={styles.kpiTileTop}>
+              <Ionicons name="bag-handle-outline" size={18} color={colors.info} />
+              <Ionicons name="chevron-forward" size={16} color={colors.info} />
+            </View>
+            <Text style={[styles.kpiVal, { color: colors.info }]}>
+              {reservationAlerts?.total_active ?? 0}
+            </Text>
+            <Text style={[styles.kpiLbl, { color: colors.info }]}>
+              Titipan Aktif ({reservationAlerts?.due_soon_count ?? 0} segera)
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {/* 3. Operational 1-Tap Field Shortcuts */}
       <View
         style={[
           styles.card,
@@ -167,91 +358,146 @@ export default function HomeDashboardScreen() {
               compact
               style={styles.flexBtn}
               onPress={() =>
-                router.push({
-                  pathname: '/(tabs)/scan',
-                  params: { tab: 'bulk' },
-                } as any)
+                router.push({ pathname: '/(tabs)/scan', params: { tab: 'bulk' } } as any)
               }
               icon={<Ionicons name="layers-outline" size={18} color={colors.text} />}
             />
             <FieldButton
-              label="Varian Habis"
-              variant="danger"
+              label="Antrean Titipan"
+              variant="secondary"
               compact
               style={styles.flexBtn}
-              onPress={() =>
-                router.push({
-                  pathname: '/(tabs)/scan',
-                  params: { tab: 'out' },
-                } as any)
-              }
-              icon={<Ionicons name="alert-circle-outline" size={18} color="#ffffff" />}
+              onPress={() => router.push('/(tabs)/reservations')}
+              icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
             />
           </View>
-          <FieldButton
-            label="Omni-Search AI Katalog Material"
-            variant="secondary"
-            onPress={() =>
-              router.push({
-                pathname: '/(tabs)/scan',
-                params: { tab: 'all' },
-              } as any)
-            }
-            icon={<Ionicons name="sparkles-outline" size={20} color={colors.text} />}
-          />
-          <FieldButton
-            label="Cek Tiket Titip Barang (TTP-...)"
-            variant="outline"
-            onPress={() => router.push('/(tabs)/reservations')}
-            icon={<Ionicons name="bag-handle-outline" size={20} color={colors.text} />}
-          />
-          <FieldButton
-            label="Atur Quick PIN, Biometrik & Audio"
-            variant="outline"
-            onPress={() => router.push('/(tabs)/settings')}
-            icon={<Ionicons name="shield-outline" size={20} color={colors.text} />}
-          />
+          {canReadMovements ? (
+            <FieldButton
+              label="Riwayat Audit Mutasi Stok"
+              variant="outline"
+              compact
+              onPress={() => router.push('/movements' as any)}
+              icon={<Ionicons name="receipt-outline" size={18} color={colors.text} />}
+            />
+          ) : null}
         </View>
       </View>
 
-      {/* Ergonomics Sandbox Card (F2 Verification) */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
-      >
-        <Text style={[styles.cardTitle, { color: colors.text }]}>
-          Ergonomi Medan Gudang (Stepper & Audio)
-        </Text>
-        <QuantityStepper
-          label="Uji Keypad Cepat"
-          unitLabel="Sak"
-          value={demoQty}
-          onChange={setDemoQty}
-          min={0}
-        />
-        <View style={styles.feedbackRow}>
-          <FieldButton
-            label="Tes Beep Sukses"
-            variant="success"
-            compact
-            style={styles.flexBtn}
-            onPress={() => triggerFieldFeedback('success')}
-          />
-          <FieldButton
-            label="Tes Beep Error"
-            variant="danger"
-            compact
-            style={styles.flexBtn}
-            onPress={() => triggerFieldFeedback('error')}
-          />
+      {/* 4. Critical / Low Stock Quick List */}
+      {lowStockItems.length > 0 ? (
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>
+              Perlu Restock / Stok Kritis
+            </Text>
+            <Pressable
+              onPress={() =>
+                router.push({ pathname: '/(tabs)/scan', params: { tab: 'low' } } as any)
+              }
+            >
+              <Text style={[styles.linkText, { color: colors.primary }]}>Semua</Text>
+            </Pressable>
+          </View>
+
+          {lowStockItems.map((item) => {
+            const stockNum = parseDecimal(item.current_stock, 0);
+            const isOut = stockNum <= 0;
+            return (
+              <Pressable
+                key={item.variant_id}
+                onPress={() => {
+                  triggerFieldFeedback('tap');
+                  router.push(`/v/${encodeURIComponent(item.variant_id)}` as any);
+                }}
+                style={({ pressed }) => [
+                  styles.lowStockRow,
+                  {
+                    backgroundColor: isOut ? colors.dangerSoft : colors.warningSoft,
+                    borderColor: isOut ? colors.dangerBorder : colors.warningBorder,
+                    borderWidth: colors.borderWidth,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.lowName, { color: colors.text }]} numberOfLines={1}>
+                    {item.product_name}
+                  </Text>
+                  <Text style={[styles.lowMeta, { color: colors.textSecondary }]} numberOfLines={1}>
+                    {item.variant_name} • {item.sku}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text
+                    style={[
+                      styles.lowStockNum,
+                      { color: isOut ? colors.danger : colors.warning },
+                    ]}
+                  >
+                    {isOut ? 'HABIS (0)' : formatQty(stockNum)}
+                  </Text>
+                  <Text style={[styles.lowMeta, { color: colors.textMuted }]}>
+                    Min: {formatQty(item.min_stock)}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </Pressable>
+            );
+          })}
         </View>
-      </View>
+      ) : null}
+
+      {/* 5. Recent Stock Audit Movements Preview */}
+      {canReadMovements ? (
+        <View style={styles.kpiSection}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              Audit Mutasi Terbaru
+            </Text>
+            <Pressable onPress={() => router.push('/movements' as any)}>
+              <Text style={[styles.linkText, { color: colors.primary }]}>Lihat Semua</Text>
+            </Pressable>
+          </View>
+
+          {recentMovements.length === 0 ? (
+            <View
+              style={[
+                styles.card,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderWidth: colors.borderWidth,
+                },
+              ]}
+            >
+              <Text style={[styles.emptyAudit, { color: colors.textMuted }]}>
+                Belum ada catatan mutasi stok.
+              </Text>
+            </View>
+          ) : (
+            recentMovements.map((mov) => (
+              <MovementAuditCard
+                key={mov.id}
+                movement={mov}
+                compact
+                onPress={() => {
+                  triggerFieldFeedback('tap');
+                  router.push(`/v/${encodeURIComponent(mov.variant_id)}` as any);
+                }}
+              />
+            ))
+          )}
+        </View>
+      ) : null}
     </ScrollView>
   );
 }
@@ -266,6 +512,20 @@ const styles = StyleSheet.create({
   },
   cardTitle: {
     fontSize: 15,
+    fontWeight: '800',
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  linkText: {
+    fontSize: 13,
     fontWeight: '800',
   },
   operatorRow: {
@@ -303,34 +563,48 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
   },
-  permBadges: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  badge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.pill,
-    borderWidth: 1,
-  },
-  badgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
   themeRow: {
     flexDirection: 'row',
     gap: 8,
   },
   themeChip: {
     flex: 1,
-    minHeight: MIN_TOUCH_SIZE,
+    minHeight: 40,
     borderRadius: RADII.lg,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
   },
   themeChipText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  kpiSection: {
+    gap: 10,
+  },
+  kpiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  kpiTile: {
+    width: '48%',
+    flexGrow: 1,
+    borderRadius: RADII.xl,
+    padding: 14,
+    gap: 4,
+  },
+  kpiTileTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  kpiVal: {
+    fontSize: 24,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+  kpiLbl: {
     fontSize: 12,
     fontWeight: '800',
   },
@@ -343,5 +617,31 @@ const styles = StyleSheet.create({
   },
   flexBtn: {
     flex: 1,
+  },
+  lowStockRow: {
+    minHeight: MIN_TOUCH_SIZE,
+    borderRadius: RADII.lg,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  lowName: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  lowMeta: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  lowStockNum: {
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  emptyAudit: {
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 8,
   },
 });
