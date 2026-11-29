@@ -18,11 +18,17 @@ import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { convertFromUnit } from '../../src/utils/unitConversion';
 import { MultiUnitCalculator } from '../../src/components/variant/MultiUnitCalculator';
 import { LogisticsEstimateCard } from '../../src/components/variant/LogisticsEstimateCard';
+import {
+  StockOperationModal,
+  type StockOperationTab,
+} from '../../src/components/operations/StockOperationModal';
+import { SupplierSalesSheet } from '../../src/components/operations/SupplierSalesSheet';
+import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { RADII } from '../../src/theme/tokens';
 
 /**
- * Layar Detail Varian, Kalkulator Multi-Satuan & Estimasi Muatan (A2)
+ * Layar Detail Varian, Kalkulator Multi-Satuan (A2) & Panel Aksi Operasional (B1, D1, E1)
  * sekaligus target Deep Link QR `udsahabat://v/:id` (`bangunjaya://v/:id`).
  */
 export default function VariantDetailScreen() {
@@ -32,6 +38,10 @@ export default function VariantDetailScreen() {
   const { colors } = useAppTheme();
 
   const [calcBaseQty, setCalcBaseQty] = useState<number>(1);
+  const [stockModalOpen, setStockModalOpen] = useState(false);
+  const [stockModalTab, setStockModalTab] = useState<StockOperationTab>('inbound');
+  const [salesSheetOpen, setSalesSheetOpen] = useState(false);
+  const [successToast, setSuccessToast] = useState<string | null>(null);
 
   useWarehouseKeepAwake('variant-detail-screen', true);
 
@@ -41,6 +51,13 @@ export default function VariantDetailScreen() {
     queryKey: ['variant-detail', variantId],
     queryFn: () => mobileApi.getVariantById(variantId),
     enabled: Boolean(variantId),
+  });
+
+  const canReadMovements = can('stock:read');
+  const { data: variantMovementsRes, refetch: refetchMovements } = useQuery({
+    queryKey: ['variant-movements', variantId],
+    queryFn: () => mobileApi.getStockMovements({ variantId, limit: 5, offset: 0 }),
+    enabled: Boolean(variantId) && canReadMovements,
   });
 
   const baseUnit = useMemo(() => {
@@ -75,7 +92,14 @@ export default function VariantDetailScreen() {
         <Text style={[styles.errorTitle, { color: colors.danger }]}>
           {(error as Error)?.message || 'Varian tidak ditemukan.'}
         </Text>
-        <FieldButton label="Muat Ulang" variant="secondary" compact onPress={() => refetch()} />
+        <FieldButton
+          label="Muat Ulang"
+          variant="secondary"
+          compact
+          onPress={() => {
+            void refetch();
+          }}
+        />
       </View>
     );
   }
@@ -101,118 +125,54 @@ export default function VariantDetailScreen() {
       ? colors.warningBorder
       : colors.successBorder;
 
+  const canAdjustStock = can('stock:adjust');
+  const canReadSuppliers = can('suppliers:read');
+  const hasSupplier = Boolean(data.product.supplier_id);
+  const recentMovements = variantMovementsRes?.items || [];
+
+  const openStockOp = (tab: StockOperationTab) => {
+    setSuccessToast(null);
+    setStockModalTab(tab);
+    setStockModalOpen(true);
+  };
+
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.bg }]}
-      contentContainerStyle={styles.content}
-      refreshControl={
-        <RefreshControl
-          refreshing={isFetching && !isLoading}
-          onRefresh={() => {
-            void refetch();
-          }}
-          tintColor={colors.primary}
-        />
-      }
-    >
-      {/* 1. Product & Variant Identity Card */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={isFetching && !isLoading}
+            onRefresh={() => {
+              void refetch();
+              if (canReadMovements) void refetchMovements();
+            }}
+            tintColor={colors.primary}
+          />
+        }
       >
-        <View style={styles.badgesRow}>
+        {/* Success Feedback Toast */}
+        {successToast ? (
           <View
             style={[
-              styles.badge,
-              { backgroundColor: stockBadgeBg, borderColor: stockBadgeBorder },
+              styles.toastBox,
+              {
+                backgroundColor: colors.successSoft,
+                borderColor: colors.successBorder,
+                borderWidth: colors.borderWidth,
+              },
             ]}
           >
-            <Text style={[styles.badgeText, { color: stockBadgeColor }]}>
-              {data.is_out_of_stock
-                ? 'Stok Habis'
-                : data.is_low_stock
-                  ? 'Stok Menipis'
-                  : 'Stok Aman'}
-            </Text>
-          </View>
-          {isUnbarcoded ? (
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder },
-              ]}
-            >
-              <Ionicons name="layers-outline" size={12} color={colors.primary} />
-              <Text style={[styles.badgeText, { color: colors.primary }]}>
-                Material Curah / Non-Barcode
-              </Text>
-            </View>
-          ) : null}
-          {data.product.category_name ? (
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: colors.surfaceAlt, borderColor: colors.borderStrong },
-              ]}
-            >
-              <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
-                {data.product.category_name}
-              </Text>
-            </View>
-          ) : null}
-          {data.product.brand ? (
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: colors.surfaceAlt, borderColor: colors.borderStrong },
-              ]}
-            >
-              <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
-                {data.product.brand}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-
-        <Text style={[styles.productName, { color: colors.textMuted }]}>
-          {data.product.name}
-        </Text>
-        <Text style={[styles.variantName, { color: colors.text }]}>{data.variant_name}</Text>
-        <Text style={[styles.metaLine, { color: colors.textSecondary }]}>
-          SKU: {data.sku}
-          {data.barcode ? ` • Barcode: ${data.barcode}` : ''}
-        </Text>
-
-        {attributeEntries.length > 0 ? (
-          <View style={styles.attrRow}>
-            {attributeEntries.map(([k, v]) => (
-              <View
-                key={k}
-                style={[
-                  styles.attrPill,
-                  { backgroundColor: colors.surfaceAlt, borderColor: colors.border },
-                ]}
-              >
-                <Text style={[styles.attrText, { color: colors.textSecondary }]}>
-                  {k}: <Text style={{ color: colors.text, fontWeight: '800' }}>{String(v)}</Text>
-                </Text>
-              </View>
-            ))}
+            <Ionicons name="checkmark-circle" size={20} color={colors.success} />
+            <Text style={[styles.toastText, { color: colors.success }]}>{successToast}</Text>
           </View>
         ) : null}
-      </View>
 
-      {/* 2. Stock 3 KPI Cards: Fisik / Ditahan / Bebas Jual */}
-      <View style={styles.kpiRow}>
+        {/* 1. Product & Variant Identity Card */}
         <View
           style={[
-            styles.kpiCard,
+            styles.card,
             {
               backgroundColor: colors.surface,
               borderColor: colors.border,
@@ -220,112 +180,327 @@ export default function VariantDetailScreen() {
             },
           ]}
         >
-          <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Fisik</Text>
-          <Text style={[styles.kpiValue, { color: colors.text }]}>{formatQty(currentStock)}</Text>
-          <Text style={[styles.kpiUnit, { color: colors.textMuted }]}>{baseUnitName}</Text>
+          <View style={styles.badgesRow}>
+            <View
+              style={[
+                styles.badge,
+                { backgroundColor: stockBadgeBg, borderColor: stockBadgeBorder },
+              ]}
+            >
+              <Text style={[styles.badgeText, { color: stockBadgeColor }]}>
+                {data.is_out_of_stock
+                  ? 'Stok Habis'
+                  : data.is_low_stock
+                    ? 'Stok Menipis'
+                    : 'Stok Aman'}
+              </Text>
+            </View>
+            {isUnbarcoded ? (
+              <View
+                style={[
+                  styles.badge,
+                  { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder },
+                ]}
+              >
+                <Ionicons name="layers-outline" size={12} color={colors.primary} />
+                <Text style={[styles.badgeText, { color: colors.primary }]}>
+                  Material Curah / Non-Barcode
+                </Text>
+              </View>
+            ) : null}
+            {data.product.category_name ? (
+              <View
+                style={[
+                  styles.badge,
+                  { backgroundColor: colors.surfaceAlt, borderColor: colors.borderStrong },
+                ]}
+              >
+                <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
+                  {data.product.category_name}
+                </Text>
+              </View>
+            ) : null}
+            {data.product.brand ? (
+              <View
+                style={[
+                  styles.badge,
+                  { backgroundColor: colors.surfaceAlt, borderColor: colors.borderStrong },
+                ]}
+              >
+                <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
+                  {data.product.brand}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          <Text style={[styles.productName, { color: colors.textMuted }]}>
+            {data.product.name}
+          </Text>
+          <Text style={[styles.variantName, { color: colors.text }]}>{data.variant_name}</Text>
+          <Text style={[styles.metaLine, { color: colors.textSecondary }]}>
+            SKU: {data.sku}
+            {data.barcode ? ` • Barcode: ${data.barcode}` : ''}
+          </Text>
+
+          {attributeEntries.length > 0 ? (
+            <View style={styles.attrRow}>
+              {attributeEntries.map(([k, v]) => (
+                <View
+                  key={k}
+                  style={[
+                    styles.attrPill,
+                    { backgroundColor: colors.surfaceAlt, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.attrText, { color: colors.textSecondary }]}>
+                    {k}: <Text style={{ color: colors.text, fontWeight: '800' }}>{String(v)}</Text>
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
         </View>
 
-        <View
-          style={[
-            styles.kpiCard,
-            {
-              backgroundColor: colors.warningSoft,
-              borderColor: colors.warningBorder,
-              borderWidth: colors.borderWidth,
-            },
-          ]}
-        >
-          <Text style={[styles.kpiLabel, { color: colors.warning }]}>Ditahan</Text>
-          <Text style={[styles.kpiValue, { color: colors.warning }]}>
-            {formatQty(reservedStock)}
-          </Text>
-          <Text style={[styles.kpiUnit, { color: colors.warning }]}>Titipan</Text>
+        {/* 2. Stock 3 KPI Cards: Fisik / Ditahan / Bebas Jual */}
+        <View style={styles.kpiRow}>
+          <View
+            style={[
+              styles.kpiCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Fisik</Text>
+            <Text style={[styles.kpiValue, { color: colors.text }]}>
+              {formatQty(currentStock)}
+            </Text>
+            <Text style={[styles.kpiUnit, { color: colors.textMuted }]}>{baseUnitName}</Text>
+          </View>
+
+          <View
+            style={[
+              styles.kpiCard,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={[styles.kpiLabel, { color: colors.warning }]}>Ditahan</Text>
+            <Text style={[styles.kpiValue, { color: colors.warning }]}>
+              {formatQty(reservedStock)}
+            </Text>
+            <Text style={[styles.kpiUnit, { color: colors.warning }]}>Titipan</Text>
+          </View>
+
+          <View
+            style={[
+              styles.kpiCard,
+              {
+                backgroundColor: data.is_out_of_stock ? colors.dangerSoft : colors.successSoft,
+                borderColor: data.is_out_of_stock ? colors.dangerBorder : colors.successBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.kpiLabel,
+                { color: data.is_out_of_stock ? colors.danger : colors.success },
+              ]}
+            >
+              Bebas Jual
+            </Text>
+            <Text
+              style={[
+                styles.kpiValue,
+                { color: data.is_out_of_stock ? colors.danger : colors.success },
+              ]}
+            >
+              {formatQty(availableStock)}
+            </Text>
+            <Text
+              style={[
+                styles.kpiUnit,
+                { color: data.is_out_of_stock ? colors.danger : colors.success },
+              ]}
+            >
+              {baseUnitName}
+            </Text>
+          </View>
         </View>
 
-        <View
-          style={[
-            styles.kpiCard,
-            {
-              backgroundColor: data.is_out_of_stock ? colors.dangerSoft : colors.successSoft,
-              borderColor: data.is_out_of_stock ? colors.dangerBorder : colors.successBorder,
-              borderWidth: colors.borderWidth,
-            },
-          ]}
-        >
-          <Text
+        {stockLargestHighlight ? (
+          <View
             style={[
-              styles.kpiLabel,
-              { color: data.is_out_of_stock ? colors.danger : colors.success },
+              styles.highlightStrip,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: colors.primaryBorder,
+                borderWidth: colors.borderWidth,
+              },
             ]}
           >
-            Bebas Jual
-          </Text>
-          <Text
-            style={[
-              styles.kpiValue,
-              { color: data.is_out_of_stock ? colors.danger : colors.success },
-            ]}
-          >
-            {formatQty(availableStock)}
-          </Text>
-          <Text
-            style={[
-              styles.kpiUnit,
-              { color: data.is_out_of_stock ? colors.danger : colors.success },
-            ]}
-          >
-            {baseUnitName}
-          </Text>
-        </View>
-      </View>
+            <Ionicons name="cube-outline" size={16} color={colors.primary} />
+            <Text style={[styles.highlightText, { color: colors.primary }]}>
+              Stok Bebas Jual setara {stockLargestHighlight} (Batas min: {formatQty(data.min_stock)}{' '}
+              {baseUnitName})
+            </Text>
+          </View>
+        ) : null}
 
-      {stockLargestHighlight ? (
-        <View
-          style={[
-            styles.highlightStrip,
-            {
-              backgroundColor: colors.primarySoft,
-              borderColor: colors.primaryBorder,
-              borderWidth: colors.borderWidth,
-            },
-          ]}
-        >
-          <Ionicons name="cube-outline" size={16} color={colors.primary} />
-          <Text style={[styles.highlightText, { color: colors.primary }]}>
-            Stok Bebas Jual setara {stockLargestHighlight} (Batas minimum: {formatQty(data.min_stock)} {baseUnitName})
-          </Text>
-        </View>
+        {/* 3. Operational Field Actions (B1 Inbound Restock + WA Sales, D1 Opname/Rusak/Retur) */}
+        {canAdjustStock || (canReadSuppliers && hasSupplier) ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              Aksi Operasional Gudang
+            </Text>
+            {canAdjustStock ? (
+              <View style={styles.opsRow}>
+                <FieldButton
+                  label="Terima Barang"
+                  variant="success"
+                  compact
+                  style={styles.flexBtn}
+                  onPress={() => openStockOp('inbound')}
+                  icon={<Ionicons name="arrow-down-circle-outline" size={18} color="#ffffff" />}
+                />
+                <FieldButton
+                  label="Opname / Rusak"
+                  variant="primary"
+                  compact
+                  style={styles.flexBtn}
+                  onPress={() => openStockOp('opname')}
+                  icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
+                />
+              </View>
+            ) : null}
+
+            {canReadSuppliers && hasSupplier ? (
+              <FieldButton
+                label={`Hubungi Sales WA (${data.product.supplier_name || 'Supplier'})`}
+                variant="outline"
+                compact
+                onPress={() => setSalesSheetOpen(true)}
+                icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+              />
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* 4. Interactive Multi-Unit Calculator (RBAC + Eye Toggle for buy_price) */}
+        <MultiUnitCalculator
+          units={data.units}
+          currentStock={currentStock}
+          availableStock={availableStock}
+          canViewBuyPrice={can('products:view_buy_price')}
+          onBaseQtyChange={setCalcBaseQty}
+        />
+
+        {/* 5. Reactive Logistics & Truck Load Estimate Card */}
+        <LogisticsEstimateCard
+          baseQty={calcBaseQty}
+          baseUnitName={baseUnitName}
+          product={data.product}
+        />
+
+        {/* 6. Recent Audit Movements for This Variant */}
+        {canReadMovements ? (
+          <View style={styles.auditSection}>
+            <View style={styles.auditHeader}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                Riwayat Mutasi Varian Ini
+              </Text>
+              <FieldButton
+                label="Lihat Semua"
+                variant="outline"
+                compact
+                onPress={() =>
+                  router.push({
+                    pathname: '/movements',
+                    params: { variantId: data.id },
+                  } as any)
+                }
+              />
+            </View>
+            {recentMovements.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyAudit,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Text style={[styles.muted, { color: colors.textMuted }]}>
+                  Belum ada riwayat mutasi untuk varian ini.
+                </Text>
+              </View>
+            ) : (
+              recentMovements.map((mov) => (
+                <MovementAuditCard key={mov.id} movement={mov} compact />
+              ))
+            )}
+          </View>
+        ) : null}
+
+        {/* 7. Quick Field Action: Scan Next Item */}
+        <FieldButton
+          label="Pindai Barcode / QR Barang Lain"
+          variant="secondary"
+          onPress={() =>
+            router.replace({
+              pathname: '/(tabs)/scan',
+              params: { openScanner: String(Date.now()) },
+            } as any)
+          }
+          icon={<Ionicons name="scan-outline" size={20} color={colors.text} />}
+        />
+      </ScrollView>
+
+      {/* Modals: Inbound Restock / Opname / Rusak & Supplier Sales WA */}
+      {canAdjustStock ? (
+        <StockOperationModal
+          visible={stockModalOpen}
+          initialTab={stockModalTab}
+          variant={data}
+          onClose={() => setStockModalOpen(false)}
+          onSuccess={(res) => {
+            setSuccessToast(
+              `Mutasi berhasil disimpan! Stok fisik: ${formatQty(res.previous_stock)} → ${formatQty(res.current_stock)} ${baseUnitName}.`
+            );
+          }}
+        />
       ) : null}
 
-      {/* 3. Interactive Multi-Unit Calculator (RBAC + Eye Toggle for buy_price) */}
-      <MultiUnitCalculator
-        units={data.units}
-        currentStock={currentStock}
-        availableStock={availableStock}
-        canViewBuyPrice={can('products:view_buy_price')}
-        onBaseQtyChange={setCalcBaseQty}
-      />
-
-      {/* 4. Reactive Logistics & Truck Load Estimate Card */}
-      <LogisticsEstimateCard
-        baseQty={calcBaseQty}
-        baseUnitName={baseUnitName}
-        product={data.product}
-      />
-
-      {/* 5. Quick Field Action: Scan Next Item */}
-      <FieldButton
-        label="Pindai Barcode / QR Barang Lain"
-        variant="secondary"
-        onPress={() =>
-          router.replace({
-            pathname: '/(tabs)/scan',
-            params: { openScanner: String(Date.now()) },
-          } as any)
-        }
-        icon={<Ionicons name="scan-outline" size={20} color={colors.text} />}
-      />
-    </ScrollView>
+      {canReadSuppliers && data.product.supplier_id ? (
+        <SupplierSalesSheet
+          visible={salesSheetOpen}
+          supplierId={data.product.supplier_id}
+          supplierName={data.product.supplier_name || 'Supplier'}
+          productName={data.product.name}
+          variantName={data.variant_name}
+          currentStockText={`${formatQty(currentStock)} ${baseUnitName}`}
+          onClose={() => setSalesSheetOpen(false)}
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -339,10 +514,33 @@ const styles = StyleSheet.create({
     padding: 24,
     gap: 12,
   },
+  toastBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: RADII.lg,
+  },
+  toastText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '800',
+  },
   card: {
     borderRadius: RADII.xl,
     padding: 16,
-    gap: 8,
+    gap: 10,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  opsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  flexBtn: {
+    flex: 1,
   },
   badgesRow: {
     flexDirection: 'row',
@@ -405,6 +603,20 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12,
     fontWeight: '800',
+  },
+  auditSection: {
+    gap: 10,
+  },
+  auditHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  emptyAudit: {
+    borderRadius: RADII.xl,
+    padding: 14,
+    alignItems: 'center',
   },
   muted: { fontSize: 13, fontWeight: '600' },
   errorTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
