@@ -20,7 +20,10 @@ import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
-import { sharePickupReceiptPdf } from '../../src/utils/pickupReceiptPdf';
+import {
+  sharePickupReceiptPdf,
+  sharePickupReceiptTextWa,
+} from '../../src/utils/pickupReceiptPdf';
 import { buildReservationCustomerMessage, openWhatsApp } from '../../src/utils/whatsapp';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
@@ -60,6 +63,8 @@ export default function ReservationDetailAndPickupScreen() {
     useState<ReservationPickupRecord | null>(null);
   const [sharingPdfId, setSharingPdfId] = useState<string | null>(null);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const isSharingPdfRef = useRef(false);
 
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey('pickup'));
   const lastFingerprintRef = useRef<string>('');
@@ -188,18 +193,39 @@ export default function ReservationDetailAndPickupScreen() {
   };
 
   const handleSharePdf = async (pickup: ReservationPickupRecord) => {
+    if (!data || isSharingPdfRef.current) return;
+    isSharingPdfRef.current = true;
+    setPdfFeedback(null);
+    setPdfNotice(null);
+    setSharingPdfId(pickup.id);
+
+    try {
+      await triggerFieldFeedback('tap');
+      const res = await sharePickupReceiptPdf(data, pickup);
+
+      if (res.ok) {
+        await triggerFieldFeedback('success');
+        if (res.notice) {
+          setPdfNotice(res.notice);
+        }
+      } else if (!res.busy) {
+        await triggerFieldFeedback('error');
+        setPdfFeedback(res.error || 'Gagal membuat PDF bukti serah terima.');
+      }
+    } finally {
+      setSharingPdfId(null);
+      isSharingPdfRef.current = false;
+    }
+  };
+
+  const handleShareTextWa = async (pickup: ReservationPickupRecord) => {
     if (!data) return;
     setPdfFeedback(null);
-    setSharingPdfId(pickup.id);
     await triggerFieldFeedback('tap');
-    const res = await sharePickupReceiptPdf(data, pickup);
-    setSharingPdfId(null);
-
-    if (res.ok) {
-      await triggerFieldFeedback('success');
-    } else {
-      await triggerFieldFeedback('error');
-      setPdfFeedback(res.error || 'Gagal membuat PDF bukti serah terima.');
+    const sent = await sharePickupReceiptTextWa(data, pickup);
+    if (!sent) {
+      await triggerFieldFeedback('warning');
+      setPdfFeedback('Tidak dapat membuka WhatsApp atau menu bagikan di perangkat ini.');
     }
   };
 
@@ -283,13 +309,41 @@ export default function ReservationDetailAndPickupScreen() {
                 </Text>
               </View>
             </View>
-            <FieldButton
-              label="Bagikan Bukti PDF ke WhatsApp"
-              variant="success"
-              loading={sharingPdfId === latestCompletedPickup.id}
-              onPress={() => handleSharePdf(latestCompletedPickup)}
-              icon={<Ionicons name="share-social-outline" size={20} color="#ffffff" />}
-            />
+            <View style={styles.shareActionsRow}>
+              <FieldButton
+                label="Bukti PDF"
+                variant="success"
+                style={{ flex: 1 }}
+                loading={sharingPdfId === latestCompletedPickup.id}
+                disabled={sharingPdfId !== null && sharingPdfId !== latestCompletedPickup.id}
+                onPress={() => handleSharePdf(latestCompletedPickup)}
+                icon={<Ionicons name="document-text-outline" size={20} color="#ffffff" />}
+              />
+              <FieldButton
+                label="Kirim Teks WA"
+                variant="outline"
+                style={{ flex: 1 }}
+                disabled={sharingPdfId !== null}
+                onPress={() => handleShareTextWa(latestCompletedPickup)}
+                icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        {pdfNotice ? (
+          <View
+            style={[
+              styles.errorBox,
+              {
+                backgroundColor: colors.successSoft,
+                borderColor: colors.successBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+            <Text style={[styles.errorText, { color: colors.success }]}>{pdfNotice}</Text>
           </View>
         ) : null}
 
@@ -671,14 +725,27 @@ export default function ReservationDetailAndPickupScreen() {
                     </Text>
                   ) : null}
 
-                  <FieldButton
-                    label="Bagikan Bukti PDF / WhatsApp"
-                    variant="secondary"
-                    compact
-                    loading={sharingPdfId === pickup.id}
-                    onPress={() => handleSharePdf(pickup)}
-                    icon={<Ionicons name="document-text-outline" size={18} color={colors.text} />}
-                  />
+                  <View style={styles.shareActionsRow}>
+                    <FieldButton
+                      label="Bagikan PDF"
+                      variant="secondary"
+                      compact
+                      style={{ flex: 1 }}
+                      loading={sharingPdfId === pickup.id}
+                      disabled={sharingPdfId !== null && sharingPdfId !== pickup.id}
+                      onPress={() => handleSharePdf(pickup)}
+                      icon={<Ionicons name="document-text-outline" size={18} color={colors.text} />}
+                    />
+                    <FieldButton
+                      label="Kirim WA"
+                      variant="outline"
+                      compact
+                      style={{ flex: 1 }}
+                      disabled={sharingPdfId !== null}
+                      onPress={() => handleShareTextWa(pickup)}
+                      icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+                    />
+                  </View>
                 </View>
               );
             })
@@ -790,6 +857,12 @@ const styles = StyleSheet.create({
   },
   pickupReceiver: { fontSize: 14, fontWeight: '800' },
   pickupItemLine: { fontSize: 12, lineHeight: 18 },
+  shareActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -30,7 +30,12 @@ import {
   pickBestSalesPhone,
 } from '../utils/whatsapp';
 import { formatSignedQtyChange, getMovementMeta } from '../utils/movementLabels';
-import { buildPickupReceiptHtml, escapeHtml } from '../utils/pickupReceiptPdf';
+import {
+  buildPickupReceiptHtml,
+  buildPickupReceiptWhatsappText,
+  buildSafeReceiptPdfFilename,
+  escapeHtml,
+} from '../utils/pickupReceiptPdf';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -383,6 +388,13 @@ async function runTests() {
   assert.ok(pdfHtml.includes('CV Bangun &lt;Jaya&gt;'), 'Nama pelanggan wajib ter-escape HTML');
   assert.ok(pdfHtml.includes('Pak Slamet') && pdfHtml.includes('B 9988 ZZZ'));
   assert.ok(pdfHtml.includes('25 Sak') && pdfHtml.includes('15 Sak'));
+
+  const safePdfName = buildSafeReceiptPdfFilename('TTP/2026 11#29-A1B2', '01950f00-abcd-7890-cdef');
+  assert.equal(safePdfName, 'Bukti-Serah-Terima-TTP-2026-11-29-A1B2-90cdef.pdf');
+
+  const waReceiptText = buildPickupReceiptWhatsappText(mockReservation, mockPickup);
+  assert.ok(waReceiptText.includes('*BUKTI SERAH TERIMA BARANG — UD SAHABAT GUDANG*'));
+  assert.ok(waReceiptText.includes('TTP-20261129-A1B2') && waReceiptText.includes('*25 Sak*'));
 
   assert.equal(getMovementMeta('PURCHASE_RESTOCK').shortLabel, 'Restock');
   assert.equal(getMovementMeta('RESERVATION_PICKUP').shortLabel, 'Pickup');

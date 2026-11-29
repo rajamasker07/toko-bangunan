@@ -1,13 +1,28 @@
 import { formatQty, parseDecimal } from './decimal';
+import { openWhatsApp } from './whatsapp';
 import type { ReservationDetailPayload, ReservationPickupRecord } from '../types';
 
-function getPlatformOS(): string {
+function getRNRuntime(): {
+  Platform?: { OS?: string };
+  Share?: { share: (content: { message: string; title?: string }) => Promise<any> };
+  AppState?: {
+    currentState?: string;
+    addEventListener?: (
+      type: 'change',
+      listener: (state: string) => void
+    ) => { remove: () => void };
+  };
+} {
   try {
-    const rn = require('react-native');
-    return rn?.Platform?.OS ?? 'web';
+    return require('react-native') ?? {};
   } catch {
-    return 'node';
+    return {};
   }
+}
+
+function getPlatformOS(): string {
+  const rn = getRNRuntime();
+  return rn?.Platform?.OS ?? 'node';
 }
 
 export function escapeHtml(raw: unknown): string {
@@ -33,6 +48,76 @@ function formatDateTimeId(iso: string | null | undefined): string {
 }
 
 /**
+ * Menghasilkan nama berkas PDF yang bersih, aman untuk filesystem Android/iOS,
+ * dan mudah dikenali pelanggan saat dikirim lewat WhatsApp.
+ */
+export function buildSafeReceiptPdfFilename(
+  reservationCode: string | null | undefined,
+  pickupId?: string | null
+): string {
+  const safeCode =
+    String(reservationCode || 'TIKET')
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'TIKET';
+
+  const shortPickup = pickupId
+    ? String(pickupId)
+        .replace(/[^A-Za-z0-9]+/g, '')
+        .slice(-6)
+    : '';
+
+  const suffix = shortPickup ? `-${shortPickup}` : '';
+  return `Bukti-Serah-Terima-${safeCode}${suffix}.pdf`;
+}
+
+/**
+ * Menyusun ringkasan teks bukti serah terima resmi untuk dikirim langsung via chat WhatsApp.
+ */
+export function buildPickupReceiptWhatsappText(
+  reservation: ReservationDetailPayload,
+  pickup: ReservationPickupRecord
+): string {
+  const pickupItems = Array.isArray(pickup.items) ? pickup.items : [];
+  const itemLines = pickupItems.map((item, idx) => {
+    const pickedQty = parseDecimal(item.qty_picked_up_base ?? item.qty_picked_up, 0);
+    const remainingAfter =
+      item.remaining_base_after !== undefined && item.remaining_base_after !== null
+        ? parseDecimal(item.remaining_base_after, 0)
+        : null;
+    const unitLabel = item.base_unit_name || item.unit_name || 'Unit';
+    const title = [item.product_name, item.variant_name].filter(Boolean).join(' — ') || 'Material';
+    const remInfo =
+      remainingAfter !== null ? ` (Sisa ditahan: ${formatQty(remainingAfter)} ${unitLabel})` : '';
+    return `${idx + 1}. ${title}: *${formatQty(pickedQty)} ${unitLabel}*${remInfo}`;
+  });
+
+  const statusText =
+    reservation.status === 'COMPLETED'
+      ? 'SELESAI DIAMBIL PENUH'
+      : reservation.status === 'PARTIAL'
+        ? 'PENGAMBILAN BERTAHAP (PARSIAL)'
+        : reservation.status;
+
+  const lines = [
+    '*BUKTI SERAH TERIMA BARANG — UD SAHABAT GUDANG*',
+    `Tiket: *${reservation.reservation_code}* (${statusText})`,
+    `Pelanggan: ${reservation.customer_name}`,
+    `Waktu Serah Terima: ${formatDateTimeId(pickup.picked_up_at)}`,
+    `Penerima / Supir: ${pickup.receiver_name}${pickup.vehicle_plate ? ` (${pickup.vehicle_plate})` : ''}`,
+    `Petugas Gudang: ${pickup.handed_by || '-'}`,
+    ...(reservation.invoice_no ? [`No. Nota: ${reservation.invoice_no}`] : []),
+    '',
+    '*Rincian Barang Dimuat:*',
+    ...(itemLines.length > 0 ? itemLines : ['-']),
+    ...(pickup.notes ? ['', `Catatan: ${pickup.notes}`] : []),
+  ];
+
+  return lines.join('\n');
+}
+
+/**
  * Menyusun HTML bukti serah terima barang titipan resmi UD Sahabat Gudang (C3)
  * siap cetak/ekspor ke PDF via `expo-print` dan dibagikan ke WhatsApp via `expo-sharing`.
  */
@@ -50,7 +135,8 @@ export function buildPickupReceiptHtml(
           ? parseDecimal(item.remaining_base_after, 0)
           : null;
       const unitLabel = item.base_unit_name || item.unit_name || 'Unit';
-      const itemTitle = [item.product_name, item.variant_name].filter(Boolean).join(' — ') || 'Material';
+      const itemTitle =
+        [item.product_name, item.variant_name].filter(Boolean).join(' — ') || 'Material';
 
       return `
         <tr>
@@ -303,12 +389,80 @@ export function buildPickupReceiptHtml(
 </html>`;
 }
 
+/**
+ * Membungkus promise `Sharing.shareAsync` agar tidak menggantung selamanya di Android/Expo Go
+ * apabila `OnActivityResult` tidak terpanggil setelah user menutup dialog share sistem.
+ */
+async function awaitShareWithResumeUnlock(sharePromise: Promise<unknown>): Promise<void> {
+  const rn = getRNRuntime();
+  const appState = rn?.AppState;
+  if (!appState?.addEventListener) {
+    await sharePromise;
+    return;
+  }
+
+  let sawBackground = false;
+  let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  let subscription: { remove: () => void } | undefined;
+
+  try {
+    await Promise.race([
+      sharePromise,
+      new Promise<void>((resolve) => {
+        subscription = appState.addEventListener!('change', (nextState: string) => {
+          if (nextState === 'background' || nextState === 'inactive') {
+            sawBackground = true;
+          } else if (sawBackground && nextState === 'active') {
+            if (resumeTimer) clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => resolve(), 1200);
+          }
+        });
+      }),
+    ]);
+  } finally {
+    if (resumeTimer) clearTimeout(resumeTimer);
+    if (subscription) subscription.remove();
+  }
+}
+
+let isPdfOperationActive = false;
+
+export interface SharePickupReceiptResult {
+  ok: boolean;
+  method: 'share' | 'preview' | 'print';
+  busy?: boolean;
+  notice?: string;
+  error?: string;
+}
+
+/**
+ * Mengekspor & membagikan PDF bukti serah terima dengan rantai pengaman berlapis:
+ * 1. Tulis berkas PDF bernama rapi (`Bukti-Serah-Terima-TTP-....pdf`) via `expo-file-system`
+ *    agar terhindar dari masalah path `%2540` / FD terbuka dari `PrintModule`.
+ * 2. Coba `Sharing.shareAsync` (cache -> fallback document directory).
+ * 3. Jika `ExpoSharing.shareAsync` ditolak di lingkungan sandbox Expo Go Android
+ *    (`SharingFileProvider` / `ScopedContext`), otomatis buka PDF di penampil dokumen perangkat
+ *    via `File.preview()` (`FileSystemFileProvider`) yang memiliki tombol Bagikan ke WhatsApp.
+ * 4. Jika perangkat tidak memiliki penampil PDF, otomatis buka dialog sistem Simpan PDF / Cetak
+ *    via `Print.printAsync({ html })`.
+ */
 export async function sharePickupReceiptPdf(
   reservation: ReservationDetailPayload,
   pickup: ReservationPickupRecord
-): Promise<{ ok: boolean; method: 'share' | 'print'; error?: string }> {
+): Promise<SharePickupReceiptResult> {
+  if (isPdfOperationActive) {
+    return {
+      ok: false,
+      method: 'share',
+      busy: true,
+      error: 'Proses pembuatan PDF sedang berjalan, mohon tunggu sebentar.',
+    };
+  }
+
+  isPdfOperationActive = true;
   const html = buildPickupReceiptHtml(reservation, pickup);
   const platformOs = getPlatformOS();
+  const fileName = buildSafeReceiptPdfFilename(reservation.reservation_code, pickup.id);
 
   try {
     const Print = await import('expo-print');
@@ -318,29 +472,142 @@ export async function sharePickupReceiptPdf(
       return { ok: true, method: 'print' };
     }
 
-    const { uri } = await Print.printToFileAsync({
+    const printed = await Print.printToFileAsync({
       html,
-      base64: false,
+      base64: true,
     });
 
-    const Sharing = await import('expo-sharing');
-    const canShare = await Sharing.isAvailableAsync();
-    if (canShare) {
-      await Sharing.shareAsync(uri, {
-        mimeType: 'application/pdf',
-        UTI: 'com.adobe.pdf',
-        dialogTitle: `Bagikan Bukti Serah Terima ${reservation.reservation_code} (WhatsApp / PDF)`,
-      });
-      return { ok: true, method: 'share' };
+    let stagedCacheFile: any = null;
+    let stagedDocFile: any = null;
+
+    try {
+      const { File, Paths } = await import('expo-file-system');
+      if (printed.base64) {
+        const cacheCandidate = new File(Paths.cache, fileName);
+        cacheCandidate.create({ overwrite: true, intermediates: true });
+        await cacheCandidate.write(printed.base64, { encoding: 'base64' });
+        if (cacheCandidate.exists) {
+          stagedCacheFile = cacheCandidate;
+        }
+      }
+    } catch (fsStageErr) {
+      console.warn('[PDF Share] Gagal menyiapkan berkas di Paths.cache:', fsStageErr);
     }
 
-    await Print.printAsync({ uri });
-    return { ok: true, method: 'print' };
+    const shareOptions = {
+      mimeType: 'application/pdf',
+      UTI: 'com.adobe.pdf',
+      dialogTitle: `Bagikan Bukti Serah Terima ${reservation.reservation_code}`,
+    };
+
+    // Tier 1: ExpoSharing.shareAsync (coba dari Paths.cache, lalu Paths.document bila ditolak root provider)
+    try {
+      const Sharing = await import('expo-sharing');
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        const primaryUri = stagedCacheFile?.uri || printed.uri;
+        try {
+          await awaitShareWithResumeUnlock(Sharing.shareAsync(primaryUri, shareOptions));
+          return { ok: true, method: 'share' };
+        } catch (firstShareErr: any) {
+          const msg = String(firstShareErr?.message || '');
+          console.warn('[PDF Share] Percobaan pertama ExpoSharing.shareAsync ditolak:', msg);
+
+          const isAlreadyInProgress = /another share request/i.test(msg);
+          if (!isAlreadyInProgress && printed.base64) {
+            try {
+              const { File, Paths } = await import('expo-file-system');
+              const docCandidate = new File(Paths.document, fileName);
+              docCandidate.create({ overwrite: true, intermediates: true });
+              await docCandidate.write(printed.base64, { encoding: 'base64' });
+              if (docCandidate.exists) {
+                stagedDocFile = docCandidate;
+                await awaitShareWithResumeUnlock(
+                  Sharing.shareAsync(docCandidate.uri, shareOptions)
+                );
+                return { ok: true, method: 'share' };
+              }
+            } catch (secondShareErr: any) {
+              console.warn(
+                '[PDF Share] Percobaan kedua ExpoSharing.shareAsync (Paths.document) ditolak:',
+                secondShareErr?.message || secondShareErr
+              );
+            }
+          }
+        }
+      }
+    } catch (sharingImportErr) {
+      console.warn('[PDF Share] Modul expo-sharing tidak tersedia:', sharingImportErr);
+    }
+
+    // Tier 2: Buka PDF bernama rapi lewat FileSystemFileProvider (`File.preview`) di Android/iOS
+    const previewCandidate = stagedCacheFile || stagedDocFile;
+    if (previewCandidate) {
+      try {
+        const canPreview = await previewCandidate.canPreview({ mimeType: 'application/pdf' });
+        if (canPreview) {
+          await previewCandidate.preview({
+            title: fileName,
+            mimeType: 'application/pdf',
+          });
+          return {
+            ok: true,
+            method: 'preview',
+            notice:
+              'PDF Bukti Serah Terima dibuka. Ketuk ikon Bagikan di pojok penampil PDF untuk meneruskan berkas ke WhatsApp.',
+          };
+        }
+      } catch (previewErr) {
+        console.warn('[PDF Share] Fallback File.preview gagal, beralih ke Print.printAsync:', previewErr);
+      }
+    }
+
+    // Tier 3: Dialog sistem Cetak / Simpan sebagai PDF bawaan OS (tanpa ketergantungan FileProvider)
+    await Print.printAsync({ html });
+    return {
+      ok: true,
+      method: 'print',
+      notice:
+        'Dialog Simpan PDF / Cetak dibuka. Pilih "Simpan sebagai PDF" lalu bagikan ke WhatsApp.',
+    };
   } catch (err: any) {
     return {
       ok: false,
       method: platformOs === 'web' ? 'print' : 'share',
       error: err?.message || 'Gagal membuat atau membagikan PDF bukti serah terima.',
     };
+  } finally {
+    isPdfOperationActive = false;
   }
+}
+
+/**
+ * Mengirimkan ringkasan teks bukti serah terima langsung ke WhatsApp pelanggan
+ * (atau membuka system share teks bila nomor telepon pelanggan belum tercatat).
+ */
+export async function sharePickupReceiptTextWa(
+  reservation: ReservationDetailPayload,
+  pickup: ReservationPickupRecord
+): Promise<boolean> {
+  const message = buildPickupReceiptWhatsappText(reservation, pickup);
+
+  if (reservation.customer_phone) {
+    const opened = await openWhatsApp(reservation.customer_phone, message);
+    if (opened) return true;
+  }
+
+  const rn = getRNRuntime();
+  if (rn?.Share?.share) {
+    try {
+      await rn.Share.share({
+        title: `Bukti Serah Terima ${reservation.reservation_code}`,
+        message,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
