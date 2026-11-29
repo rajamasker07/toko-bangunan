@@ -4,6 +4,7 @@ import type {
   AddGoodsReceiptItemRequest,
   AdjustStockRequest,
   AdjustStockResponse,
+  ApproveStockOpnameRequest,
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
@@ -11,20 +12,29 @@ import type {
   CatalogProductItem,
   CategoryTreeNode,
   CreateGoodsReceiptRequest,
+  CreateStockOpnameSessionRequest,
   DashboardSummaryPayload,
   GoodsReceiptDetailPayload,
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
+  OpnameApprovalConfig,
   PickupReservationRequest,
   ProductListFilters,
   ReceiveGoodsReceiptRequest,
+  RecordOpnameItemCountRequest,
+  RejectStockOpnameRequest,
   ReservationAlertStats,
   ReservationDetailPayload,
   ReservationListFilters,
   ReservationListResponse,
   StockMovementsFilters,
   StockMovementsListResponse,
+  StockOpnameDashboardSummary,
+  StockOpnameListFilters,
+  StockOpnameListResponse,
+  StockOpnameSessionDetail,
+  SubmitStockOpnameRequest,
   SupplierOptionItem,
   SupplierSalesItem,
   SystemVersionPayload,
@@ -486,6 +496,32 @@ export function buildGoodsReceiptsQueryString(filters?: GoodsReceiptListFilters)
   return qs ? `?${qs}` : '';
 }
 
+export function buildOpnameSessionsQueryString(filters?: StockOpnameListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') {
+    params.set('status', filters.status);
+  }
+  if (filters.scopeType && filters.scopeType !== 'ALL') {
+    params.set('scopeType', filters.scopeType);
+  }
+  if (filters.categoryId) {
+    params.set('categoryId', filters.categoryId);
+  }
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -651,6 +687,100 @@ export const mobileApi = {
       {
         method: 'POST',
         body: JSON.stringify({ reason }),
+      }
+    ),
+
+  // Issue #16: Sesi Stock Opname Terstruktur (Cycle Count, Blind Count & Approval)
+  getOpnameConfig: () => fetchJson<OpnameApprovalConfig>('/stock-opnames/config'),
+
+  updateOpnameConfig: (payload: OpnameApprovalConfig) =>
+    fetchJson<OpnameApprovalConfig>('/stock-opnames/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getOpnameSummary: () => fetchJson<StockOpnameDashboardSummary>('/stock-opnames/summary'),
+
+  getOpnameSessions: (filters?: StockOpnameListFilters) =>
+    fetchJson<StockOpnameListResponse>(`/stock-opnames${buildOpnameSessionsQueryString(filters)}`),
+
+  getOpnameSessionById: (idOrCode: string) =>
+    fetchJson<StockOpnameSessionDetail>(`/stock-opnames/${encodeURIComponent(idOrCode.trim())}`),
+
+  createOpnameSession: (payload: CreateStockOpnameSessionRequest) =>
+    fetchJson<StockOpnameSessionDetail>('/stock-opnames', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addOpnameItem: (
+    sessionId: string,
+    payload: { variant_id: string; location_note?: string; notes?: string }
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  recordOpnameItemCount: (
+    sessionId: string,
+    variantId: string,
+    payload: RecordOpnameItemCountRequest
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/items/${encodeURIComponent(variantId.trim())}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  submitOpnameSession: (
+    sessionId: string,
+    payload: SubmitStockOpnameRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/submit`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  approveOpnameSession: (
+    sessionId: string,
+    payload: ApproveStockOpnameRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/approve`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  rejectOpnameSession: (sessionId: string, payload: RejectStockOpnameRequest) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelOpnameSession: (sessionId: string, cancelReason: string) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ cancel_reason: cancelReason }),
       }
     ),
 };

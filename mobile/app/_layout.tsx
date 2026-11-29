@@ -158,6 +158,33 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="opname/index"
+          options={{
+            headerShown: true,
+            title: 'Stock Opname Terstruktur',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="opname/create"
+          options={{
+            headerShown: true,
+            title: 'Buat Sesi Cycle Count',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="opname/[id]"
+          options={{
+            headerShown: true,
+            title: 'Sesi Stock Opname',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}

@@ -647,3 +647,164 @@ export interface AddGoodsReceiptItemRequest {
   qty_expected_base?: number;
   notes?: string;
 }
+
+// Issue #16: Sesi Stock Opname Terstruktur (Cycle Count, Blind Count, Batch Commit & Approval)
+export type StockOpnameStatus =
+  | 'IN_PROGRESS'
+  | 'PENDING_APPROVAL'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export type StockOpnameScopeType = 'CATEGORY' | 'ZONE' | 'LOW_STOCK' | 'CUSTOM';
+
+export interface OpnameApprovalConfig {
+  abs_qty_threshold: number;
+  pct_threshold: number;
+  always_require_approval: boolean;
+}
+
+export interface StockOpnameCountBreakdownItem {
+  unit_name: string;
+  conversion_factor: number;
+  qty_unit: number;
+}
+
+export interface StockOpnameDashboardSummary {
+  in_progress_count: number;
+  pending_approval_count: number;
+  completed_today_count: number;
+  flagged_items_pending_count: number;
+  can_approve: boolean;
+  approval_config: OpnameApprovalConfig;
+}
+
+export interface StockOpnameSessionSummary {
+  id: string;
+  session_code: string;
+  title: string;
+  scope_type: StockOpnameScopeType;
+  category_id: string | null;
+  category_name: string | null;
+  zone_name: string | null;
+  is_blind_count: boolean;
+  is_blind_masked: boolean;
+  status: StockOpnameStatus;
+  notes: string | null;
+  approval_threshold_snapshot: OpnameApprovalConfig;
+  created_by_user_id: string | null;
+  created_by_name: string;
+  submitted_by_user_id: string | null;
+  submitted_by_name: string | null;
+  submitted_at: string | null;
+  submit_notes: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+  committed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  total_items: number;
+  counted_items: number;
+  uncounted_items: number;
+  items_with_variance: number | null;
+  items_requiring_approval: number | null;
+  total_variance_abs: number | null;
+}
+
+export interface StockOpnameItem {
+  id: string;
+  session_id: string;
+  product_id: string;
+  product_name: string;
+  product_sku: string;
+  category_name: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku: string;
+  variant_barcode: string | null;
+  base_unit: string;
+  units: VariantUnitItem[];
+  counted_qty_base: number | null;
+  count_breakdown: StockOpnameCountBreakdownItem[];
+  location_note: string | null;
+  notes: string | null;
+  counted_by_user_id: string | null;
+  counted_by_name: string | null;
+  counted_at: string | null;
+  system_stock_snapshot: number | null;
+  reserved_stock_snapshot: number | null;
+  live_current_stock: number | null;
+  live_reserved_stock: number | null;
+  variance_qty: number | null;
+  variance_pct: number | null;
+  requires_approval: boolean | null;
+  below_live_reserved: boolean | null;
+  base_buy_price: number | null;
+  estimated_variance_buy_value: number | null;
+  committed_previous_stock: number | null;
+  committed_stock_change: number | null;
+  committed_new_stock: number | null;
+  stock_movement_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StockOpnameSessionDetail extends StockOpnameSessionSummary {
+  can_approve: boolean;
+  items_below_reserved: number | null;
+  estimated_net_variance_buy_value: number | null;
+  items: StockOpnameItem[];
+}
+
+export interface StockOpnameListFilters {
+  status?: string;
+  scopeType?: string;
+  categoryId?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface StockOpnameListResponse {
+  items: StockOpnameSessionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateStockOpnameSessionRequest {
+  title?: string;
+  scope_type: StockOpnameScopeType;
+  category_id?: string;
+  zone_name?: string;
+  variant_ids?: string[];
+  is_blind_count?: boolean;
+  notes?: string;
+  max_items?: number;
+}
+
+export interface RecordOpnameItemCountRequest {
+  clear_count?: boolean;
+  counted_qty_base?: number;
+  count_breakdown?: StockOpnameCountBreakdownItem[];
+  location_note?: string | null;
+  notes?: string | null;
+}
+
+export interface SubmitStockOpnameRequest {
+  allow_uncounted?: boolean;
+  submit_notes?: string;
+}
+
+export interface ApproveStockOpnameRequest {
+  review_notes?: string;
+}
+
+export interface RejectStockOpnameRequest {
+  review_notes: string;
+  reopen?: boolean;
+}

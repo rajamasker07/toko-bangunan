@@ -15,6 +15,7 @@
     "test:issue9": "tsx src/scripts/testIssue9ProductFilters.ts",
     "test:issue11": "tsx src/scripts/testIssue11ScanAndIdempotency.ts",
     "test:issue15": "tsx src/scripts/testIssue15GoodsReceiptAndBarcode.ts",
+    "test:issue16": "tsx src/scripts/testIssue16StockOpname.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",

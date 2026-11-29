@@ -22,6 +22,24 @@ export function hasAnyPermission(
   return requiredList.some((p) => permissions.includes(p));
 }
 
+/**
+ * Selaras dengan aturan backend `canApproveOpname(role)`:
+ * Owner, Admin, atau peran kustom dengan `stock:adjust` + `master:write` berwenang
+ * menyetujui / menolak selisih stock opname & mengubah ambang batas approval.
+ */
+export function canApproveOpname(
+  permissions: readonly Permission[] | undefined,
+  role: UserRole | undefined
+): boolean {
+  if (!role) return false;
+  const normalized = role.toLowerCase();
+  if (normalized === 'owner') return true;
+  const canAdjust = hasPermission(permissions, role, 'stock:adjust');
+  if (!canAdjust) return false;
+  if (normalized === 'admin') return true;
+  return hasPermission(permissions, role, 'master:write');
+}
+
 export function getRoleDisplayLabel(role?: string | null): string {
   switch ((role || '').toLowerCase()) {
     case 'owner':
