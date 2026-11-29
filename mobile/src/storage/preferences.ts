@@ -51,39 +51,99 @@ function createMemoryKVStore(): SyncKVStore {
 
 let kvInstance: SyncKVStore | null = null;
 
+function createWebLocalStorageKVStore(): SyncKVStore | null {
+  try {
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && window.localStorage) {
+      const storage = window.localStorage;
+      const prefix = 'udsahabat_pref:';
+      return {
+        getString(key) {
+          const val = storage.getItem(prefix + key);
+          return val !== null ? val : undefined;
+        },
+        set(key, value) {
+          storage.setItem(prefix + key, String(value));
+        },
+        getBoolean(key) {
+          const raw = storage.getItem(prefix + key);
+          if (raw === null) return undefined;
+          return raw === 'true';
+        },
+        getNumber(key) {
+          const raw = storage.getItem(prefix + key);
+          if (raw === null) return undefined;
+          const num = Number(raw);
+          return Number.isFinite(num) ? num : undefined;
+        },
+        delete(key) {
+          storage.removeItem(prefix + key);
+        },
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isNitroMMKVSupported(): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ConstantsModule = require('expo-constants');
+    const Constants = ConstantsModule?.default ?? ConstantsModule;
+    // Di Expo Go, modul native kustom (NitroModules / MMKV) tidak tersedia — hindari require()
+    // agar Metro/Hermes tidak memicu LogBox error saat inisialisasi modul.
+    if (Constants?.executionEnvironment === 'storeClient' || Constants?.appOwnership === 'expo') {
+      return false;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native');
+    const getTurboModule = rn?.TurboModuleRegistry?.get;
+    if (typeof getTurboModule === 'function') {
+      return getTurboModule('NitroModules') != null;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function getKVStore(): SyncKVStore {
   if (kvInstance) return kvInstance;
 
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mmkvModule = require('react-native-mmkv');
-    if (typeof mmkvModule?.createMMKV === 'function') {
-      const mmkv = mmkvModule.createMMKV({ id: 'udsahabat-gudang-prefs' });
-      kvInstance = {
-        getString: (k) => mmkv.getString(k),
-        set: (k, v) => mmkv.set(k, v),
-        getBoolean: (k) => mmkv.getBoolean(k),
-        getNumber: (k) => mmkv.getNumber(k),
-        delete: (k) => (typeof mmkv.remove === 'function' ? mmkv.remove(k) : mmkv.delete(k)),
-      };
-      return kvInstance;
+  if (isNitroMMKVSupported()) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mmkvModule = require('react-native-mmkv');
+      if (typeof mmkvModule?.createMMKV === 'function') {
+        const mmkv = mmkvModule.createMMKV({ id: 'udsahabat-gudang-prefs' });
+        kvInstance = {
+          getString: (k) => mmkv.getString(k),
+          set: (k, v) => mmkv.set(k, v),
+          getBoolean: (k) => mmkv.getBoolean(k),
+          getNumber: (k) => mmkv.getNumber(k),
+          delete: (k) => (typeof mmkv.remove === 'function' ? mmkv.remove(k) : mmkv.delete(k)),
+        };
+        return kvInstance;
+      }
+      if (typeof mmkvModule?.MMKV === 'function') {
+        const mmkv = new mmkvModule.MMKV({ id: 'udsahabat-gudang-prefs' });
+        kvInstance = {
+          getString: (k) => mmkv.getString(k),
+          set: (k, v) => mmkv.set(k, v),
+          getBoolean: (k) => mmkv.getBoolean(k),
+          getNumber: (k) => mmkv.getNumber(k),
+          delete: (k) => mmkv.delete(k),
+        };
+        return kvInstance;
+      }
+    } catch {
+      // Fallback aman ke localStorage / memory store
     }
-    if (typeof mmkvModule?.MMKV === 'function') {
-      const mmkv = new mmkvModule.MMKV({ id: 'udsahabat-gudang-prefs' });
-      kvInstance = {
-        getString: (k) => mmkv.getString(k),
-        set: (k, v) => mmkv.set(k, v),
-        getBoolean: (k) => mmkv.getBoolean(k),
-        getNumber: (k) => mmkv.getNumber(k),
-        delete: (k) => mmkv.delete(k),
-      };
-      return kvInstance;
-    }
-  } catch {
-    // Fallback aman untuk Expo Go / Jest / Node CLI test
   }
 
-  kvInstance = createMemoryKVStore();
+  kvInstance = createWebLocalStorageKVStore() ?? createMemoryKVStore();
   return kvInstance;
 }
 

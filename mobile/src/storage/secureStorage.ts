@@ -50,7 +50,27 @@ async function getBackend(): Promise<SecureStorageBackend> {
       }
     }
   } catch {
-    // Fallback ke memory backend saat berjalan di Node test runner / Web
+    // Fallback ke sessionStorage (Expo Web) atau memory backend (Node test runner)
+  }
+
+  try {
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && window.sessionStorage) {
+      const storage = window.sessionStorage;
+      resolvedBackend = {
+        async getItem(key: string) {
+          return storage.getItem(key);
+        },
+        async setItem(key: string, value: string) {
+          storage.setItem(key, value);
+        },
+        async deleteItem(key: string) {
+          storage.removeItem(key);
+        },
+      };
+      return resolvedBackend;
+    }
+  } catch {
+    // Abaikan jika sessionStorage diblokir browser
   }
 
   resolvedBackend = createMemoryBackend();

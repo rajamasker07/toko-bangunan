@@ -50,6 +50,33 @@ function getDefaultPlatformServerUrl(): string {
     typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL?.trim() : undefined;
   if (envUrl) return envUrl.replace(/\/+$/, '');
 
+  // Saat dibuka melalui Expo Web di browser, ikuti hostname aktif (localhost atau IP LAN)
+  if (
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    window.location?.hostname
+  ) {
+    return `http://${window.location.hostname}:5000`;
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ConstantsModule = require('expo-constants');
+    const Constants = ConstantsModule?.default ?? ConstantsModule;
+    const hostUri: string | undefined =
+      Constants?.expoConfig?.hostUri ||
+      Constants?.manifest2?.extra?.expoGo?.debuggerHost ||
+      Constants?.manifest?.debuggerHost;
+    if (hostUri && typeof hostUri === 'string') {
+      const host = hostUri.split(':')[0]?.trim();
+      if (host && host !== 'localhost' && host !== '127.0.0.1') {
+        return `http://${host}:5000`;
+      }
+    }
+  } catch {
+    // Node CLI / Web
+  }
+
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rn = require('react-native');

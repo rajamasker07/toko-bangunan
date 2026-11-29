@@ -14,9 +14,11 @@ async function sha256Hex(input: string): Promise<string> {
     // Fallback ke Node crypto saat berjalan di CLI test runner
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const nodeCrypto = require('node:crypto');
-  return nodeCrypto.createHash('sha256').update(input).digest('hex');
+  const encoded = new TextEncoder().encode(input);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 async function generateRandomSalt(): Promise<string> {
@@ -29,12 +31,14 @@ async function generateRandomSalt(): Promise<string> {
         .join('');
     }
   } catch {
-    // Fallback
+    // Fallback ke Web Crypto API
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const nodeCrypto = require('node:crypto');
-  return nodeCrypto.randomBytes(16).toString('hex');
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export function isValidPinFormat(pin: string): boolean {
