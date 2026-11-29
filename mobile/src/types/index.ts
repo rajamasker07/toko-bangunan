@@ -200,3 +200,64 @@ export interface ReservationDetailPayload {
   }> | null;
   created_at: string;
 }
+
+export type ProductSearchMode = 'hybrid' | 'keyword' | 'semantic';
+export type ProductStockFilter = 'all' | 'low' | 'out' | 'normal';
+export type ProductMatchType = 'exact' | 'hybrid' | 'semantic' | 'keyword';
+
+export interface CategoryTreeNode {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  description?: string | null;
+  parent_name?: string | null;
+  children?: CategoryTreeNode[];
+}
+
+export interface BrandItem {
+  id: string;
+  name: string;
+  name_key?: string;
+  product_count?: number;
+}
+
+export interface CatalogProductVariant {
+  id: string;
+  variant_name: string;
+  sku: string;
+  barcode: string | null;
+  current_stock: number | string;
+  reserved_stock: number | string;
+  available_stock: number | string;
+  min_stock: number | string;
+  is_active: boolean;
+  attributes?: Record<string, string>;
+  units: VariantUnitItem[] | null;
+}
+
+export interface CatalogProductItem extends VariantProductSummary {
+  total_stock: number | string;
+  total_reserved_stock: number | string;
+  total_available_stock: number | string;
+  variant_count: number;
+  has_low_stock: boolean;
+  has_out_of_stock: boolean;
+  has_unbarcoded_variant?: boolean;
+  has_any_barcode?: boolean;
+  match_type?: ProductMatchType;
+  similarity_score?: number;
+  matched_terms?: string[];
+  variants: CatalogProductVariant[] | null;
+}
+
+export interface ProductListFilters {
+  search?: string;
+  mode?: ProductSearchMode;
+  categoryId?: string;
+  brand?: string;
+  stockStatus?: ProductStockFilter;
+  saleStatus?: 'all' | 'active' | 'inactive';
+  hasBarcode?: boolean;
+  limit?: number;
+  offset?: number;
+}

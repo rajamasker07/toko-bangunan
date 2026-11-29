@@ -63,6 +63,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         backgroundColor: '#0f172a',
       },
       permissions: [
+        'android.permission.CAMERA',
         'android.permission.USE_BIOMETRIC',
         'android.permission.USE_FINGERPRINT',
         'android.permission.VIBRATE',
@@ -104,6 +105,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         {
           faceIDPermission:
             'Izinkan UD Sahabat Gudang menggunakan Face ID untuk membuka kunci cepat sesi aktif.',
+        },
+      ],
+      [
+        'expo-camera',
+        {
+          cameraPermission:
+            'Izinkan UD Sahabat Gudang mengakses kamera untuk memindai barcode kemasan dan QR rak/tiket titipan.',
+          microphonePermission: false,
+          recordAudioAndroid: false,
         },
       ],
       [

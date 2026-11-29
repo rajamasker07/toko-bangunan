@@ -47,8 +47,8 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="scan"
         options={{
-          title: 'Scan & Cek',
-          headerTitle: 'Scan Barcode & Cek Stok',
+          title: 'Scan & Cari',
+          headerTitle: 'Cari Material & Scan',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="barcode-outline" size={size} color={typeof color === 'string' ? color : undefined} />
           ),

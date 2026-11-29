@@ -4,6 +4,10 @@ import type {
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
+  BrandItem,
+  CatalogProductItem,
+  CategoryTreeNode,
+  ProductListFilters,
   ReservationDetailPayload,
   SystemVersionPayload,
   VariantDetailPayload,
@@ -50,13 +54,19 @@ function getDefaultPlatformServerUrl(): string {
     typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL?.trim() : undefined;
   if (envUrl) return envUrl.replace(/\/+$/, '');
 
-  // Saat dibuka melalui Expo Web di browser, ikuti hostname aktif (localhost atau IP LAN)
+  // Saat dibuka melalui Expo Web di browser pada dev server Metro (8081), gunakan origin yang sama
+  // karena metro.config.js meneruskan `/api/*` langsung ke backend lokal (anti masalah firewall/CORS).
   if (
     typeof document !== 'undefined' &&
     typeof window !== 'undefined' &&
-    window.location?.hostname
+    window.location?.origin
   ) {
-    return `http://${window.location.hostname}:5000`;
+    if (window.location.port === '8081') {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    if (window.location.hostname) {
+      return `http://${window.location.hostname}:5000`;
+    }
   }
 
   try {
@@ -65,12 +75,15 @@ function getDefaultPlatformServerUrl(): string {
     const Constants = ConstantsModule?.default ?? ConstantsModule;
     const hostUri: string | undefined =
       Constants?.expoConfig?.hostUri ||
+      Constants?.manifest2?.extra?.expoClient?.hostUri ||
       Constants?.manifest2?.extra?.expoGo?.debuggerHost ||
       Constants?.manifest?.debuggerHost;
     if (hostUri && typeof hostUri === 'string') {
-      const host = hostUri.split(':')[0]?.trim();
-      if (host && host !== 'localhost' && host !== '127.0.0.1') {
-        return `http://${host}:5000`;
+      const cleanHostUri = hostUri.trim().replace(/^https?:\/\//, '').split('/')[0];
+      if (cleanHostUri && !cleanHostUri.startsWith('localhost') && !cleanHostUri.startsWith('127.0.0.1')) {
+        // Gunakan host:port Metro (mis. http://10.0.0.42:8081) yang sudah pasti terbuka di firewall
+        // dan diproksikan ke backend 127.0.0.1:5000 oleh metro.config.js.
+        return cleanHostUri.includes(':') ? `http://${cleanHostUri}` : `http://${cleanHostUri}:5000`;
       }
     }
   } catch {
@@ -355,6 +368,41 @@ export async function fetchJson<T>(
   return json?.data as T;
 }
 
+export function buildProductsQueryString(filters?: ProductListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  const trimmedSearch = filters.search?.trim();
+  if (trimmedSearch) {
+    params.set('search', trimmedSearch);
+  }
+  if (filters.mode) {
+    params.set('mode', filters.mode);
+  }
+  if (filters.categoryId) {
+    params.set('categoryId', filters.categoryId);
+  }
+  if (filters.brand) {
+    params.set('brand', filters.brand);
+  }
+  if (filters.stockStatus && filters.stockStatus !== 'all') {
+    params.set('stockStatus', filters.stockStatus);
+  }
+  if (filters.saleStatus && filters.saleStatus !== 'all') {
+    params.set('saleStatus', filters.saleStatus);
+  }
+  if (typeof filters.hasBarcode === 'boolean') {
+    params.set('hasBarcode', String(filters.hasBarcode));
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset > 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -401,4 +449,12 @@ export const mobileApi = {
     fetchJson<ReservationDetailPayload>(
       `/reservations/by-code/${encodeURIComponent(code.trim())}`
     ),
+
+  // Issue #13 Omni-Search AI Hybrid, Filter Kategori/Merek & Tab Curah/Varian Habis
+  getProducts: (filters?: ProductListFilters) =>
+    fetchJson<CatalogProductItem[]>(`/products${buildProductsQueryString(filters)}`),
+
+  getCategoriesTree: () => fetchJson<CategoryTreeNode[]>('/categories?tree=true'),
+
+  getBrands: () => fetchJson<BrandItem[]>('/brands'),
 };
