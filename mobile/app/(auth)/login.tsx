@@ -191,6 +191,20 @@ export default function LoginScreen() {
                 onPress={handleTestServer}
                 icon={<Ionicons name="pulse-outline" size={18} color={colors.text} />}
               />
+              <FieldButton
+                label="Reset ke Default Otomatis"
+                variant="outline"
+                compact
+                onPress={() => {
+                  preferencesStore.setServerUrl('');
+                  const autoOrigin = getServerOrigin();
+                  setServerInput(autoOrigin);
+                  setServerStatus({
+                    ok: true,
+                    text: `Diatur ke server otomatis: ${autoOrigin}`,
+                  });
+                }}
+              />
               {serverStatus ? (
                 <Text
                   style={[

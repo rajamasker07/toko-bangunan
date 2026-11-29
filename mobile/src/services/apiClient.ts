@@ -54,13 +54,19 @@ function getDefaultPlatformServerUrl(): string {
     typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL?.trim() : undefined;
   if (envUrl) return envUrl.replace(/\/+$/, '');
 
-  // Saat dibuka melalui Expo Web di browser, ikuti hostname aktif (localhost atau IP LAN)
+  // Saat dibuka melalui Expo Web di browser pada dev server Metro (8081), gunakan origin yang sama
+  // karena metro.config.js meneruskan `/api/*` langsung ke backend lokal (anti masalah firewall/CORS).
   if (
     typeof document !== 'undefined' &&
     typeof window !== 'undefined' &&
-    window.location?.hostname
+    window.location?.origin
   ) {
-    return `http://${window.location.hostname}:5000`;
+    if (window.location.port === '8081') {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    if (window.location.hostname) {
+      return `http://${window.location.hostname}:5000`;
+    }
   }
 
   try {
@@ -69,12 +75,15 @@ function getDefaultPlatformServerUrl(): string {
     const Constants = ConstantsModule?.default ?? ConstantsModule;
     const hostUri: string | undefined =
       Constants?.expoConfig?.hostUri ||
+      Constants?.manifest2?.extra?.expoClient?.hostUri ||
       Constants?.manifest2?.extra?.expoGo?.debuggerHost ||
       Constants?.manifest?.debuggerHost;
     if (hostUri && typeof hostUri === 'string') {
-      const host = hostUri.split(':')[0]?.trim();
-      if (host && host !== 'localhost' && host !== '127.0.0.1') {
-        return `http://${host}:5000`;
+      const cleanHostUri = hostUri.trim().replace(/^https?:\/\//, '').split('/')[0];
+      if (cleanHostUri && !cleanHostUri.startsWith('localhost') && !cleanHostUri.startsWith('127.0.0.1')) {
+        // Gunakan host:port Metro (mis. http://10.0.0.42:8081) yang sudah pasti terbuka di firewall
+        // dan diproksikan ke backend 127.0.0.1:5000 oleh metro.config.js.
+        return cleanHostUri.includes(':') ? `http://${cleanHostUri}` : `http://${cleanHostUri}:5000`;
       }
     }
   } catch {

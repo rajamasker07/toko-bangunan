@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
 import { FieldButton } from '../src/components/ui/FieldButton';
@@ -76,6 +77,7 @@ const RootNavigator: React.FC = () => {
           </Text>
           <Text style={[styles.errorDesc, { color: colors.textSecondary }]}>
             {hydrationError}
+            {'\n'}Target: {getServerOrigin()}
           </Text>
           <View style={styles.errorActions}>
             <FieldButton label="Coba Lagi" onPress={retryHydration} />
