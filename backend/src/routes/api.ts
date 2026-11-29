@@ -14,6 +14,7 @@ import { RoleController } from '../controllers/roleController.js';
 import { SupplierInvoiceController } from '../controllers/supplierInvoiceController.js';
 import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
+import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -304,6 +305,36 @@ router.get(
 // Stock Adjustments & Movement Logs
 router.post('/stock/adjust', requirePermission('stock:adjust'), StockController.adjust);
 router.get('/stock/movements', requirePermission('stock:read'), StockController.movements);
+
+// Goods Receipts (Penerimaan Barang per Nota/Truk Supplier — Issue #15)
+router.get('/goods-receipts', requirePermission('stock:read'), GoodsReceiptController.list);
+router.get(
+  '/goods-receipts/summary',
+  requirePermission('stock:read'),
+  GoodsReceiptController.summary
+);
+router.get('/goods-receipts/:id', requirePermission('stock:read'), GoodsReceiptController.getById);
+router.post('/goods-receipts', requirePermission('stock:adjust'), GoodsReceiptController.create);
+router.post(
+  '/goods-receipts/:id/items',
+  requirePermission('stock:adjust'),
+  GoodsReceiptController.addItem
+);
+router.post(
+  '/goods-receipts/:id/receive',
+  requirePermission('stock:adjust'),
+  GoodsReceiptController.receive
+);
+router.post(
+  '/goods-receipts/:id/close-partial',
+  requirePermission('stock:adjust'),
+  GoodsReceiptController.closePartial
+);
+router.post(
+  '/goods-receipts/:id/cancel',
+  requirePermission('stock:adjust'),
+  GoodsReceiptController.cancel
+);
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)
 router.get('/reservations', requirePermission('reservations:read'), ReservationController.list);

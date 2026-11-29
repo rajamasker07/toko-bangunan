@@ -1,4 +1,10 @@
-export type IdempotencyScopeTag = 'restock' | 'opname' | 'adjust' | 'pickup';
+export type IdempotencyScopeTag =
+  | 'restock'
+  | 'opname'
+  | 'adjust'
+  | 'pickup'
+  | 'gr-create'
+  | 'gr-receive';
 
 /**
  * Menghasilkan kunci idempotency unik yang aman untuk header `Idempotency-Key` (Issue #11).

@@ -6,6 +6,7 @@ import { setSecureStorageBackendForTest } from '../storage/secureStorage';
 import { quickPinManager } from '../utils/quickPin';
 import {
   ApiError,
+  buildGoodsReceiptsQueryString,
   buildMovementsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
@@ -25,6 +26,7 @@ import {
 } from '../utils/unitConversion';
 import { generateIdempotencyKey } from '../utils/idempotency';
 import {
+  buildGoodsReceiptRejectionWaMessage,
   buildWhatsAppUrl,
   normalizeIndonesianPhoneToWa,
   pickBestSalesPhone,
@@ -403,7 +405,49 @@ async function runTests() {
   assert.equal(formatSignedQtyChange(0), '0');
   console.log('   ✓ Template PDF serah terima (HTML-safe) & label 11 tipe mutasi valid.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13 & #14) LULUS 100%!');
+  // 10. Uji Query Builder Goods Receipt, Idempotency GR, & Pesan WA Klaim Tolakan (Issue #15)
+  console.log('10. Menguji query builder Goods Receipt, idempotency key GR & pesan WA tolakan (Issue #15)...');
+  const grCreateKey = generateIdempotencyKey('gr-create');
+  const grReceiveKey = generateIdempotencyKey('gr-receive');
+  assert.ok(grCreateKey.startsWith('mob-gr-create-'));
+  assert.ok(grReceiveKey.startsWith('mob-gr-receive-'));
+
+  const grQs = buildGoodsReceiptsQueryString({
+    status: 'ACTIVE',
+    supplierId: 'sup-123',
+    hasRejection: true,
+    search: 'SJ-001',
+    limit: 40,
+    offset: 0,
+  });
+  assert.ok(
+    grQs.includes('status=ACTIVE') &&
+      grQs.includes('supplierId=sup-123') &&
+      grQs.includes('hasRejection=true') &&
+      grQs.includes('search=SJ-001')
+  );
+
+  const rejectWaMsg = buildGoodsReceiptRejectionWaMessage({
+    salesName: 'Pak Agus',
+    receiptCode: 'GR-20261130-ABCD',
+    deliveryNoteNo: 'SJ-998',
+    vehiclePlate: 'W 9123 UQ',
+    rejectedItems: [
+      {
+        productName: 'Semen Tiga Roda',
+        variantName: '40kg',
+        qtyRejected: '5',
+        unitName: 'Sak',
+        reason: 'Kemasan basah terkena hujan',
+      },
+    ],
+  });
+  assert.ok(rejectWaMsg.includes('Halo Pak Agus'));
+  assert.ok(rejectWaMsg.includes('*GR-20261130-ABCD*') && rejectWaMsg.includes('*SJ-998*'));
+  assert.ok(rejectWaMsg.includes('Semen Tiga Roda — 40kg: *5 Sak* (Kemasan basah terkena hujan)'));
+  console.log('   ✓ Query builder Goods Receipt, idempotency GR & pesan WA klaim tolakan akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14 & #15) LULUS 100%!');
 }
 
 runTests().catch((err) => {
