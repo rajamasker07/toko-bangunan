@@ -594,6 +594,14 @@ export async function initializeDatabase() {
         'Ambang batas persentase gross margin untuk peringatan margin tipis/kritis'
       )
       ON CONFLICT (key) DO NOTHING;
+
+      INSERT INTO store_settings (key, value, description)
+      VALUES (
+        'opname_approval_threshold',
+        '{"abs_qty_threshold": 10, "pct_threshold": 10, "always_require_approval": false}'::jsonb,
+        'Ambang batas selisih stock opname yang memerlukan approval admin/owner'
+      )
+      ON CONFLICT (key) DO NOTHING;
     `);
 
     // 4d. Snapshot baseline harga awal untuk varian yang sudah ada jika price_history masih kosong
@@ -1068,6 +1076,72 @@ export async function initializeDatabase() {
       );
       CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_receipt ON goods_receipt_events(goods_receipt_id);
       CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_date ON goods_receipt_events(received_at DESC);
+    `);
+
+    // 8g. Stock Opname Sessions & Items (Sesi Opname Terstruktur, Blind Count & Approval — Issue #16)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS stock_opname_sessions (
+        id UUID PRIMARY KEY,
+        session_code VARCHAR(50) UNIQUE NOT NULL,
+        title VARCHAR(180) NOT NULL,
+        scope_type VARCHAR(30) DEFAULT 'CATEGORY' NOT NULL,
+        category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+        zone_name VARCHAR(120),
+        is_blind_count BOOLEAN DEFAULT TRUE NOT NULL,
+        status VARCHAR(30) DEFAULT 'IN_PROGRESS' NOT NULL,
+        notes TEXT,
+        approval_threshold_snapshot JSONB DEFAULT '{"abs_qty_threshold": 10, "pct_threshold": 10, "always_require_approval": false}'::jsonb NOT NULL,
+        created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        submitted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        submitted_by_name VARCHAR(100),
+        submitted_at TIMESTAMPTZ,
+        submit_notes TEXT,
+        reviewed_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_by_name VARCHAR(100),
+        reviewed_at TIMESTAMPTZ,
+        review_notes TEXT,
+        committed_at TIMESTAMPTZ,
+        cancelled_at TIMESTAMPTZ,
+        cancel_reason TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_status ON stock_opname_sessions(status);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_category ON stock_opname_sessions(category_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_created ON stock_opname_sessions(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_code_upper
+        ON stock_opname_sessions (UPPER(BTRIM(session_code)));
+
+      CREATE TABLE IF NOT EXISTS stock_opname_items (
+        id UUID PRIMARY KEY,
+        session_id UUID NOT NULL REFERENCES stock_opname_sessions(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id),
+        variant_id UUID NOT NULL REFERENCES product_variants(id),
+        system_stock_snapshot NUMERIC(12, 2) NOT NULL,
+        reserved_stock_snapshot NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        counted_qty_base NUMERIC(12, 2),
+        count_breakdown JSONB DEFAULT '[]'::jsonb NOT NULL,
+        location_note VARCHAR(120),
+        variance_qty NUMERIC(12, 2),
+        variance_pct NUMERIC(10, 2),
+        requires_approval BOOLEAN DEFAULT FALSE NOT NULL,
+        committed_previous_stock NUMERIC(12, 2),
+        committed_stock_change NUMERIC(12, 2),
+        committed_new_stock NUMERIC(12, 2),
+        stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        notes TEXT,
+        counted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        counted_by_name VARCHAR(100),
+        counted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        CONSTRAINT uq_stock_opname_session_variant UNIQUE (session_id, variant_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_session ON stock_opname_items(session_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_variant ON stock_opname_items(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_product ON stock_opname_items(product_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_approval ON stock_opname_items(session_id, requires_approval);
     `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong

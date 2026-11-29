@@ -15,6 +15,7 @@ import { SupplierInvoiceController } from '../controllers/supplierInvoiceControl
 import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
+import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -334,6 +335,68 @@ router.post(
   '/goods-receipts/:id/cancel',
   requirePermission('stock:adjust'),
   GoodsReceiptController.cancel
+);
+
+// Stock Opname Sessions (Cycle Count, Blind Count, Batch Commit & Approval — Issue #16)
+router.get(
+  '/stock-opnames/config',
+  requirePermission('stock:read'),
+  StockOpnameController.getConfig
+);
+router.put(
+  '/stock-opnames/config',
+  requirePermission('stock:adjust'),
+  StockOpnameController.updateConfig
+);
+router.get(
+  '/stock-opnames/summary',
+  requirePermission('stock:read'),
+  StockOpnameController.summary
+);
+router.get(
+  '/stock-opnames',
+  requirePermission('stock:read'),
+  StockOpnameController.list
+);
+router.get(
+  '/stock-opnames/:id',
+  requirePermission('stock:read'),
+  StockOpnameController.getById
+);
+router.post(
+  '/stock-opnames',
+  requirePermission('stock:adjust'),
+  StockOpnameController.create
+);
+router.post(
+  '/stock-opnames/:id/items',
+  requirePermission('stock:adjust'),
+  StockOpnameController.addItem
+);
+router.put(
+  '/stock-opnames/:id/items/:variantId',
+  requirePermission('stock:adjust'),
+  StockOpnameController.recordItemCount
+);
+router.post(
+  '/stock-opnames/:id/submit',
+  requirePermission('stock:adjust'),
+  StockOpnameController.submit
+);
+router.post(
+  '/stock-opnames/:id/approve',
+  requirePermission('stock:adjust'),
+  StockOpnameController.approve
+);
+router.post(
+  '/stock-opnames/:id/reject',
+  requirePermission('stock:adjust'),
+  StockOpnameController.reject
+);
+router.post(
+  '/stock-opnames/:id/cancel',
+  requirePermission('stock:adjust'),
+  StockOpnameController.cancel
 );
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)

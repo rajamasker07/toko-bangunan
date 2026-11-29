@@ -1,6 +1,8 @@
 export type IdempotencyScopeTag =
   | 'restock'
   | 'opname'
+  | 'opname-submit'
+  | 'opname-approve'
   | 'adjust'
   | 'pickup'
   | 'gr-create'

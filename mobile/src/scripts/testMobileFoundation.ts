@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { addQty, clampQty, parseDecimal, roundQty } from '../utils/decimal';
 import { parseWarehouseDeepLink } from '../utils/deepLink';
-import { hasPermission } from '../utils/rbac';
+import { canApproveOpname, hasPermission } from '../utils/rbac';
 import { setSecureStorageBackendForTest } from '../storage/secureStorage';
 import { quickPinManager } from '../utils/quickPin';
 import {
   ApiError,
   buildGoodsReceiptsQueryString,
   buildMovementsQueryString,
+  buildOpnameSessionsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
   fetchJson,
@@ -447,7 +448,55 @@ async function runTests() {
   assert.ok(rejectWaMsg.includes('Semen Tiga Roda — 40kg: *5 Sak* (Kemasan basah terkena hujan)'));
   console.log('   ✓ Query builder Goods Receipt, idempotency GR & pesan WA klaim tolakan akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14 & #15) LULUS 100%!');
+  // 11. Uji Query Builder Stock Opname, RBAC Approver & Idempotency Key (Issue #16)
+  console.log('11. Menguji query builder Stock Opname, RBAC approver & idempotency key (Issue #16)...');
+  const opnSubmitKey = generateIdempotencyKey('opname-submit');
+  const opnApproveKey = generateIdempotencyKey('opname-approve');
+  assert.ok(opnSubmitKey.startsWith('mob-opname-submit-'));
+  assert.ok(opnApproveKey.startsWith('mob-opname-approve-'));
+
+  assert.equal(canApproveOpname([], 'owner'), true, 'Owner selalu dapat approve opname');
+  assert.equal(
+    canApproveOpname(['stock:adjust', 'master:write'], 'admin'),
+    true,
+    'Admin dengan stock:adjust dapat approve opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:read', 'stock:adjust'], 'gudang'),
+    false,
+    'Staf gudang tidak boleh approve selisih opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:read'], 'kasir'),
+    false,
+    'Kasir tidak boleh approve opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:adjust', 'master:write'], 'kepala_gudang'),
+    true,
+    'Custom role dengan stock:adjust + master:write dapat approve opname'
+  );
+
+  const opnQs = buildOpnameSessionsQueryString({
+    status: 'PENDING_APPROVAL',
+    scopeType: 'ZONE',
+    categoryId: 'cat-123',
+    search: 'OPN-2026',
+    limit: 25,
+    offset: 5,
+  });
+  assert.ok(
+    opnQs.includes('status=PENDING_APPROVAL') &&
+      opnQs.includes('scopeType=ZONE') &&
+      opnQs.includes('categoryId=cat-123') &&
+      opnQs.includes('search=OPN-2026') &&
+      opnQs.includes('limit=25') &&
+      opnQs.includes('offset=5')
+  );
+  assert.equal(buildOpnameSessionsQueryString({ status: 'ALL', scopeType: 'ALL' }), '');
+  console.log('   ✓ Query builder Stock Opname, RBAC approver & idempotency key opname akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15 & #16) LULUS 100%!');
 }
 
 runTests().catch((err) => {

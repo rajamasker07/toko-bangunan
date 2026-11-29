@@ -69,6 +69,16 @@ export default function HomeDashboardScreen() {
     enabled: canReadMovements,
   });
 
+  const {
+    data: opnameSummary,
+    isFetching: opnameFetching,
+    refetch: refetchOpnameSummary,
+  } = useQuery({
+    queryKey: ['stock-opnames-summary'],
+    queryFn: () => mobileApi.getOpnameSummary(),
+    enabled: canReadMovements,
+  });
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -76,8 +86,26 @@ export default function HomeDashboardScreen() {
   const handleRefresh = () => {
     if (canReadDashboard) void refetchSummary();
     if (canReadReservations) void refetchAlerts();
-    if (canReadMovements) void refetchGrSummary();
+    if (canReadMovements) {
+      void refetchGrSummary();
+      void refetchOpnameSummary();
+    }
   };
+
+  const opnameBadgeLabel = (() => {
+    const pending = opnameSummary?.pending_approval_count ?? 0;
+    const active = opnameSummary?.in_progress_count ?? 0;
+    if (pending > 0 && active > 0) {
+      return `Stock Opname (${active} Aktif • ${pending} Approval)`;
+    }
+    if (pending > 0) {
+      return `Stock Opname (${pending} Menunggu Approval)`;
+    }
+    if (active > 0) {
+      return `Stock Opname (${active} Berlangsung)`;
+    }
+    return 'Stock Opname Terstruktur (Cycle Count)';
+  })();
 
   return (
     <ScrollView
@@ -85,7 +113,9 @@ export default function HomeDashboardScreen() {
       contentContainerStyle={styles.content}
       refreshControl={
         <RefreshControl
-          refreshing={(summaryFetching || alertsFetching || grFetching) && !summaryLoading}
+          refreshing={
+            (summaryFetching || alertsFetching || grFetching || opnameFetching) && !summaryLoading
+          }
           onRefresh={handleRefresh}
           tintColor={colors.primary}
         />
@@ -393,6 +423,25 @@ export default function HomeDashboardScreen() {
               compact
               onPress={() => router.push('/receiving' as any)}
               icon={<Ionicons name="cube-outline" size={18} color="#ffffff" />}
+            />
+          ) : null}
+          {canReadMovements ? (
+            <FieldButton
+              label={opnameBadgeLabel}
+              variant={(opnameSummary?.pending_approval_count ?? 0) > 0 ? 'primary' : 'secondary'}
+              compact
+              onPress={() => router.push('/opname' as any)}
+              icon={
+                <Ionicons
+                  name="clipboard-outline"
+                  size={18}
+                  color={
+                    (opnameSummary?.pending_approval_count ?? 0) > 0
+                      ? colors.primaryText
+                      : colors.text
+                  }
+                />
+              }
             />
           ) : null}
           {canReadMovements ? (
