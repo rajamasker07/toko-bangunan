@@ -137,7 +137,7 @@ export default function HomeDashboardScreen() {
         </View>
       </View>
 
-      {/* Operational Shortcuts */}
+      {/* Operational Shortcuts (<= 2 tap: 1 tap langsung ke Kamera, Curah, dan Varian Habis) */}
       <View
         style={[
           styles.card,
@@ -151,13 +151,57 @@ export default function HomeDashboardScreen() {
         <Text style={[styles.cardTitle, { color: colors.text }]}>Akses Cepat Gudang</Text>
         <View style={styles.actionsStack}>
           <FieldButton
-            label="Scan Barcode / Buka Deep Link QR"
-            onPress={() => router.push('/(tabs)/scan')}
-            icon={<Ionicons name="barcode-outline" size={22} color={colors.primaryText} />}
+            label="Scan Kamera Barcode / QR"
+            onPress={() =>
+              router.push({
+                pathname: '/(tabs)/scan',
+                params: { openScanner: String(Date.now()) },
+              } as any)
+            }
+            icon={<Ionicons name="scan-outline" size={22} color={colors.primaryText} />}
+          />
+          <View style={styles.feedbackRow}>
+            <FieldButton
+              label="Material Curah"
+              variant="secondary"
+              compact
+              style={styles.flexBtn}
+              onPress={() =>
+                router.push({
+                  pathname: '/(tabs)/scan',
+                  params: { tab: 'bulk' },
+                } as any)
+              }
+              icon={<Ionicons name="layers-outline" size={18} color={colors.text} />}
+            />
+            <FieldButton
+              label="Varian Habis"
+              variant="danger"
+              compact
+              style={styles.flexBtn}
+              onPress={() =>
+                router.push({
+                  pathname: '/(tabs)/scan',
+                  params: { tab: 'out' },
+                } as any)
+              }
+              icon={<Ionicons name="alert-circle-outline" size={18} color="#ffffff" />}
+            />
+          </View>
+          <FieldButton
+            label="Omni-Search AI Katalog Material"
+            variant="secondary"
+            onPress={() =>
+              router.push({
+                pathname: '/(tabs)/scan',
+                params: { tab: 'all' },
+              } as any)
+            }
+            icon={<Ionicons name="sparkles-outline" size={20} color={colors.text} />}
           />
           <FieldButton
             label="Cek Tiket Titip Barang (TTP-...)"
-            variant="secondary"
+            variant="outline"
             onPress={() => router.push('/(tabs)/reservations')}
             icon={<Ionicons name="bag-handle-outline" size={20} color={colors.text} />}
           />

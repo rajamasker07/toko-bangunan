@@ -112,6 +112,7 @@ export class ProductService {
       brand?: string;
       stockStatus?: 'all' | 'low' | 'out' | 'normal';
       saleStatus?: 'all' | 'active' | 'inactive';
+      hasBarcode?: boolean;
       limit?: number;
       offset?: number;
       minScore?: number;
@@ -165,7 +166,15 @@ export class ProductService {
         COALESCE(SUM(pv.current_stock - COALESCE(pv.reserved_stock, 0)), 0)::numeric as total_available_stock,
         COUNT(pv.id)::int as variant_count,
         BOOL_OR(pv.current_stock <= pv.min_stock) as has_low_stock,
-        BOOL_OR(pv.current_stock = 0) as has_out_of_stock,
+        BOOL_OR(pv.current_stock <= 0) as has_out_of_stock,
+        COALESCE(
+          BOOL_OR(NULLIF(BTRIM(pv.barcode), '') IS NULL AND NULLIF(BTRIM(p.barcode), '') IS NULL),
+          NULLIF(BTRIM(p.barcode), '') IS NULL
+        ) as has_unbarcoded_variant,
+        (
+          NULLIF(BTRIM(p.barcode), '') IS NOT NULL
+          OR COALESCE(BOOL_OR(NULLIF(BTRIM(pv.barcode), '') IS NOT NULL), FALSE)
+        ) as has_any_barcode,
         (
           SELECT json_agg(
             json_build_object(
@@ -212,11 +221,26 @@ export class ProductService {
 
     if (filters?.stockStatus && filters.stockStatus !== 'all') {
       if (filters.stockStatus === 'low') {
-        rows = rows.filter(r => r.has_low_stock && Number(r.total_stock) > 0);
+        rows = rows.filter((r) => r.has_low_stock && Number(r.total_stock) > 0);
       } else if (filters.stockStatus === 'out') {
-        rows = rows.filter(r => Number(r.total_stock) <= 0);
+        // Issue #9: cek stok habis di level per-varian (bukan hanya total stok produk induk)
+        rows = rows.filter((r) => Boolean(r.has_out_of_stock) || Number(r.total_stock) <= 0);
       } else if (filters.stockStatus === 'normal') {
-        rows = rows.filter(r => !r.has_low_stock && Number(r.total_stock) > 0);
+        rows = rows.filter((r) => !r.has_low_stock && !r.has_out_of_stock && Number(r.total_stock) > 0);
+      }
+    }
+
+    if (typeof filters?.hasBarcode === 'boolean') {
+      if (filters.hasBarcode === false) {
+        // Issue #9 / A4: material curah / tanpa barcode pabrik pada induk maupun minimal 1 varian
+        rows = rows.filter((r) => {
+          if (Array.isArray(r.variants) && r.variants.length > 0) {
+            return Boolean(r.has_unbarcoded_variant);
+          }
+          return !(r.barcode && String(r.barcode).trim());
+        });
+      } else {
+        rows = rows.filter((r) => Boolean(r.has_any_barcode));
       }
     }
 

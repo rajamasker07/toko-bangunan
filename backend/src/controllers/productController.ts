@@ -14,6 +14,13 @@ export class ProductController {
       const brand = req.query.brand as string;
       const stockStatus = req.query.stockStatus as any;
       const saleStatus = req.query.saleStatus as any;
+      const rawHasBarcode = req.query.hasBarcode;
+      const hasBarcode =
+        rawHasBarcode === 'true'
+          ? true
+          : rawHasBarcode === 'false'
+            ? false
+            : undefined;
       const mode = (req.query.mode || req.query.searchMode) as any;
       const limit = req.query.limit ? Number(req.query.limit) : undefined;
       const offset = req.query.offset ? Number(req.query.offset) : undefined;
@@ -21,7 +28,18 @@ export class ProductController {
 
       const includeBuyPrice = hasPermission(req.user!.role, 'products:view_buy_price');
       const products = await ProductService.getProducts(
-        { search, searchMode: mode, categoryId, brand, stockStatus, saleStatus, limit, offset, minScore },
+        {
+          search,
+          searchMode: mode,
+          categoryId,
+          brand,
+          stockStatus,
+          saleStatus,
+          hasBarcode,
+          limit,
+          offset,
+          minScore,
+        },
         { includeBuyPrice }
       );
       res.json({ success: true, data: products });

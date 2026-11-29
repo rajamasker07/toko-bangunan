@@ -6,6 +6,7 @@ import { setSecureStorageBackendForTest } from '../storage/secureStorage';
 import { quickPinManager } from '../utils/quickPin';
 import {
   ApiError,
+  buildProductsQueryString,
   fetchJson,
   getAccessToken,
   getRefreshToken,
@@ -13,6 +14,14 @@ import {
   setAuthTokens,
 } from '../services/apiClient';
 import { THEME_PALETTES } from '../theme/tokens';
+import {
+  calculateLogisticsEstimate,
+  convertFromUnit,
+  flattenCategoryTree,
+  getCatalogDisplayVariants,
+  sumMixedUnitQuantities,
+} from '../utils/unitConversion';
+import type { CatalogProductItem, CategoryTreeNode, VariantUnitItem } from '../types';
 
 async function runTests() {
   console.log('🧪 Memulai pengujian fondasi Mobile Expo (Issue #12)...\n');
@@ -165,7 +174,110 @@ async function runTests() {
   }
 
   console.log('   ✓ Single-flight refresh mutex (5 paralel -> 1 refresh) & proteksi token offline valid.');
-  console.log('\n✅ Semua pengujian fondasi Mobile Expo (Issue #12) LULUS 100%!');
+
+  // 6. Uji Kalkulator Multi-Satuan & Estimasi Muatan Logistik (Issue #13 A2)
+  console.log('6. Menguji kalkulator multi-satuan, hitung campuran & estimasi muatan truk...');
+  const sampleUnits: VariantUnitItem[] = [
+    { id: 'u-btg', unit_name: 'Batang', conversion_factor: 1, is_base_unit: true, buy_price: null, sell_price: 68000, wholesale_price: 65000 },
+    { id: 'u-ikt', unit_name: 'Ikat', conversion_factor: 10, is_base_unit: false, buy_price: null, sell_price: 660000, wholesale_price: 640000 },
+    { id: 'u-trk', unit_name: 'Truk', conversion_factor: 200, is_base_unit: false, buy_price: null, sell_price: 12800000, wholesale_price: null },
+  ];
+
+  // 0.5 Truk -> 100 Batang -> 10 Ikat
+  const fromTruck = convertFromUnit(0.5, 'u-trk', sampleUnits);
+  assert.equal(fromTruck.baseQty, 100);
+  const ikatRow = fromTruck.rows.find((r) => r.unit.id === 'u-ikt');
+  assert.equal(ikatRow?.equivalentQty, 10);
+
+  // 25 Batang -> breakdown "2 Ikat + 5 Batang"
+  const fromBatang = convertFromUnit(25, 'u-btg', sampleUnits);
+  assert.equal(fromBatang.rows.find((r) => r.unit.id === 'u-ikt')?.breakdownLabel, '2 Ikat + 5 Batang');
+
+  // Hitung campuran: 3 Ikat + 4 Batang = 34 Batang
+  const mixed = sumMixedUnitQuantities({ 'u-ikt': 3, 'u-btg': 4 }, sampleUnits);
+  assert.equal(mixed.baseQty, 34);
+  assert.equal(mixed.rows.find((r) => r.unit.id === 'u-ikt')?.equivalentQty, 3.4);
+
+  // Estimasi muatan: 100 Sak * 40 kg = 4000 kg (4 Ton) -> Truk Double (CDD)
+  const logistics = calculateLogisticsEstimate(100, {
+    weight: '40.00',
+    length: '60',
+    width: '40',
+    height: '15',
+  });
+  assert.equal(logistics.totalWeightKg, 4000);
+  assert.equal(logistics.totalWeightTons, 4);
+  assert.equal(logistics.vehicle?.tier, 'cdd');
+  assert.equal(logistics.totalVolumeM3, 3.6);
+
+  // Fallback aman jika berat & dimensi belum diisi
+  const emptyLogistics = calculateLogisticsEstimate(10, { weight: null, length: null });
+  assert.equal(emptyLogistics.totalWeightKg, null);
+  assert.equal(emptyLogistics.vehicle, null);
+  console.log('   ✓ Kalkulator konversi, hitung campuran, berat/volume & rekomendasi armada akurat.');
+
+  // 7. Uji Query Builder Omni-Search, Category Tree & Prioritas Varian (Issue #13 A1 & A4)
+  console.log('7. Menguji query builder Omni-Search AI, pohon kategori & urutan varian habis/curah...');
+  const qs = buildProductsQueryString({
+    search: 'cat anti bocor dak',
+    mode: 'hybrid',
+    categoryId: 'cat-1',
+    brand: 'Aquaproof',
+    hasBarcode: false,
+    stockStatus: 'out',
+    limit: 50,
+  });
+  assert.ok(qs.includes('mode=hybrid'));
+  assert.ok(qs.includes('hasBarcode=false'));
+  assert.ok(qs.includes('stockStatus=out'));
+  assert.ok(qs.includes('categoryId=cat-1'));
+  assert.ok(qs.includes('brand=Aquaproof'));
+
+  const tree: CategoryTreeNode[] = [
+    {
+      id: 'c1',
+      name: 'Besi & Baja',
+      parent_id: null,
+      children: [{ id: 'c1a', name: 'Besi Beton', parent_id: 'c1', children: [] }],
+    },
+  ];
+  const flattened = flattenCategoryTree(tree);
+  assert.equal(flattened.length, 2);
+  assert.equal(flattened[0].depth, 0);
+  assert.equal(flattened[1].depth, 1);
+
+  const mockProduct: CatalogProductItem = {
+    id: 'p1',
+    name: 'Besi Beton SNI',
+    sku: 'BSI',
+    barcode: null,
+    category_id: 'c1a',
+    category_name: 'Besi Beton',
+    brand_id: null,
+    brand: null,
+    supplier_id: null,
+    supplier_name: null,
+    has_variants: true,
+    is_active: true,
+    total_stock: 20,
+    total_reserved_stock: 0,
+    total_available_stock: 20,
+    variant_count: 2,
+    has_low_stock: true,
+    has_out_of_stock: true,
+    has_unbarcoded_variant: true,
+    variants: [
+      { id: 'v1', variant_name: '12mm', sku: 'BSI-12', barcode: '8991', current_stock: 20, reserved_stock: 0, available_stock: 20, min_stock: 5, is_active: true, units: [] },
+      { id: 'v2', variant_name: '10mm', sku: 'BSI-10', barcode: null, current_stock: 0, reserved_stock: 0, available_stock: 0, min_stock: 5, is_active: true, units: [] },
+    ],
+  };
+  const outOrdered = getCatalogDisplayVariants(mockProduct, 'out');
+  assert.equal(outOrdered[0].variant.id, 'v2', 'Varian stok 0 wajib tampil pertama pada tab Varian Habis');
+  const bulkOrdered = getCatalogDisplayVariants(mockProduct, 'bulk');
+  assert.equal(bulkOrdered[0].variant.id, 'v2', 'Varian tanpa barcode wajib tampil pertama pada tab Curah');
+  console.log('   ✓ Query builder Omni-Search, pohon kategori & prioritas varian habis/curah valid.');
+
+  console.log('\n✅ Semua pengujian fondasi & katalog Mobile Expo (Issue #12 & #13) LULUS 100%!');
 }
 
 runTests().catch((err) => {
