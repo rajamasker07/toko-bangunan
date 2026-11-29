@@ -1,0 +1,404 @@
+import { SECURE_KEYS, secureStorage } from '../storage/secureStorage';
+import { preferencesStore } from '../storage/preferences';
+import type {
+  AuthMePayload,
+  AuthSessionPayload,
+  BarcodeLookupPayload,
+  ReservationDetailPayload,
+  SystemVersionPayload,
+  VariantDetailPayload,
+} from '../types';
+
+const SESSION_ERROR_CODES = new Set([
+  'TOKEN_EXPIRED',
+  'TOKEN_INVALID',
+  'TOKEN_MISSING',
+  'TOKEN_REPLAY_DETECTED',
+  'INVALID_REFRESH_TOKEN',
+  'USER_NOT_FOUND',
+  'SESSION_REVOKED',
+  'SESSION_INVALIDATED',
+  'ACCOUNT_INACTIVE',
+  'UNAUTHORIZED',
+]);
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  details?: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+let inFlightRefreshPromise: Promise<AuthSessionPayload> | null = null;
+let authSessionEpoch = 0;
+let isHandlingUnauthorized = false;
+let unauthorizedHandler: ((message?: string) => void) | null = null;
+let tokensRefreshedHandler: ((session: AuthSessionPayload) => void) | null = null;
+let latestServerVersion: string | null = null;
+
+function getDefaultPlatformServerUrl(): string {
+  const envUrl =
+    typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL?.trim() : undefined;
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+
+  // Saat dibuka melalui Expo Web di browser, ikuti hostname aktif (localhost atau IP LAN)
+  if (
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    window.location?.hostname
+  ) {
+    return `http://${window.location.hostname}:5000`;
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ConstantsModule = require('expo-constants');
+    const Constants = ConstantsModule?.default ?? ConstantsModule;
+    const hostUri: string | undefined =
+      Constants?.expoConfig?.hostUri ||
+      Constants?.manifest2?.extra?.expoGo?.debuggerHost ||
+      Constants?.manifest?.debuggerHost;
+    if (hostUri && typeof hostUri === 'string') {
+      const host = hostUri.split(':')[0]?.trim();
+      if (host && host !== 'localhost' && host !== '127.0.0.1') {
+        return `http://${host}:5000`;
+      }
+    }
+  } catch {
+    // Node CLI / Web
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native');
+    if (rn?.Platform?.OS === 'android') {
+      return 'http://10.0.2.2:5000';
+    }
+  } catch {
+    // Node CLI / Web
+  }
+  return 'http://localhost:5000';
+}
+
+export function getServerOrigin(): string {
+  const saved = preferencesStore.getAll().serverUrl?.trim();
+  if (saved) return saved.replace(/\/+$/, '');
+  return getDefaultPlatformServerUrl();
+}
+
+export function getApiBaseUrl(): string {
+  const origin = getServerOrigin();
+  if (origin.endsWith('/api/v1') || origin.endsWith('/api')) {
+    return origin;
+  }
+  return `${origin}/api/v1`;
+}
+
+export function getLatestServerVersion(): string | null {
+  return latestServerVersion;
+}
+
+export async function getAccessToken(): Promise<string | null> {
+  return secureStorage.getItem(SECURE_KEYS.ACCESS_TOKEN);
+}
+
+export async function getRefreshToken(): Promise<string | null> {
+  return secureStorage.getItem(SECURE_KEYS.REFRESH_TOKEN);
+}
+
+export async function setAuthTokens(accessToken: string, refreshToken: string): Promise<void> {
+  await Promise.all([
+    secureStorage.setItem(SECURE_KEYS.ACCESS_TOKEN, accessToken),
+    secureStorage.setItem(SECURE_KEYS.REFRESH_TOKEN, refreshToken),
+  ]);
+  isHandlingUnauthorized = false;
+}
+
+export async function clearAuthTokens(): Promise<void> {
+  authSessionEpoch += 1;
+  await Promise.all([
+    secureStorage.deleteItem(SECURE_KEYS.ACCESS_TOKEN),
+    secureStorage.deleteItem(SECURE_KEYS.REFRESH_TOKEN),
+  ]);
+}
+
+export function setUnauthorizedHandler(handler: ((message?: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export function setTokensRefreshedHandler(
+  handler: ((session: AuthSessionPayload) => void) | null
+): void {
+  tokensRefreshedHandler = handler;
+}
+
+export function resetApiClientStateForTest(): void {
+  inFlightRefreshPromise = null;
+  authSessionEpoch = 0;
+  isHandlingUnauthorized = false;
+  latestServerVersion = null;
+}
+
+async function notifyUnauthorizedOnce(message?: string): Promise<void> {
+  await clearAuthTokens();
+  if (!isHandlingUnauthorized) {
+    isHandlingUnauthorized = true;
+    unauthorizedHandler?.(message);
+  }
+}
+
+async function safeParseJson(response: Response): Promise<any> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function throwApiErrorFromPayload(response: Response, json: any): never {
+  const fallbackMessage =
+    response.status === 403
+      ? 'Anda tidak memiliki izin untuk melakukan aksi ini.'
+      : 'Terjadi kesalahan saat berkomunikasi dengan server.';
+  throw new ApiError(
+    json?.message || fallbackMessage,
+    response.status,
+    json?.code,
+    json?.details
+  );
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+    });
+    const serverVer = response.headers?.get?.('X-App-Version');
+    if (serverVer) latestServerVersion = serverVer.trim();
+    return response;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(
+        'Koneksi ke server melebihi batas waktu (timeout). Periksa sinyal Wi-Fi/LAN gudang.',
+        0,
+        'NETWORK_TIMEOUT'
+      );
+    }
+    throw new ApiError(
+      'Tidak dapat menjangkau server gudang. Pastikan perangkat terhubung ke jaringan LAN/server yang benar.',
+      0,
+      'NETWORK_ERROR'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Single-Flight Refresh Mutex (selaras dengan grace window backend Issue #4):
+ * - Seluruh request 401 paralel berbagi satu promise POST /api/v1/auth/refresh.
+ * - Gangguan jaringan / 5xx TIDAK menghapus refresh_token agar sesi lapangan tetap bertahan.
+ */
+export function refreshSessionSingleFlight(
+  explicitRefreshToken?: string
+): Promise<AuthSessionPayload> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  const epochAtStart = authSessionEpoch;
+
+  inFlightRefreshPromise = (async () => {
+    const refreshToken = (await getRefreshToken()) ?? explicitRefreshToken;
+    if (!refreshToken) {
+      throw new ApiError('Sesi Anda telah berakhir. Silakan login kembali.', 401, 'TOKEN_MISSING');
+    }
+
+    const response = await fetchWithTimeout(`${getApiBaseUrl()}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      if (response.status === 401 || response.status === 403) {
+        await clearAuthTokens();
+      }
+      throwApiErrorFromPayload(response, json);
+    }
+
+    const session = json?.data as AuthSessionPayload | undefined;
+    if (!session?.access_token || !session?.refresh_token) {
+      throw new ApiError(
+        json?.message || 'Respons pembaruan sesi tidak valid.',
+        response.status || 502,
+        json?.code
+      );
+    }
+
+    // Jangan tulis ulang token jika user baru saja logout saat refresh berjalan
+    if (epochAtStart === authSessionEpoch) {
+      await setAuthTokens(session.access_token, session.refresh_token);
+      tokensRefreshedHandler?.(session);
+    }
+    return session;
+  })().finally(() => {
+    inFlightRefreshPromise = null;
+  });
+
+  return inFlightRefreshPromise;
+}
+
+async function executeWithAuthRetry(
+  path: string,
+  buildRequestInit: (token: string | null) => RequestInit,
+  isRetry = false
+): Promise<Response> {
+  const token = await getAccessToken();
+  const response = await fetchWithTimeout(`${getApiBaseUrl()}${path}`, buildRequestInit(token));
+
+  if (response.status === 401) {
+    const json = await safeParseJson(response);
+    const code: string | undefined = json?.code;
+    const message: string = json?.message || 'Sesi Anda telah berakhir. Silakan login kembali.';
+
+    const isAuthCredentialEndpoint =
+      path === '/auth/login' || path === '/auth/refresh' || path === '/auth/logout';
+    const isChangePasswordCredentialError =
+      path === '/auth/change-password' && (!code || !SESSION_ERROR_CODES.has(code));
+
+    if (isAuthCredentialEndpoint || isChangePasswordCredentialError) {
+      throw new ApiError(message, 401, code, json?.details);
+    }
+
+    if (!isRetry) {
+      // Jika request paralel lain baru saja memperbarui access_token, langsung retry tanpa refresh ulang
+      const latestToken = await getAccessToken();
+      if (latestToken && latestToken !== token) {
+        return executeWithAuthRetry(path, buildRequestInit, true);
+      }
+
+      const storedRefresh = await getRefreshToken();
+      if (storedRefresh) {
+        try {
+          await refreshSessionSingleFlight(storedRefresh);
+          return executeWithAuthRetry(path, buildRequestInit, true);
+        } catch (refreshErr) {
+          if (
+            refreshErr instanceof ApiError &&
+            (refreshErr.status === 401 || refreshErr.status === 403)
+          ) {
+            await notifyUnauthorizedOnce(refreshErr.message || message);
+            throw refreshErr;
+          }
+          // Network error / 5xx: pertahankan token lokal
+          throw refreshErr;
+        }
+      }
+    }
+
+    await notifyUnauthorizedOnce(message);
+    throw new ApiError(message, 401, code, json?.details);
+  }
+
+  return response;
+}
+
+export async function fetchJson<T>(
+  path: string,
+  options?: RequestInit & { idempotencyKey?: string }
+): Promise<T> {
+  const { idempotencyKey, ...restOptions } = options || {};
+
+  const response = await executeWithAuthRetry(path, (token) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(restOptions.headers as Record<string, string> | undefined),
+    };
+
+    if (token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
+
+    return {
+      ...restOptions,
+      headers,
+    };
+  });
+
+  const json = await safeParseJson(response);
+  if (!response.ok || json?.success === false) {
+    throwApiErrorFromPayload(response, json);
+  }
+
+  return json?.data as T;
+}
+
+export const mobileApi = {
+  // Public version & connectivity test
+  getSystemVersion: (customOrigin?: string) => {
+    if (customOrigin) {
+      const clean = customOrigin.trim().replace(/\/+$/, '');
+      const targetUrl =
+        clean.endsWith('/api/v1') || clean.endsWith('/api')
+          ? `${clean}/version`
+          : `${clean}/api/v1/version`;
+      return fetchWithTimeout(targetUrl, { method: 'GET' }, 8000).then(async (res) => {
+        const json = await safeParseJson(res);
+        if (!res.ok || json?.success === false) {
+          throwApiErrorFromPayload(res, json);
+        }
+        return json.data as SystemVersionPayload;
+      });
+    }
+    return fetchJson<SystemVersionPayload>('/version');
+  },
+
+  // Auth
+  login: (identifier: string, password: string) =>
+    fetchJson<AuthSessionPayload>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+
+  refresh: (refreshToken?: string) => refreshSessionSingleFlight(refreshToken),
+
+  getMe: () => fetchJson<AuthMePayload>('/auth/me'),
+
+  logout: () => fetchJson<void>('/auth/logout', { method: 'POST' }),
+
+  logoutAll: () => fetchJson<void>('/auth/logout-all', { method: 'POST' }),
+
+  // Issue #11 Instant Scan Lookup endpoints
+  getProductByBarcode: (code: string) =>
+    fetchJson<BarcodeLookupPayload>(`/products/by-barcode/${encodeURIComponent(code.trim())}`),
+
+  getVariantById: (id: string) =>
+    fetchJson<VariantDetailPayload>(`/variants/${encodeURIComponent(id.trim())}`),
+
+  getReservationByCode: (code: string) =>
+    fetchJson<ReservationDetailPayload>(
+      `/reservations/by-code/${encodeURIComponent(code.trim())}`
+    ),
+};
