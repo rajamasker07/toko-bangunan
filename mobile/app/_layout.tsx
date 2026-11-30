@@ -11,6 +11,12 @@ import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
 import { FieldButton } from '../src/components/ui/FieldButton';
+import {
+  configureForegroundNotificationHandler,
+  subscribeNotificationTaps,
+} from '../src/utils/pushNotifications';
+
+configureForegroundNotificationHandler();
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -38,6 +44,13 @@ const RootNavigator: React.FC = () => {
       router.replace('/(tabs)');
     }
   }, [isAuthenticated, isHydrating, segments, router]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    return subscribeNotificationTaps((route) => {
+      router.push(route as any);
+    });
+  }, [isAuthenticated, router]);
 
   if (isHydrating) {
     return (
@@ -199,6 +212,15 @@ const RootNavigator: React.FC = () => {
           options={{
             headerShown: true,
             title: 'Detail Lokasi Rak / Zona',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="notifications"
+          options={{
+            headerShown: true,
+            title: 'Notifikasi & Alert Gudang',
             headerStyle: { backgroundColor: colors.surface },
             headerTintColor: colors.text,
           }}

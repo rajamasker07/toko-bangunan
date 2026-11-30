@@ -7,6 +7,7 @@ import { initializeDatabase } from './db/init.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { logger } from './utils/logger.js';
 import { EmbeddingService } from './services/embeddingService.js';
+import { NotificationScheduler } from './services/notificationScheduler.js';
 import { getAppVersionInfo } from './utils/version.js';
 
 const app = express();
@@ -201,11 +202,20 @@ async function startServer() {
       EmbeddingService.initializeInBackground().catch((err) => {
         logger.warn('AI_EMBEDDING', `Inisialisasi embedding background gagal: ${err.message}`);
       });
+      // Mulai scheduler Expo Push Notification berkala (stok kritis, titipan overdue, approval opname)
+      NotificationScheduler.start();
     });
   } catch (err) {
     logger.fatal('SYSTEM', 'Failed to start server during initialization', {}, err);
     process.exit(1);
   }
 }
+
+process.on('SIGTERM', () => {
+  NotificationScheduler.stop();
+});
+process.on('SIGINT', () => {
+  NotificationScheduler.stop();
+});
 
 startServer();

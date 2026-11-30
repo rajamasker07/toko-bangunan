@@ -1194,6 +1194,67 @@ export async function initializeDatabase() {
       );
     }
 
+    // 8j. Push Notification Tokens, Preferences, Alert Logs & Multi-Operator Shift PIN (Issue #19)
+    if (!(await columnExists(client, 'users', 'quick_pin_hash'))) {
+      await client.query('ALTER TABLE users ADD COLUMN quick_pin_hash TEXT;');
+    }
+    if (!(await columnExists(client, 'users', 'quick_pin_updated_at'))) {
+      await client.query('ALTER TABLE users ADD COLUMN quick_pin_updated_at TIMESTAMPTZ;');
+    }
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_push_tokens (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expo_push_token VARCHAR(255) UNIQUE NOT NULL,
+        platform VARCHAR(20) NOT NULL,
+        device_name VARCHAR(120),
+        app_version VARCHAR(30),
+        is_active BOOLEAN DEFAULT TRUE NOT NULL,
+        last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        last_error TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_push_tokens_user ON user_push_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_push_tokens_active ON user_push_tokens(is_active);
+
+      CREATE TABLE IF NOT EXISTS user_notification_preferences (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        stock_out_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        stock_low_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        reservation_overdue_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        reservation_due_soon_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        opname_approval_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        quiet_hours_start VARCHAR(5) DEFAULT '21:00',
+        quiet_hours_end VARCHAR(5) DEFAULT '07:00',
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS notification_logs (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category VARCHAR(40) NOT NULL,
+        dedupe_key VARCHAR(160) NOT NULL,
+        title VARCHAR(180) NOT NULL,
+        body TEXT NOT NULL,
+        deep_link VARCHAR(255),
+        payload JSONB DEFAULT '{}'::jsonb NOT NULL,
+        delivery_status VARCHAR(30) DEFAULT 'PENDING' NOT NULL,
+        expo_ticket_id VARCHAR(120),
+        error_message TEXT,
+        read_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_user_created
+        ON notification_logs(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_user_unread
+        ON notification_logs(user_id, read_at)
+        WHERE read_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_dedupe
+        ON notification_logs(user_id, dedupe_key, created_at DESC);
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

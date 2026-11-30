@@ -139,4 +139,79 @@ export class AuthController {
       sendErrorResponse(res, err);
     }
   }
+
+  static async getShiftPinStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await AuthService.getShiftPinStatus(req.user!.id);
+      res.json({ success: true, data });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
+  static async setShiftPin(req: Request, res: Response): Promise<void> {
+    try {
+      const currentPassword = String(req.body?.current_password ?? '');
+      const data = await AuthService.setShiftPin(req.user!.id, currentPassword, req.body?.pin);
+      res.json({
+        success: true,
+        message: 'Shift PIN 6 digit berhasil disimpan.',
+        data,
+      });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
+  static async removeShiftPin(req: Request, res: Response): Promise<void> {
+    try {
+      const currentPassword = String(req.body?.current_password ?? '');
+      const data = await AuthService.removeShiftPin(req.user!.id, currentPassword);
+      res.json({
+        success: true,
+        message: 'Shift PIN berhasil dinonaktifkan.',
+        data,
+      });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
+  static async listShiftOperators(_req: Request, res: Response): Promise<void> {
+    try {
+      const data = await AuthService.listShiftOperators();
+      res.json({ success: true, data });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
+  static async switchOperatorByPin(req: Request, res: Response): Promise<void> {
+    try {
+      const username = String(req.body?.username ?? req.body?.identifier ?? '');
+      const result = await AuthService.switchOperatorByPin(username, req.body?.pin, {
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip || req.socket.remoteAddress,
+        previousSessionId: req.user?.session_id,
+      });
+
+      logger.info(
+        'AUTH',
+        `Ganti operator shift via PIN: "${req.user?.username}" -> "${result.user.username}" (${result.user.role})`,
+        {
+          fromUserId: req.user?.id,
+          toUserId: result.user.id,
+          role: result.user.role,
+        }
+      );
+
+      res.json({
+        success: true,
+        message: `Berhasil beralih ke operator ${result.user.full_name}`,
+        data: result,
+      });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
 }

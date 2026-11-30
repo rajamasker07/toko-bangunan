@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -18,6 +19,7 @@ import { mobileApi } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
+import { SwitchOperatorModal } from '../../src/components/operations/SwitchOperatorModal';
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { getRoleDisplayLabel } from '../../src/utils/rbac';
@@ -31,6 +33,7 @@ export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
   const { colors, mode, setThemeMode } = useAppTheme();
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
 
   useWarehouseKeepAwake('gudang-home-screen', true);
 
@@ -89,6 +92,15 @@ export default function HomeDashboardScreen() {
     enabled: canReadMovements,
   });
 
+  const {
+    data: notifUnread,
+    refetch: refetchNotifUnread,
+  } = useQuery({
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => mobileApi.getNotificationUnreadCount(),
+    refetchInterval: 60_000,
+  });
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -101,6 +113,7 @@ export default function HomeDashboardScreen() {
       void refetchOpnameSummary();
       void refetchLocationSummary();
     }
+    void refetchNotifUnread();
   };
 
   const opnameBadgeLabel = (() => {
@@ -165,25 +178,84 @@ export default function HomeDashboardScreen() {
               @{user?.username} • {getRoleDisplayLabel(user?.role)}
             </Text>
           </View>
-          {pinEnabled || biometricEnabled ? (
+          <View style={styles.headerQuickPills}>
             <Pressable
               onPress={() => {
                 triggerFieldFeedback('tap');
-                lockSession();
+                router.push('/notifications' as any);
               }}
+              accessibilityLabel="Kotak masuk notifikasi"
               style={[
-                styles.lockPill,
+                styles.iconPill,
                 {
-                  backgroundColor: colors.primarySoft,
-                  borderColor: colors.primaryBorder,
+                  backgroundColor:
+                    (notifUnread?.unread_count ?? 0) > 0
+                      ? colors.dangerSoft
+                      : colors.surfaceAlt,
+                  borderColor:
+                    (notifUnread?.unread_count ?? 0) > 0
+                      ? colors.dangerBorder
+                      : colors.border,
                   borderWidth: colors.borderWidth,
                 },
               ]}
             >
-              <Ionicons name="lock-closed" size={16} color={colors.primary} />
-              <Text style={[styles.lockPillText, { color: colors.primary }]}>Kunci</Text>
+              <Ionicons
+                name={
+                  (notifUnread?.unread_count ?? 0) > 0
+                    ? 'notifications'
+                    : 'notifications-outline'
+                }
+                size={18}
+                color={
+                  (notifUnread?.unread_count ?? 0) > 0 ? colors.danger : colors.text
+                }
+              />
+              {(notifUnread?.unread_count ?? 0) > 0 ? (
+                <Text style={[styles.badgeCountText, { color: colors.danger }]}>
+                  {notifUnread!.unread_count > 99 ? '99+' : notifUnread!.unread_count}
+                </Text>
+              ) : null}
             </Pressable>
-          ) : null}
+
+            <Pressable
+              onPress={() => {
+                triggerFieldFeedback('tap');
+                setSwitchModalOpen(true);
+              }}
+              accessibilityLabel="Ganti operator shift"
+              style={[
+                styles.iconPill,
+                {
+                  backgroundColor: colors.surfaceAlt,
+                  borderColor: colors.border,
+                  borderWidth: colors.borderWidth,
+                },
+              ]}
+            >
+              <Ionicons name="people-outline" size={18} color={colors.text} />
+            </Pressable>
+
+            {pinEnabled || biometricEnabled ? (
+              <Pressable
+                onPress={() => {
+                  triggerFieldFeedback('tap');
+                  lockSession();
+                }}
+                style={[
+                  styles.lockPill,
+                  {
+                    backgroundColor: colors.primarySoft,
+                    borderColor: colors.primaryBorder,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Ionicons name="lock-closed" size={16} color={colors.primary} />
+                <Text style={[styles.lockPillText, { color: colors.primary }]}>Kunci</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {/* Compact Theme Switcher */}
@@ -600,6 +672,13 @@ export default function HomeDashboardScreen() {
           )}
         </View>
       ) : null}
+      <SwitchOperatorModal
+        visible={switchModalOpen}
+        onClose={() => setSwitchModalOpen(false)}
+        onSwitched={(name) => {
+          Alert.alert('Operator Shift Berganti', `Sekarang Anda bertugas sebagai ${name}.`);
+        }}
+      />
     </ScrollView>
   );
 }
@@ -660,6 +739,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  headerQuickPills: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  iconPill: {
+    minWidth: 42,
+    minHeight: 42,
+    paddingHorizontal: 9,
+    borderRadius: RADII.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  badgeCountText: {
+    fontSize: 11,
+    fontWeight: '900',
   },
   lockPillText: {
     fontSize: 13,

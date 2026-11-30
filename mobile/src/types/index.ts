@@ -950,3 +950,116 @@ export interface VariantLocationsResponse {
   variant_id: string;
   locations: VariantLocationTag[];
 }
+
+// Issue #19: Push Notification Stok Kritis, Titipan Overdue & Multi-Operator Shift PIN
+export type NotificationCategory =
+  | 'STOCK_OUT'
+  | 'STOCK_LOW'
+  | 'RESERVATION_OVERDUE'
+  | 'RESERVATION_DUE_SOON'
+  | 'OPNAME_PENDING_APPROVAL'
+  | 'SYSTEM_TEST';
+
+export interface NotificationLogItem {
+  id: string;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  deep_link: string | null;
+  payload: Record<string, unknown>;
+  delivery_status: string;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationListFilters {
+  category?: string;
+  unreadOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface NotificationListResponse {
+  items: NotificationLogItem[];
+  total: number;
+  unread_count: number;
+  limit: number;
+  offset: number;
+}
+
+export interface NotificationUnreadCountPayload {
+  unread_count: number;
+  active_tokens_count: number;
+}
+
+export interface NotificationPreferencesPayload {
+  user_id: string;
+  stock_out_enabled: boolean;
+  stock_low_enabled: boolean;
+  reservation_overdue_enabled: boolean;
+  reservation_due_soon_enabled: boolean;
+  opname_approval_enabled: boolean;
+  quiet_hours_start: string | null;
+  quiet_hours_end: string | null;
+  updated_at: string | null;
+}
+
+export interface UpdateNotificationPreferencesRequest {
+  stock_out_enabled?: boolean;
+  stock_low_enabled?: boolean;
+  reservation_overdue_enabled?: boolean;
+  reservation_due_soon_enabled?: boolean;
+  opname_approval_enabled?: boolean;
+  quiet_hours_start?: string | null;
+  quiet_hours_end?: string | null;
+}
+
+export interface RegisteredPushTokenItem {
+  id: string;
+  expo_push_token: string;
+  platform: 'android' | 'ios' | 'web';
+  device_name: string | null;
+  app_version: string | null;
+  is_active: boolean;
+  last_seen_at: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RegisterPushTokenRequest {
+  expo_push_token: string;
+  platform: 'android' | 'ios' | 'web';
+  device_name?: string;
+  app_version?: string;
+}
+
+export interface SendTestNotificationResponse {
+  notification_id: string;
+  tokens_targeted: number;
+  tokens_sent: number;
+  delivery_status: string;
+  error_message: string | null;
+}
+
+export interface RunNotificationCheckResponse {
+  candidates_found: number;
+  logs_created: number;
+  push_messages_sent: number;
+  push_messages_failed: number;
+  skipped_cooldown: number;
+  skipped_quiet_hours: number;
+}
+
+export interface ShiftPinStatusPayload {
+  pin_configured: boolean;
+  updated_at: string | null;
+}
+
+export interface ShiftOperatorItem {
+  id: string;
+  username: string;
+  full_name: string;
+  role: UserRole;
+}

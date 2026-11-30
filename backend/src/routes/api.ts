@@ -17,6 +17,7 @@ import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
+import { NotificationController } from '../controllers/notificationController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -25,10 +26,15 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth.js';
-import { loginRateLimiter } from '../middleware/rateLimit.js';
+import { createLoginRateLimiter, loginRateLimiter } from '../middleware/rateLimit.js';
 import { importFileUpload, sqlFileUpload } from '../middleware/upload.js';
 
 const router = Router();
+const shiftPinRateLimiter = createLoginRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxFailedPerAccount: 5,
+  maxFailedPerIp: 25,
+});
 
 // ==========================================
 // PUBLIC SYSTEM METADATA & AUTH ROUTES
@@ -50,6 +56,15 @@ router.post('/auth/logout-all', AuthController.logoutAll);
 router.get('/auth/me', AuthController.me);
 router.patch('/auth/profile', AuthController.updateProfile);
 router.post('/auth/change-password', AuthController.changePassword);
+router.get('/auth/pin', AuthController.getShiftPinStatus);
+router.put('/auth/pin', AuthController.setShiftPin);
+router.delete('/auth/pin', AuthController.removeShiftPin);
+router.get('/auth/shift-operators', AuthController.listShiftOperators);
+router.post(
+  '/auth/switch-operator',
+  shiftPinRateLimiter,
+  AuthController.switchOperatorByPin
+);
 
 // User Management (RBAC + hierarchy checks enforced in service)
 router.get('/users', requirePermission('users:read'), UserController.list);
@@ -461,6 +476,19 @@ router.post(
   requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
   WarehouseLocationController.moveVariantLocation
 );
+
+// Push Notifications & In-App Alert Inbox (Stok Kritis, Titipan Overdue, Approval Opname — Issue #19)
+router.get('/notifications', NotificationController.list);
+router.get('/notifications/unread-count', NotificationController.unreadCount);
+router.patch('/notifications/:id/read', NotificationController.markAsRead);
+router.post('/notifications/read-all', NotificationController.markAllAsRead);
+router.get('/notifications/tokens', NotificationController.listTokens);
+router.post('/notifications/tokens', NotificationController.registerToken);
+router.delete('/notifications/tokens', NotificationController.revokeToken);
+router.get('/notifications/preferences', NotificationController.getPreferences);
+router.put('/notifications/preferences', NotificationController.updatePreferences);
+router.post('/notifications/test', NotificationController.sendTest);
+router.post('/notifications/run-check', NotificationController.runCheck);
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)
 router.get('/reservations', requirePermission('reservations:read'), ReservationController.list);

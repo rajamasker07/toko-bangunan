@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -11,6 +11,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
@@ -19,6 +21,7 @@ import { preferencesStore, type ThemeMode } from '../../src/storage/preferences'
 import { getLatestServerVersion, getServerOrigin, mobileApi } from '../../src/services/apiClient';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { PinKeypad } from '../../src/components/ui/PinKeypad';
+import { SwitchOperatorModal } from '../../src/components/operations/SwitchOperatorModal';
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { PIN_LENGTH } from '../../src/utils/quickPin';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
@@ -31,10 +34,14 @@ const AUTO_LOCK_OPTIONS = [
 ];
 
 export default function SettingsScreen() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const {
     pinEnabled,
     biometricEnabled,
     biometricSupported,
+    pushRegistration,
+    refreshPushRegistration,
     configureQuickPin,
     disableQuickPin,
     toggleBiometric,
@@ -42,6 +49,130 @@ export default function SettingsScreen() {
     logout,
   } = useAuth();
   const { colors, mode, setThemeMode } = useAppTheme();
+
+  // Issue #19: Preferensi Push Notification & Status Shift PIN Server
+  const { data: notifPrefs, refetch: refetchNotifPrefs } = useQuery({
+    queryKey: ['notification-preferences'],
+    queryFn: () => mobileApi.getNotificationPreferences(),
+  });
+
+  const { data: shiftPinStatus, refetch: refetchShiftPinStatus } = useQuery({
+    queryKey: ['shift-pin-status'],
+    queryFn: () => mobileApi.getShiftPinStatus(),
+  });
+
+  const [quietStart, setQuietStart] = useState('21:00');
+  const [quietEnd, setQuietEnd] = useState('07:00');
+  const [savingQuiet, setSavingQuiet] = useState(false);
+  const [sendingTestPush, setSendingTestPush] = useState(false);
+
+  // Modal Pengaturan Shift PIN Server (Multi-Operator F1)
+  const [serverPinModalOpen, setServerPinModalOpen] = useState(false);
+  const [serverPinAction, setServerPinAction] = useState<'set' | 'remove'>('set');
+  const [serverPinPassword, setServerPinPassword] = useState('');
+  const [serverPinCode, setServerPinCode] = useState('');
+  const [savingServerPin, setSavingServerPin] = useState(false);
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!notifPrefs) return;
+    setQuietStart(notifPrefs.quiet_hours_start || '');
+    setQuietEnd(notifPrefs.quiet_hours_end || '');
+  }, [notifPrefs]);
+
+  const handleToggleNotifPref = async (
+    key:
+      | 'stock_out_enabled'
+      | 'stock_low_enabled'
+      | 'reservation_overdue_enabled'
+      | 'reservation_due_soon_enabled'
+      | 'opname_approval_enabled',
+    value: boolean
+  ) => {
+    try {
+      await mobileApi.updateNotificationPreferences({ [key]: value });
+      await refetchNotifPrefs();
+    } catch (err: any) {
+      Alert.alert('Gagal Menyimpan Preferensi', err?.message || 'Terjadi kesalahan.');
+    }
+  };
+
+  const handleSaveQuietHours = async () => {
+    setSavingQuiet(true);
+    try {
+      await mobileApi.updateNotificationPreferences({
+        quiet_hours_start: quietStart.trim() ? quietStart.trim() : null,
+        quiet_hours_end: quietEnd.trim() ? quietEnd.trim() : null,
+      });
+      await refetchNotifPrefs();
+      triggerFieldFeedback('success');
+      Alert.alert('Tersimpan', 'Pengaturan jam tenang notifikasi berhasil diperbarui.');
+    } catch (err: any) {
+      triggerFieldFeedback('error');
+      Alert.alert('Format Tidak Valid', err?.message || 'Gunakan format HH:MM (contoh 21:00).');
+    } finally {
+      setSavingQuiet(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    if (sendingTestPush) return;
+    setSendingTestPush(true);
+    try {
+      const res = await mobileApi.sendTestNotification();
+      await queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] });
+      await queryClient.invalidateQueries({ queryKey: ['notifications-inbox'] });
+      triggerFieldFeedback('success');
+      Alert.alert(
+        'Notifikasi Uji Diproses',
+        res.tokens_targeted > 0
+          ? `Terkirim ke ${res.tokens_sent}/${res.tokens_targeted} perangkat terdaftar & masuk ke Kotak Masuk Notifikasi.`
+          : 'Tersimpan di Kotak Masuk Notifikasi (remote push akan otomatis aktif saat memakai Expo Dev Build).'
+      );
+    } catch (err: any) {
+      triggerFieldFeedback('error');
+      Alert.alert('Gagal Mengirim Uji', err?.message || 'Terjadi kesalahan.');
+    } finally {
+      setSendingTestPush(false);
+    }
+  };
+
+  const handleSubmitServerPin = async () => {
+    if (savingServerPin) return;
+    if (!serverPinPassword) {
+      Alert.alert('Password Wajib', 'Masukkan password akun Anda saat ini.');
+      return;
+    }
+    if (serverPinAction === 'set' && !/^\d{6}$/.test(serverPinCode.trim())) {
+      Alert.alert('PIN Tidak Valid', 'Shift PIN harus terdiri dari tepat 6 digit angka.');
+      return;
+    }
+
+    setSavingServerPin(true);
+    try {
+      if (serverPinAction === 'set') {
+        await mobileApi.setShiftPin(serverPinPassword, serverPinCode.trim());
+      } else {
+        await mobileApi.removeShiftPin(serverPinPassword);
+      }
+      await refetchShiftPinStatus();
+      triggerFieldFeedback('success');
+      setServerPinModalOpen(false);
+      setServerPinPassword('');
+      setServerPinCode('');
+      Alert.alert(
+        'Berhasil',
+        serverPinAction === 'set'
+          ? 'Shift PIN 6 digit tersimpan di server. Anda kini bisa berganti shift cepat di perangkat bersama.'
+          : 'Shift PIN server telah dinonaktifkan.'
+      );
+    } catch (err: any) {
+      triggerFieldFeedback('error');
+      Alert.alert('Gagal', err?.message || 'Password salah atau gagal memproses Shift PIN.');
+    } finally {
+      setSavingServerPin(false);
+    }
+  };
 
   const initialPrefs = preferencesStore.getAll();
   const [autoLockMinutes, setAutoLockMinutes] = useState<number>(initialPrefs.autoLockMinutes);
@@ -343,6 +474,259 @@ export default function SettingsScreen() {
         </View>
       </View>
 
+      {/* Push Notification & Alert Kritis (Issue #19 E3) */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderWidth: colors.borderWidth,
+          },
+        ]}
+      >
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>
+          Notifikasi Push & Alert Kritis (E3)
+        </Text>
+
+        <View
+          style={[
+            styles.pushStatusBox,
+            {
+              backgroundColor:
+                pushRegistration?.status === 'registered'
+                  ? colors.successSoft
+                  : pushRegistration?.status === 'denied' || pushRegistration?.status === 'error'
+                    ? colors.warningSoft
+                    : colors.infoSoft,
+              borderColor:
+                pushRegistration?.status === 'registered'
+                  ? colors.successBorder
+                  : pushRegistration?.status === 'denied' || pushRegistration?.status === 'error'
+                    ? colors.warningBorder
+                    : colors.infoBorder,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <Ionicons
+            name={
+              pushRegistration?.status === 'registered'
+                ? 'notifications'
+                : 'information-circle-outline'
+            }
+            size={18}
+            color={
+              pushRegistration?.status === 'registered'
+                ? colors.success
+                : pushRegistration?.status === 'denied' || pushRegistration?.status === 'error'
+                  ? colors.warning
+                  : colors.info
+            }
+          />
+          <Text style={[styles.rowSub, { color: colors.text, flex: 1 }]}>
+            {pushRegistration?.message || 'Memeriksa status registrasi perangkat...'}
+          </Text>
+        </View>
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>Alert Stok Habis</Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Notifikasi saat varian bebas jual mencapai 0
+            </Text>
+          </View>
+          <Switch
+            value={notifPrefs?.stock_out_enabled ?? true}
+            onValueChange={(v) => void handleToggleNotifPref('stock_out_enabled', v)}
+            trackColor={{ false: colors.borderStrong, true: colors.primary }}
+          />
+        </View>
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>Alert Stok Menipis</Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Notifikasi saat stok di bawah batas minimum
+            </Text>
+          </View>
+          <Switch
+            value={notifPrefs?.stock_low_enabled ?? true}
+            onValueChange={(v) => void handleToggleNotifPref('stock_low_enabled', v)}
+            trackColor={{ false: colors.borderStrong, true: colors.primary }}
+          />
+        </View>
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>Titipan Overdue</Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Peringatan saat titipan pelanggan melewati batas ambil
+            </Text>
+          </View>
+          <Switch
+            value={notifPrefs?.reservation_overdue_enabled ?? true}
+            onValueChange={(v) => void handleToggleNotifPref('reservation_overdue_enabled', v)}
+            trackColor={{ false: colors.borderStrong, true: colors.primary }}
+          />
+        </View>
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>
+              Titipan Jatuh Tempo (&lt; 24 Jam)
+            </Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Pengingat persiapan muatan sebelum deadline
+            </Text>
+          </View>
+          <Switch
+            value={notifPrefs?.reservation_due_soon_enabled ?? true}
+            onValueChange={(v) => void handleToggleNotifPref('reservation_due_soon_enabled', v)}
+            trackColor={{ false: colors.borderStrong, true: colors.primary }}
+          />
+        </View>
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>Approval Stock Opname</Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Khusus Admin/Owner saat ada selisih opname butuh persetujuan
+            </Text>
+          </View>
+          <Switch
+            value={notifPrefs?.opname_approval_enabled ?? true}
+            onValueChange={(v) => void handleToggleNotifPref('opname_approval_enabled', v)}
+            trackColor={{ false: colors.borderStrong, true: colors.primary }}
+          />
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+        <Text style={[styles.rowTitle, { color: colors.text }]}>
+          Jam Tenang (Quiet Hours — Format HH:MM)
+        </Text>
+        <View style={styles.btnRow}>
+          <TextInput
+            value={quietStart}
+            onChangeText={setQuietStart}
+            placeholder="21:00"
+            placeholderTextColor={colors.textMuted}
+            style={[
+              styles.input,
+              styles.flex,
+              {
+                backgroundColor: colors.surfaceAlt,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+                color: colors.text,
+              },
+            ]}
+          />
+          <TextInput
+            value={quietEnd}
+            onChangeText={setQuietEnd}
+            placeholder="07:00"
+            placeholderTextColor={colors.textMuted}
+            style={[
+              styles.input,
+              styles.flex,
+              {
+                backgroundColor: colors.surfaceAlt,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+                color: colors.text,
+              },
+            ]}
+          />
+          <FieldButton
+            label="Simpan"
+            compact
+            loading={savingQuiet}
+            onPress={() => void handleSaveQuietHours()}
+          />
+        </View>
+
+        <View style={styles.btnRow}>
+          <FieldButton
+            label="Kirim Uji"
+            variant="secondary"
+            compact
+            style={styles.flex}
+            loading={sendingTestPush}
+            onPress={() => void handleSendTestPush()}
+          />
+          <FieldButton
+            label="Kotak Masuk"
+            variant="outline"
+            compact
+            style={styles.flex}
+            onPress={() => router.push('/notifications' as any)}
+          />
+          <FieldButton
+            label="Sinkron Token"
+            variant="outline"
+            compact
+            onPress={() => void refreshPushRegistration()}
+          />
+        </View>
+      </View>
+
+      {/* PIN Shift Multi-Operator Server (Issue #19 F1) */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderWidth: colors.borderWidth,
+          },
+        ]}
+      >
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>
+          PIN Shift Multi-Operator (HP Bersama — F1)
+        </Text>
+        <Text style={[styles.rowSub, { color: colors.textSecondary }]}>
+          Status Shift PIN Anda:{' '}
+          <Text style={{ fontWeight: '800', color: shiftPinStatus?.pin_configured ? colors.success : colors.textMuted }}>
+            {shiftPinStatus?.pin_configured ? 'Aktif (Tersimpan di Server)' : 'Belum Diatur'}
+          </Text>
+        </Text>
+        <View style={styles.btnRow}>
+          <FieldButton
+            label={shiftPinStatus?.pin_configured ? 'Ubah PIN Shift' : 'Atur PIN Shift'}
+            compact
+            style={styles.flex}
+            onPress={() => {
+              setServerPinAction('set');
+              setServerPinPassword('');
+              setServerPinCode('');
+              setServerPinModalOpen(true);
+            }}
+          />
+          <FieldButton
+            label="Ganti Operator"
+            variant="secondary"
+            compact
+            style={styles.flex}
+            onPress={() => setSwitchModalOpen(true)}
+          />
+        </View>
+        {shiftPinStatus?.pin_configured ? (
+          <FieldButton
+            label="Nonaktifkan PIN Shift Server"
+            variant="outline"
+            compact
+            onPress={() => {
+              setServerPinAction('remove');
+              setServerPinPassword('');
+              setServerPinCode('');
+              setServerPinModalOpen(true);
+            }}
+          />
+        ) : null}
+      </View>
+
       {/* Server LAN & Info Versi */}
       <View
         style={[
@@ -448,6 +832,101 @@ export default function SettingsScreen() {
           </View>
         </SafeAreaView>
       </Modal>
+
+      {/* Modal Atur / Nonaktifkan Shift PIN Server */}
+      <Modal
+        visible={serverPinModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setServerPinModalOpen(false)}
+      >
+        <View style={styles.serverPinOverlay}>
+          <View
+            style={[
+              styles.serverPinCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.borderStrong,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              {serverPinAction === 'set'
+                ? 'Atur Shift PIN 6 Digit (Server)'
+                : 'Nonaktifkan Shift PIN Server'}
+            </Text>
+            <Text style={[styles.rowSub, { color: colors.textSecondary }]}>
+              Verifikasi password akun Anda saat ini untuk keamanan.
+            </Text>
+
+            <TextInput
+              value={serverPinPassword}
+              onChangeText={setServerPinPassword}
+              placeholder="Password akun saat ini"
+              placeholderTextColor={colors.textMuted}
+              secureTextEntry
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surfaceAlt,
+                  borderColor: colors.border,
+                  borderWidth: colors.borderWidth,
+                  color: colors.text,
+                },
+              ]}
+            />
+
+            {serverPinAction === 'set' ? (
+              <TextInput
+                value={serverPinCode}
+                onChangeText={(txt) => setServerPinCode(txt.replace(/[^0-9]/g, '').slice(0, 6))}
+                placeholder="Shift PIN 6 digit (contoh: 482910)"
+                placeholderTextColor={colors.textMuted}
+                keyboardType="number-pad"
+                secureTextEntry
+                maxLength={6}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: colors.border,
+                    borderWidth: colors.borderWidth,
+                    color: colors.text,
+                  },
+                ]}
+              />
+            ) : null}
+
+            <View style={styles.btnRow}>
+              <FieldButton
+                label="Batal"
+                variant="outline"
+                compact
+                style={styles.flex}
+                disabled={savingServerPin}
+                onPress={() => setServerPinModalOpen(false)}
+              />
+              <FieldButton
+                label={serverPinAction === 'set' ? 'Simpan PIN' : 'Nonaktifkan'}
+                variant={serverPinAction === 'set' ? 'primary' : 'danger'}
+                compact
+                style={styles.flex}
+                loading={savingServerPin}
+                onPress={() => void handleSubmitServerPin()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <SwitchOperatorModal
+        visible={switchModalOpen}
+        onClose={() => setSwitchModalOpen(false)}
+        onSwitched={(name) => {
+          Alert.alert('Operator Shift Berganti', `Sekarang Anda bertugas sebagai ${name}.`);
+        }}
+      />
     </ScrollView>
   );
 }
@@ -554,5 +1033,23 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 320,
     alignSelf: 'center',
+  },
+  pushStatusBox: {
+    borderRadius: RADII.md,
+    padding: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  serverPinOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  serverPinCard: {
+    borderRadius: RADII.xl,
+    padding: 18,
+    gap: 10,
   },
 });

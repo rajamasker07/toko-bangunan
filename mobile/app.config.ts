@@ -68,6 +68,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'android.permission.USE_FINGERPRINT',
         'android.permission.VIBRATE',
         'android.permission.WAKE_LOCK',
+        'android.permission.POST_NOTIFICATIONS',
       ],
       intentFilters: [
         {
@@ -76,8 +77,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           data: [
             { scheme: 'udsahabat', host: 'v' },
             { scheme: 'udsahabat', host: 'r' },
+            { scheme: 'udsahabat', host: 'l' },
             { scheme: 'bangunjaya', host: 'v' },
             { scheme: 'bangunjaya', host: 'r' },
+            { scheme: 'bangunjaya', host: 'l' },
           ],
           category: ['BROWSABLE', 'DEFAULT'],
         },
@@ -126,6 +129,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       [
+        'expo-notifications',
+        {
+          icon: './assets/icon.png',
+          color: '#d97706',
+          defaultChannel: 'warehouse-alerts',
+        },
+      ],
+      [
         'expo-build-properties',
         {
           android: {
@@ -143,6 +154,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appCommit: meta.commit,
       defaultApiUrl: process.env.EXPO_PUBLIC_API_URL || '',
       allowCleartext,
+      ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
+        ? { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } }
+        : {}),
     },
   };
 };
