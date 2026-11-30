@@ -3,6 +3,21 @@
 Seluruh perubahan penting pada aplikasi **Toko Bangunan** dicatat dalam dokumen ini.
 Format mengacu pada Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [v1.2.0] - 2026-11-30
+
+### Fitur Baru
+- feat(locations): implement warehouse rack/zone locations, many-to-many placement & QR scan (#18) (`e8bb2da`)
+- feat(opname): implement structured stock opname sessions, blind count & approval (#16) (`28a6b50`)
+- feat(backend,mobile): add goods receipt module with truck rejection & quick bind barcode (#15, #10) (`0c53501`)
+- feat(mobile): add inbound restock + WA sales, reservation pickup + PDF WA, quick opname & audit dashboard (#14) (`581d5c8`)
+- feat(mobile,backend): Omni-Search AI hybrid, camera scanner, bulk/out filters & multi-unit calculator (#13, #9) (`640d8af`)
+- feat(mobile): setup Expo SDK 58 foundation (com.udsahabat.gudang), auth/PIN/biometrics & field UX (#12) (`cbb3f8c`)
+- feat(backend): add instant scan lookup endpoints and transactional idempotency (#11) (`f62316b`)
+
+### Perbaikan Bug
+- fix(mobile): stage named pickup PDF via expo-file-system with native preview/print fallback (#14) (`5fbcbc3`)
+- fix(mobile): proxy /api via Metro dev server for firewall-proof LAN access (#13) (`abad32f`)
+- fix(mobile): add Expo Go & Expo Web compatibility fallbacks (#12) (`9266f60`)
 ## [v1.1.0] - 2026-11-28
 
 ### Fitur Baru
