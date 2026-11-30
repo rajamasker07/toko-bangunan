@@ -185,6 +185,24 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="locations/index"
+          options={{
+            headerShown: true,
+            title: 'Lokasi Rak / Zona Gudang',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="locations/[id]"
+          options={{
+            headerShown: true,
+            title: 'Detail Lokasi Rak / Zona',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}

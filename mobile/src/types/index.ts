@@ -114,6 +114,7 @@ export interface VariantDetailPayload {
   is_active: boolean;
   attributes: Record<string, string>;
   units: VariantUnitItem[];
+  locations?: VariantLocationTag[];
   product: VariantProductSummary;
   created_at?: string;
   updated_at?: string;
@@ -780,6 +781,7 @@ export interface CreateStockOpnameSessionRequest {
   title?: string;
   scope_type: StockOpnameScopeType;
   category_id?: string;
+  warehouse_location_id?: string;
   zone_name?: string;
   variant_ids?: string[];
   is_blind_count?: boolean;
@@ -807,4 +809,144 @@ export interface ApproveStockOpnameRequest {
 export interface RejectStockOpnameRequest {
   review_notes: string;
   reopen?: boolean;
+}
+
+// Issue #18: Manajemen Lokasi Rak / Zona Gudang (Relasi Many-to-Many & Scan QR Lokasi)
+export type WarehouseLocationType =
+  | 'ZONE'
+  | 'RACK'
+  | 'BIN'
+  | 'PALLET'
+  | 'YARD'
+  | 'DISPLAY';
+
+export interface WarehouseLocationSummaryStats {
+  active_locations_count: number;
+  inactive_locations_count: number;
+  zone_groups_count: number;
+  mapped_variants_count: number;
+  unmapped_variants_count: number;
+}
+
+export interface VariantLocationTag {
+  assignment_id: string;
+  location_id: string;
+  code: string;
+  name: string;
+  location_type: WarehouseLocationType;
+  zone_group: string | null;
+  is_active: boolean;
+  qr_payload: string;
+  is_primary: boolean;
+  placement_note: string | null;
+  updated_by_name?: string;
+  assigned_at?: string;
+}
+
+export interface WarehouseLocationItem {
+  id: string;
+  code: string;
+  name: string;
+  location_type: WarehouseLocationType;
+  zone_group: string | null;
+  description: string | null;
+  is_active: boolean;
+  qr_payload: string;
+  variant_count: number;
+  low_stock_variant_count: number;
+  out_of_stock_variant_count: number;
+  created_by_user_id: string | null;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LocationAssignedVariant {
+  assignment_id: string;
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  product_sku: string;
+  category_name: string | null;
+  variant_name: string;
+  variant_sku: string;
+  variant_barcode: string | null;
+  base_unit: string;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  is_out_of_stock: boolean;
+  is_low_stock: boolean;
+  is_active: boolean;
+  is_primary: boolean;
+  placement_note: string | null;
+  other_locations_count: number;
+  base_buy_price: number | null;
+  updated_by_name: string;
+  assigned_at: string;
+}
+
+export interface WarehouseLocationDetail extends WarehouseLocationItem {
+  variants: LocationAssignedVariant[];
+}
+
+export interface WarehouseLocationListFilters {
+  search?: string;
+  locationType?: string;
+  zoneGroup?: string;
+  isActive?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface WarehouseLocationListResponse {
+  items: WarehouseLocationItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  zone_groups: string[];
+}
+
+export interface CreateWarehouseLocationRequest {
+  code: string;
+  name: string;
+  location_type?: WarehouseLocationType;
+  zone_group?: string;
+  description?: string;
+}
+
+export interface UpdateWarehouseLocationRequest {
+  code?: string;
+  name?: string;
+  location_type?: WarehouseLocationType;
+  zone_group?: string | null;
+  description?: string | null;
+  is_active?: boolean;
+}
+
+export interface AssignVariantToLocationRequest {
+  variant_id: string;
+  is_primary?: boolean;
+  placement_note?: string | null;
+}
+
+export interface SyncVariantLocationsRequest {
+  locations: Array<{
+    location_id: string;
+    is_primary?: boolean;
+    placement_note?: string | null;
+  }>;
+}
+
+export interface MoveVariantLocationRequest {
+  from_location_id: string;
+  to_location_id: string;
+  is_primary?: boolean;
+  placement_note?: string | null;
+}
+
+export interface VariantLocationsResponse {
+  variant_id: string;
+  locations: VariantLocationTag[];
 }

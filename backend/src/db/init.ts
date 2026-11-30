@@ -1144,6 +1144,56 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_opname_items_approval ON stock_opname_items(session_id, requires_approval);
     `);
 
+    // 8h. Warehouse Locations & Variant Locations (Manajemen Lokasi Rak / Zona Gudang — Issue #18)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS warehouse_locations (
+        id UUID PRIMARY KEY,
+        code VARCHAR(60) UNIQUE NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        location_type VARCHAR(30) DEFAULT 'RACK' NOT NULL,
+        zone_group VARCHAR(100),
+        description TEXT,
+        is_active BOOLEAN DEFAULT TRUE NOT NULL,
+        created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_code_upper
+        ON warehouse_locations (UPPER(BTRIM(code)));
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_active ON warehouse_locations(is_active);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_type ON warehouse_locations(location_type);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_zone_group ON warehouse_locations(zone_group);
+
+      CREATE TABLE IF NOT EXISTS variant_locations (
+        id UUID PRIMARY KEY,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+        location_id UUID NOT NULL REFERENCES warehouse_locations(id) ON DELETE CASCADE,
+        is_primary BOOLEAN DEFAULT FALSE NOT NULL,
+        placement_note VARCHAR(160),
+        updated_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        updated_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        CONSTRAINT uq_variant_location UNIQUE (variant_id, location_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_variant ON variant_locations(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_location ON variant_locations(location_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_variant_primary_location
+        ON variant_locations (variant_id)
+        WHERE is_primary = TRUE;
+    `);
+
+    // 8i. Tautan opsional stock_opname_sessions -> warehouse_locations (Issue #18 + #16, kompatibel PostgreSQL 9.5)
+    if (!(await columnExists(client, 'stock_opname_sessions', 'warehouse_location_id'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_sessions ADD COLUMN warehouse_location_id UUID REFERENCES warehouse_locations(id) ON DELETE SET NULL;'
+      );
+      await client.query(
+        'CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_location ON stock_opname_sessions(warehouse_location_id);'
+      );
+    }
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

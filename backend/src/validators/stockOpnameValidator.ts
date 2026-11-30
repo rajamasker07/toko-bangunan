@@ -41,6 +41,7 @@ export interface ValidatedCreateOpnameSessionInput {
   title?: string;
   scope_type: StockOpnameScopeType;
   category_id?: string;
+  warehouse_location_id?: string;
   zone_name?: string;
   variant_ids: string[];
   is_blind_count: boolean;
@@ -266,6 +267,23 @@ export function validateCreateOpnameSessionInput(raw: unknown): ValidatedCreateO
     categoryId = trimmed;
   }
 
+  let warehouseLocationId: string | undefined;
+  if (
+    obj.warehouse_location_id !== undefined &&
+    obj.warehouse_location_id !== null &&
+    String(obj.warehouse_location_id).trim() !== ''
+  ) {
+    const trimmedLoc = String(obj.warehouse_location_id).trim();
+    if (!isValidUuid(trimmedLoc)) {
+      throw new AppHttpError(
+        400,
+        'Format warehouse_location_id tidak valid.',
+        'INVALID_LOCATION_ID'
+      );
+    }
+    warehouseLocationId = trimmedLoc;
+  }
+
   if (scopeType === 'CATEGORY' && !categoryId) {
     throw new AppHttpError(
       400,
@@ -274,10 +292,10 @@ export function validateCreateOpnameSessionInput(raw: unknown): ValidatedCreateO
     );
   }
 
-  if (scopeType === 'ZONE' && !zoneName) {
+  if (scopeType === 'ZONE' && !zoneName && !warehouseLocationId) {
     throw new AppHttpError(
       400,
-      'Nama zona/area gudang wajib diisi untuk sesi opname bertipe ZONE.',
+      'Nama zona/area gudang atau lokasi rak wajib diisi untuk sesi opname bertipe ZONE.',
       'ZONE_REQUIRED'
     );
   }
@@ -323,6 +341,7 @@ export function validateCreateOpnameSessionInput(raw: unknown): ValidatedCreateO
     title,
     scope_type: scopeType,
     category_id: categoryId,
+    warehouse_location_id: warehouseLocationId,
     zone_name: zoneName,
     variant_ids: variantIds,
     is_blind_count: isBlindCount,

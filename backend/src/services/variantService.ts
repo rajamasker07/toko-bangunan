@@ -59,6 +59,27 @@ export class VariantService {
           ),
           '[]'::json
         ) AS units,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'assignment_id', vl.id,
+                'location_id', wl.id,
+                'code', wl.code,
+                'name', wl.name,
+                'location_type', wl.location_type,
+                'zone_group', wl.zone_group,
+                'is_active', wl.is_active,
+                'is_primary', vl.is_primary,
+                'placement_note', vl.placement_note
+              ) ORDER BY vl.is_primary DESC, wl.is_active DESC, wl.code ASC
+            )
+            FROM variant_locations vl
+            JOIN warehouse_locations wl ON wl.id = vl.location_id
+            WHERE vl.variant_id = pv.id
+          ),
+          '[]'::json
+        ) AS locations,
         json_build_object(
           'id', p.id,
           'name', p.name,
@@ -113,6 +134,14 @@ export class VariantService {
           : null,
     }));
 
+    const rawLocations: any[] = Array.isArray(row.locations) ? row.locations : [];
+    const locations = rawLocations.map((loc) => ({
+      ...loc,
+      is_active: Boolean(loc.is_active),
+      is_primary: Boolean(loc.is_primary),
+      qr_payload: `udsahabat://l/${String(loc.code || '').toUpperCase()}`,
+    }));
+
     return {
       id: row.id,
       product_id: row.product_id,
@@ -128,6 +157,7 @@ export class VariantService {
       is_active: row.is_active,
       attributes: row.attributes || {},
       units: sanitizedUnits,
+      locations,
       product: row.product,
       created_at: row.created_at,
       updated_at: row.updated_at,

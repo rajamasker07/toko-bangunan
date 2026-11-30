@@ -16,6 +16,7 @@ import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
+import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -397,6 +398,68 @@ router.post(
   '/stock-opnames/:id/cancel',
   requirePermission('stock:adjust'),
   StockOpnameController.cancel
+);
+
+// Warehouse Locations & Variant Locations (Manajemen Lokasi Rak / Zona Gudang — Issue #18)
+router.get(
+  '/warehouse-locations/summary',
+  requireAnyPermission('stock:read', 'master:read', 'products:read'),
+  WarehouseLocationController.summary
+);
+router.get(
+  '/warehouse-locations',
+  requireAnyPermission('stock:read', 'master:read', 'products:read'),
+  WarehouseLocationController.list
+);
+router.get(
+  '/warehouse-locations/:id',
+  requireAnyPermission('stock:read', 'master:read', 'products:read'),
+  WarehouseLocationController.getById
+);
+router.post(
+  '/warehouse-locations',
+  requireAnyPermission('master:write', 'stock:adjust'),
+  WarehouseLocationController.create
+);
+router.put(
+  '/warehouse-locations/:id',
+  requireAnyPermission('master:write', 'stock:adjust'),
+  WarehouseLocationController.update
+);
+router.patch(
+  '/warehouse-locations/:id/toggle-status',
+  requireAnyPermission('master:write', 'stock:adjust'),
+  WarehouseLocationController.toggleStatus
+);
+router.delete(
+  '/warehouse-locations/:id',
+  requirePermission('master:delete'),
+  WarehouseLocationController.delete
+);
+router.post(
+  '/warehouse-locations/:id/variants',
+  requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
+  WarehouseLocationController.assignVariant
+);
+router.delete(
+  '/warehouse-locations/:id/variants/:variantId',
+  requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
+  WarehouseLocationController.unassignVariant
+);
+router.get(
+  '/variants/:variantId/locations',
+  requireAnyPermission('stock:read', 'master:read', 'products:read'),
+  WarehouseLocationController.getVariantLocations
+);
+router.put(
+  '/variants/:variantId/locations',
+  requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
+  WarehouseLocationController.syncVariantLocations
+);
+router.post(
+  '/variants/:variantId/locations/move',
+  requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
+  WarehouseLocationController.moveVariantLocation
 );
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)

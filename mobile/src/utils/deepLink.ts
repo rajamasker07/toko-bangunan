@@ -4,21 +4,28 @@
  * Contoh:
  * - udsahabat://v/<variant_uuid> -> { type: 'variant', id: '<variant_uuid>', route: '/v/<variant_uuid>' }
  * - udsahabat://r/TTP-20261128-ABCD -> { type: 'reservation', code: 'TTP-20261128-ABCD', route: '/r/TTP-20261128-ABCD' }
+ * - udsahabat://l/RAK-PIPA-B1 -> { type: 'location', code: 'RAK-PIPA-B1', route: '/locations/RAK-PIPA-B1' }
  */
 
 export type ParsedWarehouseLink =
   | { type: 'variant'; id: string; route: `/v/${string}` }
   | { type: 'reservation'; code: string; route: `/r/${string}` }
+  | { type: 'location'; code: string; route: `/locations/${string}` }
   | null;
 
 const SUPPORTED_SCHEMES = new Set(['udsahabat:', 'bangunjaya:']);
+const LOCATION_HOSTS = new Set(['l', 'loc', 'location', 'locations']);
+
+export function buildLocationQrPayload(code: string): string {
+  return `udsahabat://l/${String(code || '').trim().toUpperCase()}`;
+}
 
 export function parseWarehouseDeepLink(rawInput: string | null | undefined): ParsedWarehouseLink {
   if (!rawInput || typeof rawInput !== 'string') return null;
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
 
-  // Format URL dengan scheme (udsahabat://v/:id atau bangunjaya://r/:code)
+  // Format URL dengan scheme (udsahabat://v/:id, udsahabat://r/:code, udsahabat://l/:code)
   try {
     if (trimmed.includes('://')) {
       const parsed = new URL(trimmed);
@@ -46,18 +53,36 @@ export function parseWarehouseDeepLink(rawInput: string | null | undefined): Par
         };
       }
 
-      // Bentuk alternatif udsahabat:///v/:id
+      if (LOCATION_HOSTS.has(host) && pathSegments[0]) {
+        const code = pathSegments[0].toUpperCase();
+        return {
+          type: 'location',
+          code,
+          route: `/locations/${encodeURIComponent(code)}` as `/locations/${string}`,
+        };
+      }
+
+      // Bentuk alternatif udsahabat:///v/:id atau udsahabat:///l/:code
       if (!host && pathSegments.length >= 2) {
-        if (pathSegments[0].toLowerCase() === 'v') {
+        const seg0 = pathSegments[0].toLowerCase();
+        if (seg0 === 'v') {
           const id = pathSegments[1];
           return { type: 'variant', id, route: `/v/${encodeURIComponent(id)}` as `/v/${string}` };
         }
-        if (pathSegments[0].toLowerCase() === 'r') {
+        if (seg0 === 'r') {
           const code = pathSegments[1].toUpperCase();
           return {
             type: 'reservation',
             code,
             route: `/r/${encodeURIComponent(code)}` as `/r/${string}`,
+          };
+        }
+        if (LOCATION_HOSTS.has(seg0)) {
+          const code = pathSegments[1].toUpperCase();
+          return {
+            type: 'location',
+            code,
+            route: `/locations/${encodeURIComponent(code)}` as `/locations/${string}`,
           };
         }
       }
