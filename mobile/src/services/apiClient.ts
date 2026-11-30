@@ -1,0 +1,912 @@
+import { SECURE_KEYS, secureStorage } from '../storage/secureStorage';
+import { preferencesStore } from '../storage/preferences';
+import type {
+  AddGoodsReceiptItemRequest,
+  AdjustStockRequest,
+  AdjustStockResponse,
+  ApproveStockOpnameRequest,
+  AssignVariantToLocationRequest,
+  AuthMePayload,
+  AuthSessionPayload,
+  BarcodeLookupPayload,
+  BrandItem,
+  CatalogProductItem,
+  CategoryTreeNode,
+  CreateGoodsReceiptRequest,
+  CreateStockOpnameSessionRequest,
+  CreateWarehouseLocationRequest,
+  DashboardSummaryPayload,
+  GoodsReceiptDetailPayload,
+  GoodsReceiptListFilters,
+  GoodsReceiptListResponse,
+  GoodsReceiptSummaryStats,
+  MoveVariantLocationRequest,
+  OpnameApprovalConfig,
+  PickupReservationRequest,
+  ProductListFilters,
+  ReceiveGoodsReceiptRequest,
+  RecordOpnameItemCountRequest,
+  RejectStockOpnameRequest,
+  ReservationAlertStats,
+  ReservationDetailPayload,
+  ReservationListFilters,
+  ReservationListResponse,
+  StockMovementsFilters,
+  StockMovementsListResponse,
+  StockOpnameDashboardSummary,
+  StockOpnameListFilters,
+  StockOpnameListResponse,
+  StockOpnameSessionDetail,
+  SubmitStockOpnameRequest,
+  SupplierOptionItem,
+  SupplierSalesItem,
+  SyncVariantLocationsRequest,
+  SystemVersionPayload,
+  UpdateVariantRequest,
+  UpdateVariantResponse,
+  UpdateWarehouseLocationRequest,
+  VariantDetailPayload,
+  VariantLocationsResponse,
+  WarehouseLocationDetail,
+  WarehouseLocationListFilters,
+  WarehouseLocationListResponse,
+  WarehouseLocationSummaryStats,
+} from '../types';
+
+const SESSION_ERROR_CODES = new Set([
+  'TOKEN_EXPIRED',
+  'TOKEN_INVALID',
+  'TOKEN_MISSING',
+  'TOKEN_REPLAY_DETECTED',
+  'INVALID_REFRESH_TOKEN',
+  'USER_NOT_FOUND',
+  'SESSION_REVOKED',
+  'SESSION_INVALIDATED',
+  'ACCOUNT_INACTIVE',
+  'UNAUTHORIZED',
+]);
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  details?: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+let inFlightRefreshPromise: Promise<AuthSessionPayload> | null = null;
+let authSessionEpoch = 0;
+let isHandlingUnauthorized = false;
+let unauthorizedHandler: ((message?: string) => void) | null = null;
+let tokensRefreshedHandler: ((session: AuthSessionPayload) => void) | null = null;
+let latestServerVersion: string | null = null;
+
+function getDefaultPlatformServerUrl(): string {
+  const envUrl =
+    typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL?.trim() : undefined;
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+
+  // Saat dibuka melalui Expo Web di browser pada dev server Metro (8081), gunakan origin yang sama
+  // karena metro.config.js meneruskan `/api/*` langsung ke backend lokal (anti masalah firewall/CORS).
+  if (
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    window.location?.origin
+  ) {
+    if (window.location.port === '8081') {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    if (window.location.hostname) {
+      return `http://${window.location.hostname}:5000`;
+    }
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ConstantsModule = require('expo-constants');
+    const Constants = ConstantsModule?.default ?? ConstantsModule;
+    const hostUri: string | undefined =
+      Constants?.expoConfig?.hostUri ||
+      Constants?.manifest2?.extra?.expoClient?.hostUri ||
+      Constants?.manifest2?.extra?.expoGo?.debuggerHost ||
+      Constants?.manifest?.debuggerHost;
+    if (hostUri && typeof hostUri === 'string') {
+      const cleanHostUri = hostUri.trim().replace(/^https?:\/\//, '').split('/')[0];
+      if (cleanHostUri && !cleanHostUri.startsWith('localhost') && !cleanHostUri.startsWith('127.0.0.1')) {
+        // Gunakan host:port Metro (mis. http://10.0.0.42:8081) yang sudah pasti terbuka di firewall
+        // dan diproksikan ke backend 127.0.0.1:5000 oleh metro.config.js.
+        return cleanHostUri.includes(':') ? `http://${cleanHostUri}` : `http://${cleanHostUri}:5000`;
+      }
+    }
+  } catch {
+    // Node CLI / Web
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native');
+    if (rn?.Platform?.OS === 'android') {
+      return 'http://10.0.2.2:5000';
+    }
+  } catch {
+    // Node CLI / Web
+  }
+  return 'http://localhost:5000';
+}
+
+export function getServerOrigin(): string {
+  const saved = preferencesStore.getAll().serverUrl?.trim();
+  if (saved) return saved.replace(/\/+$/, '');
+  return getDefaultPlatformServerUrl();
+}
+
+export function getApiBaseUrl(): string {
+  const origin = getServerOrigin();
+  if (origin.endsWith('/api/v1') || origin.endsWith('/api')) {
+    return origin;
+  }
+  return `${origin}/api/v1`;
+}
+
+export function getLatestServerVersion(): string | null {
+  return latestServerVersion;
+}
+
+export async function getAccessToken(): Promise<string | null> {
+  return secureStorage.getItem(SECURE_KEYS.ACCESS_TOKEN);
+}
+
+export async function getRefreshToken(): Promise<string | null> {
+  return secureStorage.getItem(SECURE_KEYS.REFRESH_TOKEN);
+}
+
+export async function setAuthTokens(accessToken: string, refreshToken: string): Promise<void> {
+  await Promise.all([
+    secureStorage.setItem(SECURE_KEYS.ACCESS_TOKEN, accessToken),
+    secureStorage.setItem(SECURE_KEYS.REFRESH_TOKEN, refreshToken),
+  ]);
+  isHandlingUnauthorized = false;
+}
+
+export async function clearAuthTokens(): Promise<void> {
+  authSessionEpoch += 1;
+  await Promise.all([
+    secureStorage.deleteItem(SECURE_KEYS.ACCESS_TOKEN),
+    secureStorage.deleteItem(SECURE_KEYS.REFRESH_TOKEN),
+  ]);
+}
+
+export function setUnauthorizedHandler(handler: ((message?: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export function setTokensRefreshedHandler(
+  handler: ((session: AuthSessionPayload) => void) | null
+): void {
+  tokensRefreshedHandler = handler;
+}
+
+export function resetApiClientStateForTest(): void {
+  inFlightRefreshPromise = null;
+  authSessionEpoch = 0;
+  isHandlingUnauthorized = false;
+  latestServerVersion = null;
+}
+
+async function notifyUnauthorizedOnce(message?: string): Promise<void> {
+  await clearAuthTokens();
+  if (!isHandlingUnauthorized) {
+    isHandlingUnauthorized = true;
+    unauthorizedHandler?.(message);
+  }
+}
+
+async function safeParseJson(response: Response): Promise<any> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function throwApiErrorFromPayload(response: Response, json: any): never {
+  const fallbackMessage =
+    response.status === 403
+      ? 'Anda tidak memiliki izin untuk melakukan aksi ini.'
+      : 'Terjadi kesalahan saat berkomunikasi dengan server.';
+  throw new ApiError(
+    json?.message || fallbackMessage,
+    response.status,
+    json?.code,
+    json?.details
+  );
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+    });
+    const serverVer = response.headers?.get?.('X-App-Version');
+    if (serverVer) latestServerVersion = serverVer.trim();
+    return response;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(
+        'Koneksi ke server melebihi batas waktu (timeout). Periksa sinyal Wi-Fi/LAN gudang.',
+        0,
+        'NETWORK_TIMEOUT'
+      );
+    }
+    throw new ApiError(
+      'Tidak dapat menjangkau server gudang. Pastikan perangkat terhubung ke jaringan LAN/server yang benar.',
+      0,
+      'NETWORK_ERROR'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Single-Flight Refresh Mutex (selaras dengan grace window backend Issue #4):
+ * - Seluruh request 401 paralel berbagi satu promise POST /api/v1/auth/refresh.
+ * - Gangguan jaringan / 5xx TIDAK menghapus refresh_token agar sesi lapangan tetap bertahan.
+ */
+export function refreshSessionSingleFlight(
+  explicitRefreshToken?: string
+): Promise<AuthSessionPayload> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  const epochAtStart = authSessionEpoch;
+
+  inFlightRefreshPromise = (async () => {
+    const refreshToken = (await getRefreshToken()) ?? explicitRefreshToken;
+    if (!refreshToken) {
+      throw new ApiError('Sesi Anda telah berakhir. Silakan login kembali.', 401, 'TOKEN_MISSING');
+    }
+
+    const response = await fetchWithTimeout(`${getApiBaseUrl()}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      if (response.status === 401 || response.status === 403) {
+        await clearAuthTokens();
+      }
+      throwApiErrorFromPayload(response, json);
+    }
+
+    const session = json?.data as AuthSessionPayload | undefined;
+    if (!session?.access_token || !session?.refresh_token) {
+      throw new ApiError(
+        json?.message || 'Respons pembaruan sesi tidak valid.',
+        response.status || 502,
+        json?.code
+      );
+    }
+
+    // Jangan tulis ulang token jika user baru saja logout saat refresh berjalan
+    if (epochAtStart === authSessionEpoch) {
+      await setAuthTokens(session.access_token, session.refresh_token);
+      tokensRefreshedHandler?.(session);
+    }
+    return session;
+  })().finally(() => {
+    inFlightRefreshPromise = null;
+  });
+
+  return inFlightRefreshPromise;
+}
+
+async function executeWithAuthRetry(
+  path: string,
+  buildRequestInit: (token: string | null) => RequestInit,
+  isRetry = false
+): Promise<Response> {
+  const token = await getAccessToken();
+  const response = await fetchWithTimeout(`${getApiBaseUrl()}${path}`, buildRequestInit(token));
+
+  if (response.status === 401) {
+    const json = await safeParseJson(response);
+    const code: string | undefined = json?.code;
+    const message: string = json?.message || 'Sesi Anda telah berakhir. Silakan login kembali.';
+
+    const isAuthCredentialEndpoint =
+      path === '/auth/login' || path === '/auth/refresh' || path === '/auth/logout';
+    const isChangePasswordCredentialError =
+      path === '/auth/change-password' && (!code || !SESSION_ERROR_CODES.has(code));
+
+    if (isAuthCredentialEndpoint || isChangePasswordCredentialError) {
+      throw new ApiError(message, 401, code, json?.details);
+    }
+
+    if (!isRetry) {
+      // Jika request paralel lain baru saja memperbarui access_token, langsung retry tanpa refresh ulang
+      const latestToken = await getAccessToken();
+      if (latestToken && latestToken !== token) {
+        return executeWithAuthRetry(path, buildRequestInit, true);
+      }
+
+      const storedRefresh = await getRefreshToken();
+      if (storedRefresh) {
+        try {
+          await refreshSessionSingleFlight(storedRefresh);
+          return executeWithAuthRetry(path, buildRequestInit, true);
+        } catch (refreshErr) {
+          if (
+            refreshErr instanceof ApiError &&
+            (refreshErr.status === 401 || refreshErr.status === 403)
+          ) {
+            await notifyUnauthorizedOnce(refreshErr.message || message);
+            throw refreshErr;
+          }
+          // Network error / 5xx: pertahankan token lokal
+          throw refreshErr;
+        }
+      }
+    }
+
+    await notifyUnauthorizedOnce(message);
+    throw new ApiError(message, 401, code, json?.details);
+  }
+
+  return response;
+}
+
+export async function fetchJson<T>(
+  path: string,
+  options?: RequestInit & { idempotencyKey?: string }
+): Promise<T> {
+  const { idempotencyKey, ...restOptions } = options || {};
+
+  const response = await executeWithAuthRetry(path, (token) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(restOptions.headers as Record<string, string> | undefined),
+    };
+
+    if (token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
+
+    return {
+      ...restOptions,
+      headers,
+    };
+  });
+
+  const json = await safeParseJson(response);
+  if (!response.ok || json?.success === false) {
+    throwApiErrorFromPayload(response, json);
+  }
+
+  return json?.data as T;
+}
+
+export function buildProductsQueryString(filters?: ProductListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  const trimmedSearch = filters.search?.trim();
+  if (trimmedSearch) {
+    params.set('search', trimmedSearch);
+  }
+  if (filters.mode) {
+    params.set('mode', filters.mode);
+  }
+  if (filters.categoryId) {
+    params.set('categoryId', filters.categoryId);
+  }
+  if (filters.brand) {
+    params.set('brand', filters.brand);
+  }
+  if (filters.stockStatus && filters.stockStatus !== 'all') {
+    params.set('stockStatus', filters.stockStatus);
+  }
+  if (filters.saleStatus && filters.saleStatus !== 'all') {
+    params.set('saleStatus', filters.saleStatus);
+  }
+  if (typeof filters.hasBarcode === 'boolean') {
+    params.set('hasBarcode', String(filters.hasBarcode));
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset > 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildMovementsQueryString(filters?: StockMovementsFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.variantId) params.set('variantId', filters.variantId);
+  if (filters.productId) params.set('productId', filters.productId);
+  if (filters.type && filters.type !== 'ALL') params.set('type', filters.type);
+  const q = filters.search?.trim();
+  if (q) params.set('search', q);
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildReservationsQueryString(filters?: ReservationListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
+  const q = filters.search?.trim();
+  if (q) params.set('search', q);
+  if (filters.deadlineStatus && filters.deadlineStatus !== 'all') {
+    params.set('deadlineStatus', filters.deadlineStatus);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildGoodsReceiptsQueryString(filters?: GoodsReceiptListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') {
+    params.set('status', filters.status);
+  }
+  if (filters.supplierId) {
+    params.set('supplierId', filters.supplierId);
+  }
+  if (typeof filters.hasRejection === 'boolean') {
+    params.set('hasRejection', String(filters.hasRejection));
+  }
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildOpnameSessionsQueryString(filters?: StockOpnameListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.status && filters.status !== 'ALL') {
+    params.set('status', filters.status);
+  }
+  if (filters.scopeType && filters.scopeType !== 'ALL') {
+    params.set('scopeType', filters.scopeType);
+  }
+  if (filters.categoryId) {
+    params.set('categoryId', filters.categoryId);
+  }
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildWarehouseLocationsQueryString(
+  filters?: WarehouseLocationListFilters
+): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (filters.locationType && filters.locationType !== 'ALL') {
+    params.set('locationType', filters.locationType);
+  }
+  if (filters.zoneGroup && filters.zoneGroup.trim()) {
+    params.set('zoneGroup', filters.zoneGroup.trim());
+  }
+  if (typeof filters.isActive === 'boolean') {
+    params.set('isActive', String(filters.isActive));
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export const mobileApi = {
+  // Public version & connectivity test
+  getSystemVersion: (customOrigin?: string) => {
+    if (customOrigin) {
+      const clean = customOrigin.trim().replace(/\/+$/, '');
+      const targetUrl =
+        clean.endsWith('/api/v1') || clean.endsWith('/api')
+          ? `${clean}/version`
+          : `${clean}/api/v1/version`;
+      return fetchWithTimeout(targetUrl, { method: 'GET' }, 8000).then(async (res) => {
+        const json = await safeParseJson(res);
+        if (!res.ok || json?.success === false) {
+          throwApiErrorFromPayload(res, json);
+        }
+        return json.data as SystemVersionPayload;
+      });
+    }
+    return fetchJson<SystemVersionPayload>('/version');
+  },
+
+  // Auth
+  login: (identifier: string, password: string) =>
+    fetchJson<AuthSessionPayload>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+
+  refresh: (refreshToken?: string) => refreshSessionSingleFlight(refreshToken),
+
+  getMe: () => fetchJson<AuthMePayload>('/auth/me'),
+
+  logout: () => fetchJson<void>('/auth/logout', { method: 'POST' }),
+
+  logoutAll: () => fetchJson<void>('/auth/logout-all', { method: 'POST' }),
+
+  // Issue #11 Instant Scan Lookup endpoints
+  getProductByBarcode: (code: string) =>
+    fetchJson<BarcodeLookupPayload>(`/products/by-barcode/${encodeURIComponent(code.trim())}`),
+
+  getVariantById: (id: string) =>
+    fetchJson<VariantDetailPayload>(`/variants/${encodeURIComponent(id.trim())}`),
+
+  getReservationByCode: (code: string) =>
+    fetchJson<ReservationDetailPayload>(
+      `/reservations/by-code/${encodeURIComponent(code.trim())}`
+    ),
+
+  // Issue #13 Omni-Search AI Hybrid, Filter Kategori/Merek & Tab Curah/Varian Habis
+  getProducts: (filters?: ProductListFilters) =>
+    fetchJson<CatalogProductItem[]>(`/products${buildProductsQueryString(filters)}`),
+
+  getCategoriesTree: () => fetchJson<CategoryTreeNode[]>('/categories?tree=true'),
+
+  getBrands: () => fetchJson<BrandItem[]>('/brands'),
+
+  // Issue #14 Core Warehouse Operations endpoints
+  getDashboardSummary: () => fetchJson<DashboardSummaryPayload>('/dashboard/summary'),
+
+  adjustStock: (payload: AdjustStockRequest, idempotencyKey: string) =>
+    fetchJson<AdjustStockResponse>('/stock/adjust', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  getStockMovements: (filters?: StockMovementsFilters) =>
+    fetchJson<StockMovementsListResponse>(`/stock/movements${buildMovementsQueryString(filters)}`),
+
+  getSupplierSales: (supplierId: string, activeOnly = true) =>
+    fetchJson<SupplierSalesItem[]>(
+      `/suppliers/${encodeURIComponent(supplierId.trim())}/sales${activeOnly ? '?isActive=true' : ''}`
+    ),
+
+  getReservations: (filters?: ReservationListFilters) =>
+    fetchJson<ReservationListResponse>(`/reservations${buildReservationsQueryString(filters)}`),
+
+  getReservationAlerts: () => fetchJson<ReservationAlertStats>('/reservations/alerts'),
+
+  pickupReservation: (
+    reservationId: string,
+    payload: PickupReservationRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<ReservationDetailPayload>(
+      `/reservations/${encodeURIComponent(reservationId.trim())}/pickup`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Issue #15 & #10: Goods Receipt & Quick Bind Barcode endpoints
+  getSuppliers: (params?: { search?: string; isActive?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (typeof params?.isActive === 'boolean') qs.set('isActive', String(params.isActive));
+    const qStr = qs.toString();
+    return fetchJson<SupplierOptionItem[]>(`/suppliers${qStr ? `?${qStr}` : ''}`);
+  },
+
+  updateVariant: (variantId: string, payload: UpdateVariantRequest) =>
+    fetchJson<UpdateVariantResponse>(`/variants/${encodeURIComponent(variantId.trim())}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getGoodsReceiptSummary: () =>
+    fetchJson<GoodsReceiptSummaryStats>('/goods-receipts/summary'),
+
+  getGoodsReceipts: (filters?: GoodsReceiptListFilters) =>
+    fetchJson<GoodsReceiptListResponse>(
+      `/goods-receipts${buildGoodsReceiptsQueryString(filters)}`
+    ),
+
+  getGoodsReceiptById: (idOrCode: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(idOrCode.trim())}`
+    ),
+
+  createGoodsReceipt: (payload: CreateGoodsReceiptRequest, idempotencyKey: string) =>
+    fetchJson<GoodsReceiptDetailPayload>('/goods-receipts', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  receiveGoodsReceipt: (
+    receiptId: string,
+    payload: ReceiveGoodsReceiptRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/receive`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  addGoodsReceiptItem: (receiptId: string, payload: AddGoodsReceiptItemRequest) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  closePartialGoodsReceipt: (receiptId: string, notes: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/close-partial`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }
+    ),
+
+  cancelGoodsReceipt: (receiptId: string, reason: string) =>
+    fetchJson<GoodsReceiptDetailPayload>(
+      `/goods-receipts/${encodeURIComponent(receiptId.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+
+  // Issue #16: Sesi Stock Opname Terstruktur (Cycle Count, Blind Count & Approval)
+  getOpnameConfig: () => fetchJson<OpnameApprovalConfig>('/stock-opnames/config'),
+
+  updateOpnameConfig: (payload: OpnameApprovalConfig) =>
+    fetchJson<OpnameApprovalConfig>('/stock-opnames/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getOpnameSummary: () => fetchJson<StockOpnameDashboardSummary>('/stock-opnames/summary'),
+
+  getOpnameSessions: (filters?: StockOpnameListFilters) =>
+    fetchJson<StockOpnameListResponse>(`/stock-opnames${buildOpnameSessionsQueryString(filters)}`),
+
+  getOpnameSessionById: (idOrCode: string) =>
+    fetchJson<StockOpnameSessionDetail>(`/stock-opnames/${encodeURIComponent(idOrCode.trim())}`),
+
+  createOpnameSession: (payload: CreateStockOpnameSessionRequest) =>
+    fetchJson<StockOpnameSessionDetail>('/stock-opnames', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addOpnameItem: (
+    sessionId: string,
+    payload: { variant_id: string; location_note?: string; notes?: string }
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  recordOpnameItemCount: (
+    sessionId: string,
+    variantId: string,
+    payload: RecordOpnameItemCountRequest
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/items/${encodeURIComponent(variantId.trim())}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  submitOpnameSession: (
+    sessionId: string,
+    payload: SubmitStockOpnameRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/submit`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  approveOpnameSession: (
+    sessionId: string,
+    payload: ApproveStockOpnameRequest,
+    idempotencyKey: string
+  ) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/approve`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  rejectOpnameSession: (sessionId: string, payload: RejectStockOpnameRequest) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelOpnameSession: (sessionId: string, cancelReason: string) =>
+    fetchJson<StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(sessionId.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ cancel_reason: cancelReason }),
+      }
+    ),
+
+  // Issue #18: Manajemen Lokasi Rak / Zona Gudang (Relasi Many-to-Many & Scan QR Lokasi)
+  getWarehouseLocationsSummary: () =>
+    fetchJson<WarehouseLocationSummaryStats>('/warehouse-locations/summary'),
+
+  getWarehouseLocations: (filters?: WarehouseLocationListFilters) =>
+    fetchJson<WarehouseLocationListResponse>(
+      `/warehouse-locations${buildWarehouseLocationsQueryString(filters)}`
+    ),
+
+  getWarehouseLocationById: (idOrCode: string, search?: string) => {
+    const q = search?.trim();
+    const qs = q ? `?search=${encodeURIComponent(q)}` : '';
+    return fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}${qs}`
+    );
+  },
+
+  createWarehouseLocation: (payload: CreateWarehouseLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>('/warehouse-locations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateWarehouseLocation: (idOrCode: string, payload: UpdateWarehouseLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  toggleWarehouseLocationStatus: (idOrCode: string) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/toggle-status`,
+      {
+        method: 'PATCH',
+      }
+    ),
+
+  deleteWarehouseLocation: (idOrCode: string, force = false) =>
+    fetchJson<{ id: string; code: string; deleted: boolean }>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}${force ? '?force=true' : ''}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  assignVariantToLocation: (idOrCode: string, payload: AssignVariantToLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/variants`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  unassignVariantFromLocation: (idOrCode: string, variantId: string) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/variants/${encodeURIComponent(variantId.trim())}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  getVariantLocations: (variantId: string) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations`
+    ),
+
+  syncVariantLocations: (variantId: string, payload: SyncVariantLocationsRequest) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  moveVariantLocation: (variantId: string, payload: MoveVariantLocationRequest) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations/move`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+};

@@ -1,0 +1,228 @@
+/**
+ * Penyimpanan preferensi sinkron cepat menggunakan react-native-mmkv pada Expo Dev Build native,
+ * dengan fallback in-memory otomatis untuk Expo Go / unit test non-native.
+ */
+
+export type ThemeMode = 'light' | 'dark' | 'outdoor';
+
+export interface MobilePreferences {
+  serverUrl: string;
+  themeMode: ThemeMode;
+  pinEnabled: boolean;
+  biometricEnabled: boolean;
+  autoLockMinutes: number;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+  keepAwakeEnabled: boolean;
+}
+
+interface SyncKVStore {
+  getString(key: string): string | undefined;
+  set(key: string, value: string | boolean | number): void;
+  getBoolean(key: string): boolean | undefined;
+  getNumber(key: string): number | undefined;
+  delete(key: string): void;
+}
+
+const memStore = new Map<string, string | boolean | number>();
+
+function createMemoryKVStore(): SyncKVStore {
+  return {
+    getString(key) {
+      const v = memStore.get(key);
+      return typeof v === 'string' ? v : undefined;
+    },
+    set(key, value) {
+      memStore.set(key, value);
+    },
+    getBoolean(key) {
+      const v = memStore.get(key);
+      return typeof v === 'boolean' ? v : undefined;
+    },
+    getNumber(key) {
+      const v = memStore.get(key);
+      return typeof v === 'number' ? v : undefined;
+    },
+    delete(key) {
+      memStore.delete(key);
+    },
+  };
+}
+
+let kvInstance: SyncKVStore | null = null;
+
+function createWebLocalStorageKVStore(): SyncKVStore | null {
+  try {
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && window.localStorage) {
+      const storage = window.localStorage;
+      const prefix = 'udsahabat_pref:';
+      return {
+        getString(key) {
+          const val = storage.getItem(prefix + key);
+          return val !== null ? val : undefined;
+        },
+        set(key, value) {
+          storage.setItem(prefix + key, String(value));
+        },
+        getBoolean(key) {
+          const raw = storage.getItem(prefix + key);
+          if (raw === null) return undefined;
+          return raw === 'true';
+        },
+        getNumber(key) {
+          const raw = storage.getItem(prefix + key);
+          if (raw === null) return undefined;
+          const num = Number(raw);
+          return Number.isFinite(num) ? num : undefined;
+        },
+        delete(key) {
+          storage.removeItem(prefix + key);
+        },
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isNitroMMKVSupported(): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ConstantsModule = require('expo-constants');
+    const Constants = ConstantsModule?.default ?? ConstantsModule;
+    // Di Expo Go, modul native kustom (NitroModules / MMKV) tidak tersedia — hindari require()
+    // agar Metro/Hermes tidak memicu LogBox error saat inisialisasi modul.
+    if (Constants?.executionEnvironment === 'storeClient' || Constants?.appOwnership === 'expo') {
+      return false;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native');
+    const getTurboModule = rn?.TurboModuleRegistry?.get;
+    if (typeof getTurboModule === 'function') {
+      return getTurboModule('NitroModules') != null;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function getKVStore(): SyncKVStore {
+  if (kvInstance) return kvInstance;
+
+  if (isNitroMMKVSupported()) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mmkvModule = require('react-native-mmkv');
+      if (typeof mmkvModule?.createMMKV === 'function') {
+        const mmkv = mmkvModule.createMMKV({ id: 'udsahabat-gudang-prefs' });
+        kvInstance = {
+          getString: (k) => mmkv.getString(k),
+          set: (k, v) => mmkv.set(k, v),
+          getBoolean: (k) => mmkv.getBoolean(k),
+          getNumber: (k) => mmkv.getNumber(k),
+          delete: (k) => (typeof mmkv.remove === 'function' ? mmkv.remove(k) : mmkv.delete(k)),
+        };
+        return kvInstance;
+      }
+      if (typeof mmkvModule?.MMKV === 'function') {
+        const mmkv = new mmkvModule.MMKV({ id: 'udsahabat-gudang-prefs' });
+        kvInstance = {
+          getString: (k) => mmkv.getString(k),
+          set: (k, v) => mmkv.set(k, v),
+          getBoolean: (k) => mmkv.getBoolean(k),
+          getNumber: (k) => mmkv.getNumber(k),
+          delete: (k) => mmkv.delete(k),
+        };
+        return kvInstance;
+      }
+    } catch {
+      // Fallback aman ke localStorage / memory store
+    }
+  }
+
+  kvInstance = createWebLocalStorageKVStore() ?? createMemoryKVStore();
+  return kvInstance;
+}
+
+export const PREF_KEYS = {
+  SERVER_URL: 'pref_server_url',
+  THEME_MODE: 'pref_theme_mode',
+  PIN_ENABLED: 'pref_pin_enabled',
+  BIOMETRIC_ENABLED: 'pref_biometric_enabled',
+  AUTO_LOCK_MINUTES: 'pref_auto_lock_minutes',
+  SOUND_ENABLED: 'pref_sound_enabled',
+  HAPTICS_ENABLED: 'pref_haptics_enabled',
+  KEEP_AWAKE_ENABLED: 'pref_keep_awake_enabled',
+} as const;
+
+export const DEFAULT_PREFERENCES: MobilePreferences = {
+  serverUrl: '',
+  themeMode: 'light', // Selaras dengan desain frontend (tersedia light, dark, & outdoor kontras tinggi)
+  pinEnabled: false,
+  biometricEnabled: false,
+  autoLockMinutes: 5,
+  soundEnabled: true,
+  hapticsEnabled: true,
+  keepAwakeEnabled: true,
+};
+
+export const preferencesStore = {
+  getAll(): MobilePreferences {
+    const kv = getKVStore();
+    const rawTheme = kv.getString(PREF_KEYS.THEME_MODE);
+    const themeMode: ThemeMode =
+      rawTheme === 'dark' || rawTheme === 'outdoor' || rawTheme === 'light'
+        ? rawTheme
+        : DEFAULT_PREFERENCES.themeMode;
+
+    return {
+      serverUrl: kv.getString(PREF_KEYS.SERVER_URL) ?? DEFAULT_PREFERENCES.serverUrl,
+      themeMode,
+      pinEnabled: kv.getBoolean(PREF_KEYS.PIN_ENABLED) ?? DEFAULT_PREFERENCES.pinEnabled,
+      biometricEnabled:
+        kv.getBoolean(PREF_KEYS.BIOMETRIC_ENABLED) ?? DEFAULT_PREFERENCES.biometricEnabled,
+      autoLockMinutes:
+        kv.getNumber(PREF_KEYS.AUTO_LOCK_MINUTES) ?? DEFAULT_PREFERENCES.autoLockMinutes,
+      soundEnabled: kv.getBoolean(PREF_KEYS.SOUND_ENABLED) ?? DEFAULT_PREFERENCES.soundEnabled,
+      hapticsEnabled:
+        kv.getBoolean(PREF_KEYS.HAPTICS_ENABLED) ?? DEFAULT_PREFERENCES.hapticsEnabled,
+      keepAwakeEnabled:
+        kv.getBoolean(PREF_KEYS.KEEP_AWAKE_ENABLED) ?? DEFAULT_PREFERENCES.keepAwakeEnabled,
+    };
+  },
+
+  setServerUrl(url: string): void {
+    getKVStore().set(PREF_KEYS.SERVER_URL, url.trim().replace(/\/+$/, ''));
+  },
+
+  setThemeMode(mode: ThemeMode): void {
+    getKVStore().set(PREF_KEYS.THEME_MODE, mode);
+  },
+
+  setPinEnabled(enabled: boolean): void {
+    getKVStore().set(PREF_KEYS.PIN_ENABLED, enabled);
+  },
+
+  setBiometricEnabled(enabled: boolean): void {
+    getKVStore().set(PREF_KEYS.BIOMETRIC_ENABLED, enabled);
+  },
+
+  setAutoLockMinutes(minutes: number): void {
+    getKVStore().set(PREF_KEYS.AUTO_LOCK_MINUTES, minutes);
+  },
+
+  setSoundEnabled(enabled: boolean): void {
+    getKVStore().set(PREF_KEYS.SOUND_ENABLED, enabled);
+  },
+
+  setHapticsEnabled(enabled: boolean): void {
+    getKVStore().set(PREF_KEYS.HAPTICS_ENABLED, enabled);
+  },
+
+  setKeepAwakeEnabled(enabled: boolean): void {
+    getKVStore().set(PREF_KEYS.KEEP_AWAKE_ENABLED, enabled);
+  },
+};

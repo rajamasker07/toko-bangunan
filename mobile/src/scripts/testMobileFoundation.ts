@@ -1,0 +1,568 @@
+import assert from 'node:assert/strict';
+import { addQty, clampQty, parseDecimal, roundQty } from '../utils/decimal';
+import { buildLocationQrPayload, parseWarehouseDeepLink } from '../utils/deepLink';
+import { canApproveOpname, hasPermission } from '../utils/rbac';
+import { setSecureStorageBackendForTest } from '../storage/secureStorage';
+import { quickPinManager } from '../utils/quickPin';
+import {
+  ApiError,
+  buildGoodsReceiptsQueryString,
+  buildMovementsQueryString,
+  buildOpnameSessionsQueryString,
+  buildProductsQueryString,
+  buildReservationsQueryString,
+  buildWarehouseLocationsQueryString,
+  fetchJson,
+  getAccessToken,
+  getRefreshToken,
+  resetApiClientStateForTest,
+  setAuthTokens,
+} from '../services/apiClient';
+import { THEME_PALETTES } from '../theme/tokens';
+import {
+  calculateLogisticsEstimate,
+  convertFromUnit,
+  flattenCategoryTree,
+  getCatalogDisplayVariants,
+  sumMixedUnitQuantities,
+} from '../utils/unitConversion';
+import { generateIdempotencyKey } from '../utils/idempotency';
+import {
+  buildGoodsReceiptRejectionWaMessage,
+  buildWhatsAppUrl,
+  normalizeIndonesianPhoneToWa,
+  pickBestSalesPhone,
+} from '../utils/whatsapp';
+import { formatSignedQtyChange, getMovementMeta } from '../utils/movementLabels';
+import {
+  buildPickupReceiptHtml,
+  buildPickupReceiptWhatsappText,
+  buildSafeReceiptPdfFilename,
+  escapeHtml,
+} from '../utils/pickupReceiptPdf';
+import {
+  buildLocationLabelHtml,
+  buildSafeLocationPdfFilename,
+  getLocationTypeLabel,
+} from '../utils/locationLabelPdf';
+import type {
+  CatalogProductItem,
+  CategoryTreeNode,
+  ReservationDetailPayload,
+  ReservationPickupRecord,
+  SupplierSalesItem,
+  VariantUnitItem,
+} from '../types';
+
+async function runTests() {
+  console.log('🧪 Memulai pengujian fondasi Mobile Expo (Issue #12)...\n');
+
+  // 1. Uji aritmetika desimal (anti floating-point drift)
+  console.log('1. Menguji utilitas desimal NUMERIC PostgreSQL...');
+  assert.equal(addQty(0.1, 0.2), 0.3);
+  assert.equal(parseDecimal('120.50'), 120.5);
+  assert.equal(parseDecimal('12,25'), 12.25);
+  assert.equal(roundQty(-0.001), 0);
+  assert.equal(clampQty(-5, 0, 100), 0);
+  assert.equal(clampQty(150, 0, 100), 100);
+  console.log('   ✓ Aritmetika desimal 2 digit presisi akurat.');
+
+  // 2. Uji parser deep link QR (udsahabat:// & legacy bangunjaya://)
+  console.log('2. Menguji parser deep link QR (udsahabat:// & bangunjaya://)...');
+  const vLink = parseWarehouseDeepLink('udsahabat://v/01950000-0000-7000-8000-000000000001');
+  assert.deepEqual(vLink, {
+    type: 'variant',
+    id: '01950000-0000-7000-8000-000000000001',
+    route: '/v/01950000-0000-7000-8000-000000000001',
+  });
+  const rLink = parseWarehouseDeepLink('udsahabat://r/ttp-20261128-ab12');
+  assert.deepEqual(rLink, {
+    type: 'reservation',
+    code: 'TTP-20261128-AB12',
+    route: '/r/TTP-20261128-AB12',
+  });
+  const legacyV = parseWarehouseDeepLink('bangunjaya://v/abc-123');
+  assert.equal(legacyV?.route, '/v/abc-123');
+  const rawTicket = parseWarehouseDeepLink('TTP-20261128-XYZ9');
+  assert.equal(rawTicket?.route, '/r/TTP-20261128-XYZ9');
+  assert.equal(parseWarehouseDeepLink('https://example.com/v/123'), null);
+  console.log('   ✓ Parser deep link QR & tiket TTP akurat.');
+
+  // 3. Uji RBAC & Palet Tema selaras Frontend
+  console.log('3. Menguji RBAC helper & palet tema Light/Dark/Outdoor...');
+  assert.equal(hasPermission(['stock:adjust'], 'gudang', 'stock:adjust'), true);
+  assert.equal(hasPermission(['stock:adjust'], 'gudang', 'products:view_buy_price'), false);
+  assert.equal(hasPermission([], 'owner', 'products:view_buy_price'), true);
+  assert.equal(THEME_PALETTES.light.bg, '#f8fafc');
+  assert.equal(THEME_PALETTES.dark.bg, '#020617');
+  assert.equal(THEME_PALETTES.outdoor.borderWidth, 2);
+  console.log('   ✓ RBAC & design tokens selaras frontend valid.');
+
+  // 4. Uji Quick PIN salted SHA-256
+  console.log('4. Menguji penyimpanan & verifikasi Quick PIN terenkripsi...');
+  const store = new Map<string, string>();
+  setSecureStorageBackendForTest({
+    getItem: async (k) => store.get(k) ?? null,
+    setItem: async (k, v) => {
+      store.set(k, v);
+    },
+    deleteItem: async (k) => {
+      store.delete(k);
+    },
+  });
+
+  await quickPinManager.setPin('258046');
+  assert.equal(await quickPinManager.hasConfiguredPin(), true);
+  assert.equal(await quickPinManager.verifyPin('258046'), true);
+  assert.equal(await quickPinManager.verifyPin('000000'), false);
+  // Pastikan plaintext PIN tidak pernah disimpan mentah
+  for (const val of store.values()) {
+    assert.notEqual(val, '258046', 'PIN tidak boleh disimpan dalam bentuk plaintext!');
+  }
+  await quickPinManager.clearPin();
+  assert.equal(await quickPinManager.hasConfiguredPin(), false);
+  console.log('   ✓ Quick PIN SHA-256 salted hash & verifikasi valid.');
+
+  // 5. Uji Single-Flight Refresh Mutex pada apiClient.ts (5 request 401 paralel -> 1x /auth/refresh)
+  console.log('5. Menguji Single-Flight Refresh Mutex (5 request 401 paralel)...');
+  resetApiClientStateForTest();
+  await setAuthTokens('expired-access-token', 'valid-refresh-token-1');
+
+  let refreshCallCount = 0;
+  let protectedRetryCount = 0;
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const authHeader = (init?.headers as Record<string, string>)?.Authorization || '';
+
+      if (url.endsWith('/auth/refresh')) {
+        refreshCallCount += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              access_token: 'fresh-access-token-2',
+              refresh_token: 'fresh-refresh-token-2',
+              user: { id: 'u1', username: 'gudang1', full_name: 'Staf', role: 'gudang', is_active: true, must_change_password: false, email: null },
+              permissions: ['products:read', 'stock:adjust'],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', 'X-App-Version': '1.1.0' } }
+        );
+      }
+
+      if (authHeader === 'Bearer expired-access-token') {
+        return new Response(
+          JSON.stringify({ success: false, code: 'TOKEN_EXPIRED', message: 'Token kedaluwarsa' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      protectedRetryCount += 1;
+      return new Response(
+        JSON.stringify({ success: true, data: { ok: true, attempt: protectedRetryCount } }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'X-App-Version': '1.1.0' } }
+      );
+    }) as typeof fetch;
+
+    const parallelResults = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => fetchJson<{ ok: boolean }>(`/products/item-${i}`))
+    );
+
+    assert.equal(parallelResults.length, 5);
+    assert.equal(refreshCallCount, 1, `Harus tepat 1x /auth/refresh, aktual: ${refreshCallCount}`);
+    assert.equal(protectedRetryCount, 5);
+    assert.equal(await getAccessToken(), 'fresh-access-token-2');
+    assert.equal(await getRefreshToken(), 'fresh-refresh-token-2');
+
+    // 5b. Pastikan error 503 saat refresh TIDAK menghapus refresh_token lokal
+    await setAuthTokens('expired-access-token', 'keep-me-refresh-token');
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/auth/refresh')) {
+        return new Response(JSON.stringify({ success: false, message: 'Server busy' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: false, code: 'TOKEN_EXPIRED' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(() => fetchJson('/products'), (err: any) => err instanceof ApiError && err.status === 503);
+    assert.equal(
+      await getRefreshToken(),
+      'keep-me-refresh-token',
+      'Refresh token wajib dipertahankan saat server 503/offline'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  console.log('   ✓ Single-flight refresh mutex (5 paralel -> 1 refresh) & proteksi token offline valid.');
+
+  // 6. Uji Kalkulator Multi-Satuan & Estimasi Muatan Logistik (Issue #13 A2)
+  console.log('6. Menguji kalkulator multi-satuan, hitung campuran & estimasi muatan truk...');
+  const sampleUnits: VariantUnitItem[] = [
+    { id: 'u-btg', unit_name: 'Batang', conversion_factor: 1, is_base_unit: true, buy_price: null, sell_price: 68000, wholesale_price: 65000 },
+    { id: 'u-ikt', unit_name: 'Ikat', conversion_factor: 10, is_base_unit: false, buy_price: null, sell_price: 660000, wholesale_price: 640000 },
+    { id: 'u-trk', unit_name: 'Truk', conversion_factor: 200, is_base_unit: false, buy_price: null, sell_price: 12800000, wholesale_price: null },
+  ];
+
+  // 0.5 Truk -> 100 Batang -> 10 Ikat
+  const fromTruck = convertFromUnit(0.5, 'u-trk', sampleUnits);
+  assert.equal(fromTruck.baseQty, 100);
+  const ikatRow = fromTruck.rows.find((r) => r.unit.id === 'u-ikt');
+  assert.equal(ikatRow?.equivalentQty, 10);
+
+  // 25 Batang -> breakdown "2 Ikat + 5 Batang"
+  const fromBatang = convertFromUnit(25, 'u-btg', sampleUnits);
+  assert.equal(fromBatang.rows.find((r) => r.unit.id === 'u-ikt')?.breakdownLabel, '2 Ikat + 5 Batang');
+
+  // Hitung campuran: 3 Ikat + 4 Batang = 34 Batang
+  const mixed = sumMixedUnitQuantities({ 'u-ikt': 3, 'u-btg': 4 }, sampleUnits);
+  assert.equal(mixed.baseQty, 34);
+  assert.equal(mixed.rows.find((r) => r.unit.id === 'u-ikt')?.equivalentQty, 3.4);
+
+  // Estimasi muatan: 100 Sak * 40 kg = 4000 kg (4 Ton) -> Truk Double (CDD)
+  const logistics = calculateLogisticsEstimate(100, {
+    weight: '40.00',
+    length: '60',
+    width: '40',
+    height: '15',
+  });
+  assert.equal(logistics.totalWeightKg, 4000);
+  assert.equal(logistics.totalWeightTons, 4);
+  assert.equal(logistics.vehicle?.tier, 'cdd');
+  assert.equal(logistics.totalVolumeM3, 3.6);
+
+  // Fallback aman jika berat & dimensi belum diisi
+  const emptyLogistics = calculateLogisticsEstimate(10, { weight: null, length: null });
+  assert.equal(emptyLogistics.totalWeightKg, null);
+  assert.equal(emptyLogistics.vehicle, null);
+  console.log('   ✓ Kalkulator konversi, hitung campuran, berat/volume & rekomendasi armada akurat.');
+
+  // 7. Uji Query Builder Omni-Search, Category Tree & Prioritas Varian (Issue #13 A1 & A4)
+  console.log('7. Menguji query builder Omni-Search AI, pohon kategori & urutan varian habis/curah...');
+  const qs = buildProductsQueryString({
+    search: 'cat anti bocor dak',
+    mode: 'hybrid',
+    categoryId: 'cat-1',
+    brand: 'Aquaproof',
+    hasBarcode: false,
+    stockStatus: 'out',
+    limit: 50,
+  });
+  assert.ok(qs.includes('mode=hybrid'));
+  assert.ok(qs.includes('hasBarcode=false'));
+  assert.ok(qs.includes('stockStatus=out'));
+  assert.ok(qs.includes('categoryId=cat-1'));
+  assert.ok(qs.includes('brand=Aquaproof'));
+
+  const tree: CategoryTreeNode[] = [
+    {
+      id: 'c1',
+      name: 'Besi & Baja',
+      parent_id: null,
+      children: [{ id: 'c1a', name: 'Besi Beton', parent_id: 'c1', children: [] }],
+    },
+  ];
+  const flattened = flattenCategoryTree(tree);
+  assert.equal(flattened.length, 2);
+  assert.equal(flattened[0].depth, 0);
+  assert.equal(flattened[1].depth, 1);
+
+  const mockProduct: CatalogProductItem = {
+    id: 'p1',
+    name: 'Besi Beton SNI',
+    sku: 'BSI',
+    barcode: null,
+    category_id: 'c1a',
+    category_name: 'Besi Beton',
+    brand_id: null,
+    brand: null,
+    supplier_id: null,
+    supplier_name: null,
+    has_variants: true,
+    is_active: true,
+    total_stock: 20,
+    total_reserved_stock: 0,
+    total_available_stock: 20,
+    variant_count: 2,
+    has_low_stock: true,
+    has_out_of_stock: true,
+    has_unbarcoded_variant: true,
+    variants: [
+      { id: 'v1', variant_name: '12mm', sku: 'BSI-12', barcode: '8991', current_stock: 20, reserved_stock: 0, available_stock: 20, min_stock: 5, is_active: true, units: [] },
+      { id: 'v2', variant_name: '10mm', sku: 'BSI-10', barcode: null, current_stock: 0, reserved_stock: 0, available_stock: 0, min_stock: 5, is_active: true, units: [] },
+    ],
+  };
+  const outOrdered = getCatalogDisplayVariants(mockProduct, 'out');
+  assert.equal(outOrdered[0].variant.id, 'v2', 'Varian stok 0 wajib tampil pertama pada tab Varian Habis');
+  const bulkOrdered = getCatalogDisplayVariants(mockProduct, 'bulk');
+  assert.equal(bulkOrdered[0].variant.id, 'v2', 'Varian tanpa barcode wajib tampil pertama pada tab Curah');
+  console.log('   ✓ Query builder Omni-Search, pohon kategori & prioritas varian habis/curah valid.');
+
+  // 8. Uji Idempotency Key, Normalisasi WhatsApp Sales & Query Builder Issue #14
+  console.log('8. Menguji generator idempotency key, WhatsApp sales & query builder operasional...');
+  const keyA = generateIdempotencyKey('restock');
+  const keyB = generateIdempotencyKey('restock');
+  assert.notEqual(keyA, keyB, 'Idempotency key baru harus unik');
+  assert.ok(keyA.startsWith('mob-restock-') && keyA.length >= 20 && keyA.length <= 80);
+
+  assert.equal(normalizeIndonesianPhoneToWa('0812-3456-7890'), '6281234567890');
+  assert.equal(normalizeIndonesianPhoneToWa('+62 813 9988 7766'), '6281399887766');
+  assert.equal(normalizeIndonesianPhoneToWa('123'), null);
+
+  const mockSales: SupplierSalesItem = {
+    id: 's1',
+    supplier_id: 'sup1',
+    name: 'Andi Sales',
+    email: null,
+    is_active: true,
+    notes: null,
+    phones: [
+      { number: '021-5551234', label: 'Kantor', is_primary: false },
+      { number: '0812-9000-1111', label: 'WhatsApp', is_primary: true },
+    ],
+  };
+  assert.equal(pickBestSalesPhone(mockSales)?.number, '0812-9000-1111');
+  const waUrl = buildWhatsAppUrl('0812-9000-1111', 'Halo tes stok');
+  assert.equal(waUrl, 'https://wa.me/6281290001111?text=Halo%20tes%20stok');
+
+  const movQs = buildMovementsQueryString({
+    variantId: 'v-1',
+    type: 'PURCHASE_RESTOCK',
+    search: 'semen',
+    limit: 30,
+    offset: 0,
+  });
+  assert.ok(movQs.includes('variantId=v-1') && movQs.includes('type=PURCHASE_RESTOCK'));
+
+  const resQs = buildReservationsQueryString({
+    status: 'ACTIVE',
+    deadlineStatus: 'overdue',
+    search: 'TTP-2026',
+  });
+  assert.ok(resQs.includes('status=ACTIVE') && resQs.includes('deadlineStatus=overdue'));
+  console.log('   ✓ Idempotency key, WhatsApp sales & query builder operasional akurat.');
+
+  // 9. Uji Template HTML Bukti Serah Terima PDF & Label Mutasi (Issue #14 C3 & E1)
+  console.log('9. Menguji generator HTML PDF bukti pickup (C3) & pemetaan label mutasi (E1)...');
+  assert.equal(escapeHtml('<script>"&\'</script>'), '&lt;script&gt;&quot;&amp;&#39;&lt;/script&gt;');
+  const mockReservation: ReservationDetailPayload = {
+    id: 'res-1',
+    reservation_code: 'TTP-20261129-A1B2',
+    invoice_no: 'INV-009',
+    customer_name: 'CV Bangun <Jaya>',
+    customer_phone: '081200001111',
+    customer_address: null,
+    status: 'PARTIAL',
+    pickup_deadline: '2026-12-02T00:00:00.000Z',
+    notes: null,
+    created_by: 'Kasir 1',
+    is_overdue: false,
+    is_due_soon: true,
+    days_overdue: 0,
+    days_remaining: 2,
+    items: [],
+    pickups: [],
+    created_at: '2026-11-29T00:00:00.000Z',
+  };
+  const mockPickup: ReservationPickupRecord = {
+    id: 'pk-1',
+    receiver_name: 'Pak Slamet',
+    vehicle_plate: 'B 9988 ZZZ',
+    notes: 'Muat tahap 1',
+    handed_by: 'Staf Gudang',
+    picked_up_at: '2026-11-29T10:30:00.000Z',
+    items: [
+      {
+        product_name: 'Semen Gresik',
+        variant_name: '40kg',
+        base_unit_name: 'Sak',
+        qty_picked_up_base: 25,
+        remaining_base_after: 15,
+      },
+    ],
+  };
+  const pdfHtml = buildPickupReceiptHtml(mockReservation, mockPickup);
+  assert.ok(pdfHtml.includes('UD SAHABAT GUDANG'));
+  assert.ok(pdfHtml.includes('TTP-20261129-A1B2'));
+  assert.ok(pdfHtml.includes('CV Bangun &lt;Jaya&gt;'), 'Nama pelanggan wajib ter-escape HTML');
+  assert.ok(pdfHtml.includes('Pak Slamet') && pdfHtml.includes('B 9988 ZZZ'));
+  assert.ok(pdfHtml.includes('25 Sak') && pdfHtml.includes('15 Sak'));
+
+  const safePdfName = buildSafeReceiptPdfFilename('TTP/2026 11#29-A1B2', '01950f00-abcd-7890-cdef');
+  assert.equal(safePdfName, 'Bukti-Serah-Terima-TTP-2026-11-29-A1B2-90cdef.pdf');
+
+  const waReceiptText = buildPickupReceiptWhatsappText(mockReservation, mockPickup);
+  assert.ok(waReceiptText.includes('*BUKTI SERAH TERIMA BARANG — UD SAHABAT GUDANG*'));
+  assert.ok(waReceiptText.includes('TTP-20261129-A1B2') && waReceiptText.includes('*25 Sak*'));
+
+  assert.equal(getMovementMeta('PURCHASE_RESTOCK').shortLabel, 'Restock');
+  assert.equal(getMovementMeta('RESERVATION_PICKUP').shortLabel, 'Pickup');
+  assert.equal(formatSignedQtyChange(12.5), '+12,5');
+  assert.equal(formatSignedQtyChange(-4), '-4');
+  assert.equal(formatSignedQtyChange(0), '0');
+  console.log('   ✓ Template PDF serah terima (HTML-safe) & label 11 tipe mutasi valid.');
+
+  // 10. Uji Query Builder Goods Receipt, Idempotency GR, & Pesan WA Klaim Tolakan (Issue #15)
+  console.log('10. Menguji query builder Goods Receipt, idempotency key GR & pesan WA tolakan (Issue #15)...');
+  const grCreateKey = generateIdempotencyKey('gr-create');
+  const grReceiveKey = generateIdempotencyKey('gr-receive');
+  assert.ok(grCreateKey.startsWith('mob-gr-create-'));
+  assert.ok(grReceiveKey.startsWith('mob-gr-receive-'));
+
+  const grQs = buildGoodsReceiptsQueryString({
+    status: 'ACTIVE',
+    supplierId: 'sup-123',
+    hasRejection: true,
+    search: 'SJ-001',
+    limit: 40,
+    offset: 0,
+  });
+  assert.ok(
+    grQs.includes('status=ACTIVE') &&
+      grQs.includes('supplierId=sup-123') &&
+      grQs.includes('hasRejection=true') &&
+      grQs.includes('search=SJ-001')
+  );
+
+  const rejectWaMsg = buildGoodsReceiptRejectionWaMessage({
+    salesName: 'Pak Agus',
+    receiptCode: 'GR-20261130-ABCD',
+    deliveryNoteNo: 'SJ-998',
+    vehiclePlate: 'W 9123 UQ',
+    rejectedItems: [
+      {
+        productName: 'Semen Tiga Roda',
+        variantName: '40kg',
+        qtyRejected: '5',
+        unitName: 'Sak',
+        reason: 'Kemasan basah terkena hujan',
+      },
+    ],
+  });
+  assert.ok(rejectWaMsg.includes('Halo Pak Agus'));
+  assert.ok(rejectWaMsg.includes('*GR-20261130-ABCD*') && rejectWaMsg.includes('*SJ-998*'));
+  assert.ok(rejectWaMsg.includes('Semen Tiga Roda — 40kg: *5 Sak* (Kemasan basah terkena hujan)'));
+  console.log('   ✓ Query builder Goods Receipt, idempotency GR & pesan WA klaim tolakan akurat.');
+
+  // 11. Uji Query Builder Stock Opname, RBAC Approver & Idempotency Key (Issue #16)
+  console.log('11. Menguji query builder Stock Opname, RBAC approver & idempotency key (Issue #16)...');
+  const opnSubmitKey = generateIdempotencyKey('opname-submit');
+  const opnApproveKey = generateIdempotencyKey('opname-approve');
+  assert.ok(opnSubmitKey.startsWith('mob-opname-submit-'));
+  assert.ok(opnApproveKey.startsWith('mob-opname-approve-'));
+
+  assert.equal(canApproveOpname([], 'owner'), true, 'Owner selalu dapat approve opname');
+  assert.equal(
+    canApproveOpname(['stock:adjust', 'master:write'], 'admin'),
+    true,
+    'Admin dengan stock:adjust dapat approve opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:read', 'stock:adjust'], 'gudang'),
+    false,
+    'Staf gudang tidak boleh approve selisih opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:read'], 'kasir'),
+    false,
+    'Kasir tidak boleh approve opname'
+  );
+  assert.equal(
+    canApproveOpname(['stock:adjust', 'master:write'], 'kepala_gudang'),
+    true,
+    'Custom role dengan stock:adjust + master:write dapat approve opname'
+  );
+
+  const opnQs = buildOpnameSessionsQueryString({
+    status: 'PENDING_APPROVAL',
+    scopeType: 'ZONE',
+    categoryId: 'cat-123',
+    search: 'OPN-2026',
+    limit: 25,
+    offset: 5,
+  });
+  assert.ok(
+    opnQs.includes('status=PENDING_APPROVAL') &&
+      opnQs.includes('scopeType=ZONE') &&
+      opnQs.includes('categoryId=cat-123') &&
+      opnQs.includes('search=OPN-2026') &&
+      opnQs.includes('limit=25') &&
+      opnQs.includes('offset=5')
+  );
+  assert.equal(buildOpnameSessionsQueryString({ status: 'ALL', scopeType: 'ALL' }), '');
+  console.log('   ✓ Query builder Stock Opname, RBAC approver & idempotency key opname akurat.');
+
+  // 12. Uji Deep Link QR Lokasi, Query Builder Lokasi & Template Label PDF (Issue #18)
+  console.log('12. Menguji deep link QR lokasi, query builder & template label PDF (Issue #18)...');
+  assert.equal(buildLocationQrPayload('rak-pipa-b1'), 'udsahabat://l/RAK-PIPA-B1');
+  const parsedLoc1 = parseWarehouseDeepLink('udsahabat://l/rak-pipa-b1');
+  assert.deepEqual(parsedLoc1, {
+    type: 'location',
+    code: 'RAK-PIPA-B1',
+    route: '/locations/RAK-PIPA-B1',
+  });
+  const parsedLoc2 = parseWarehouseDeepLink('bangunjaya://loc/zona-pasir');
+  assert.deepEqual(parsedLoc2, {
+    type: 'location',
+    code: 'ZONA-PASIR',
+    route: '/locations/ZONA-PASIR',
+  });
+
+  const locQs = buildWarehouseLocationsQueryString({
+    search: 'pipa',
+    locationType: 'RACK',
+    zoneGroup: 'Gudang Depan',
+    isActive: true,
+    limit: 50,
+    offset: 0,
+  });
+  assert.ok(
+    locQs.includes('search=pipa') &&
+      locQs.includes('locationType=RACK') &&
+      locQs.includes('isActive=true') &&
+      locQs.includes('limit=50')
+  );
+  assert.equal(buildWarehouseLocationsQueryString({ locationType: 'ALL' }), '');
+
+  assert.equal(getLocationTypeLabel('YARD'), 'Area Curah / Yard');
+  assert.equal(buildSafeLocationPdfFilename('RAK PIPA/B1'), 'Label-Lokasi-RAK-PIPA-B1.pdf');
+  const locHtml = buildLocationLabelHtml({
+    id: 'loc-1',
+    code: 'RAK-PIPA-B1',
+    name: 'Rak Pipa <Utama>',
+    location_type: 'RACK',
+    zone_group: 'Gudang Depan',
+    description: null,
+    is_active: true,
+    qr_payload: 'udsahabat://l/RAK-PIPA-B1',
+    variant_count: 1,
+    low_stock_variant_count: 0,
+    out_of_stock_variant_count: 0,
+    created_by_user_id: null,
+    created_by_name: 'Admin',
+    created_at: '2026-11-30T00:00:00.000Z',
+    updated_at: '2026-11-30T00:00:00.000Z',
+    variants: [],
+  });
+  assert.ok(locHtml.includes('UD SAHABAT GUDANG'));
+  assert.ok(locHtml.includes('RAK-PIPA-B1') && locHtml.includes('udsahabat://l/RAK-PIPA-B1'));
+  assert.ok(locHtml.includes('Rak Pipa &lt;Utama&gt;'), 'Nama lokasi pada PDF wajib ter-escape HTML');
+  console.log('   ✓ Deep link QR lokasi, query builder & template label PDF (HTML-safe) akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16 & #18) LULUS 100%!');
+}
+
+runTests().catch((err) => {
+  console.error('\n❌ Pengujian fondasi Mobile GAGAL:', err);
+  process.exit(1);
+});

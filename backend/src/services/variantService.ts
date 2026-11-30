@@ -2,8 +2,168 @@ import { pool, query } from '../config/db.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 import { EmbeddingService } from './embeddingService.js';
 import { PriceHistoryService } from './priceHistoryService.js';
+import { AppHttpError } from '../utils/errors.js';
+import { isValidUuid } from '../utils/idempotency.js';
+import { roundStockQty } from '../validators/stockValidator.js';
 
 export class VariantService {
+  /**
+   * Ambil detail satu varian beserta daftar konversi satuan, kalkulasi stok tersedia,
+   * serta informasi logistik produk induk untuk scan QR instan (bangunjaya://v/:id).
+   */
+  static async getVariantById(
+    id: string,
+    options?: { includeBuyPrice?: boolean }
+  ) {
+    const trimmedId = typeof id === 'string' ? id.trim() : '';
+    if (!isValidUuid(trimmedId)) {
+      throw new AppHttpError(
+        400,
+        'Format ID varian produk (variant_id) tidak valid.',
+        'INVALID_VARIANT_ID'
+      );
+    }
+
+    const includeBuyPrice = options?.includeBuyPrice ?? true;
+
+    const sql = `
+      SELECT
+        pv.id,
+        pv.product_id,
+        pv.variant_name,
+        pv.sku,
+        pv.barcode,
+        pv.current_stock,
+        COALESCE(pv.reserved_stock, 0) AS reserved_stock,
+        pv.min_stock,
+        pv.is_active,
+        COALESCE(pv.attributes, '{}'::jsonb) AS attributes,
+        pv.created_at,
+        pv.updated_at,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'id', vu.id,
+                'variant_id', vu.variant_id,
+                'unit_name', vu.unit_name,
+                'conversion_factor', vu.conversion_factor,
+                'is_base_unit', vu.is_base_unit,
+                'buy_price', vu.buy_price,
+                'sell_price', vu.sell_price,
+                'wholesale_price', vu.wholesale_price
+              ) ORDER BY vu.is_base_unit DESC, vu.conversion_factor ASC
+            )
+            FROM variant_units vu
+            WHERE vu.variant_id = pv.id
+          ),
+          '[]'::json
+        ) AS units,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'assignment_id', vl.id,
+                'location_id', wl.id,
+                'code', wl.code,
+                'name', wl.name,
+                'location_type', wl.location_type,
+                'zone_group', wl.zone_group,
+                'is_active', wl.is_active,
+                'is_primary', vl.is_primary,
+                'placement_note', vl.placement_note
+              ) ORDER BY vl.is_primary DESC, wl.is_active DESC, wl.code ASC
+            )
+            FROM variant_locations vl
+            JOIN warehouse_locations wl ON wl.id = vl.location_id
+            WHERE vl.variant_id = pv.id
+          ),
+          '[]'::json
+        ) AS locations,
+        json_build_object(
+          'id', p.id,
+          'name', p.name,
+          'sku', p.sku,
+          'barcode', p.barcode,
+          'category_id', p.category_id,
+          'category_name', c.name,
+          'brand_id', p.brand_id,
+          'brand', b.name,
+          'supplier_id', p.supplier_id,
+          'supplier_name', s.name,
+          'supplier_code', s.code,
+          'description', p.description,
+          'has_variants', p.has_variants,
+          'is_active', p.is_active,
+          'min_stock_alert', p.min_stock_alert,
+          'weight', p.weight,
+          'length', p.length,
+          'width', p.width,
+          'height', p.height,
+          'material', p.material,
+          'specifications', p.specifications
+        ) AS product
+      FROM product_variants pv
+      JOIN products p ON p.id = pv.product_id
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN brands b ON b.id = p.brand_id
+      LEFT JOIN suppliers s ON s.id = p.supplier_id
+      WHERE pv.id = $1
+    `;
+
+    const res = await query(sql, [trimmedId]);
+    if (res.rows.length === 0) {
+      return null;
+    }
+
+    const row = res.rows[0];
+    const currentStock = roundStockQty(Number(row.current_stock));
+    const reservedStock = roundStockQty(Number(row.reserved_stock || 0));
+    const availableStock = roundStockQty(currentStock - reservedStock);
+    const minStock = roundStockQty(Number(row.min_stock || 0));
+
+    const rawUnits: any[] = Array.isArray(row.units) ? row.units : [];
+    const sanitizedUnits = rawUnits.map((u) => ({
+      ...u,
+      conversion_factor: Number(u.conversion_factor),
+      buy_price: includeBuyPrice ? Number(u.buy_price || 0) : null,
+      sell_price: Number(u.sell_price || 0),
+      wholesale_price:
+        u.wholesale_price !== null && u.wholesale_price !== undefined
+          ? Number(u.wholesale_price)
+          : null,
+    }));
+
+    const rawLocations: any[] = Array.isArray(row.locations) ? row.locations : [];
+    const locations = rawLocations.map((loc) => ({
+      ...loc,
+      is_active: Boolean(loc.is_active),
+      is_primary: Boolean(loc.is_primary),
+      qr_payload: `udsahabat://l/${String(loc.code || '').toUpperCase()}`,
+    }));
+
+    return {
+      id: row.id,
+      product_id: row.product_id,
+      variant_name: row.variant_name,
+      sku: row.sku,
+      barcode: row.barcode,
+      current_stock: currentStock,
+      reserved_stock: reservedStock,
+      available_stock: availableStock,
+      min_stock: minStock,
+      is_low_stock: availableStock <= minStock,
+      is_out_of_stock: availableStock <= 0,
+      is_active: row.is_active,
+      attributes: row.attributes || {},
+      units: sanitizedUnits,
+      locations,
+      product: row.product,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
   private static async syncProductByVariantId(variantId: string) {
     try {
       const res = await query('SELECT product_id FROM product_variants WHERE id = $1', [variantId]);
@@ -137,53 +297,298 @@ export class VariantService {
   }
 
   /**
-   * Update variant
+   * Update variant (Issue #10 & Issue #15 B2 Quick Bind Barcode):
+   * - Validasi UUID & field input (400)
+   * - Cek keberadaan varian (404)
+   * - Cek konflik duplikasi barcode & SKU lintas varian/produk (409)
+   * - Sinkronisasi barcode ke products.barcode untuk produk non-varian dalam 1 transaksi ACID
    */
-  static async updateVariant(variantId: string, data: {
-    variant_name?: string;
-    sku?: string;
-    barcode?: string;
-    min_stock?: number;
-    is_active?: boolean;
-    attributes?: Record<string, string>;
-  }) {
-    const fields: string[] = [];
-    const values: any[] = [];
+  static async updateVariant(
+    variantId: string,
+    data: {
+      variant_name?: string;
+      sku?: string;
+      barcode?: string | null;
+      min_stock?: number;
+      is_active?: boolean;
+      attributes?: Record<string, string>;
+    }
+  ) {
+    const trimmedId = typeof variantId === 'string' ? variantId.trim() : '';
+    if (!isValidUuid(trimmedId)) {
+      throw new AppHttpError(
+        400,
+        'Format ID varian produk (variant_id) tidak valid.',
+        'INVALID_VARIANT_ID'
+      );
+    }
 
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new AppHttpError(400, 'Payload pembaruan varian tidak valid.', 'INVALID_PAYLOAD');
+    }
+
+    let normalizedName: string | undefined;
     if (data.variant_name !== undefined) {
-      values.push(data.variant_name);
-      fields.push(`variant_name = $${values.length}`);
+      if (typeof data.variant_name !== 'string' || data.variant_name.trim().length === 0) {
+        throw new AppHttpError(
+          400,
+          'Nama varian wajib berupa teks tidak kosong.',
+          'INVALID_VARIANT_NAME'
+        );
+      }
+      normalizedName = data.variant_name.trim();
+      if (normalizedName.length > 150) {
+        throw new AppHttpError(
+          400,
+          'Nama varian maksimal 150 karakter.',
+          'INVALID_VARIANT_NAME'
+        );
+      }
     }
+
+    let normalizedSku: string | undefined;
     if (data.sku !== undefined) {
-      values.push(data.sku);
-      fields.push(`sku = $${values.length}`);
+      if (typeof data.sku !== 'string' || data.sku.trim().length === 0) {
+        throw new AppHttpError(400, 'SKU varian wajib berupa teks tidak kosong.', 'INVALID_SKU');
+      }
+      normalizedSku = data.sku.trim();
+      if (normalizedSku.length > 100) {
+        throw new AppHttpError(400, 'SKU varian maksimal 100 karakter.', 'INVALID_SKU');
+      }
     }
+
+    let normalizedBarcode: string | null | undefined;
     if (data.barcode !== undefined) {
-      values.push(data.barcode);
-      fields.push(`barcode = $${values.length}`);
+      if (data.barcode === null) {
+        normalizedBarcode = null;
+      } else if (typeof data.barcode !== 'string') {
+        throw new AppHttpError(400, 'Barcode harus berupa teks atau null.', 'INVALID_BARCODE');
+      } else {
+        const trimmedBarcode = data.barcode.trim();
+        if (trimmedBarcode.length > 100) {
+          throw new AppHttpError(
+            400,
+            'Barcode maksimal 100 karakter.',
+            'INVALID_BARCODE'
+          );
+        }
+        normalizedBarcode = trimmedBarcode.length > 0 ? trimmedBarcode : null;
+      }
     }
+
+    let normalizedMinStock: number | undefined;
     if (data.min_stock !== undefined) {
-      values.push(data.min_stock);
-      fields.push(`min_stock = $${values.length}`);
+      const rawMinStock: unknown = data.min_stock;
+      if (
+        rawMinStock === null ||
+        typeof rawMinStock === 'boolean' ||
+        (typeof rawMinStock === 'string' && rawMinStock.trim() === '')
+      ) {
+        throw new AppHttpError(
+          400,
+          'Stok minimum (min_stock) harus berupa angka >= 0.',
+          'INVALID_MIN_STOCK'
+        );
+      }
+      const parsedMin = Number(rawMinStock);
+      if (!Number.isFinite(parsedMin) || parsedMin < 0) {
+        throw new AppHttpError(
+          400,
+          'Stok minimum (min_stock) harus berupa angka >= 0.',
+          'INVALID_MIN_STOCK'
+        );
+      }
+      normalizedMinStock = roundStockQty(parsedMin);
     }
+
+    let normalizedIsActive: boolean | undefined;
     if (data.is_active !== undefined) {
-      values.push(data.is_active);
-      fields.push(`is_active = $${values.length}`);
+      if (typeof data.is_active !== 'boolean') {
+        throw new AppHttpError(
+          400,
+          'Status aktif (is_active) harus berupa boolean.',
+          'INVALID_IS_ACTIVE'
+        );
+      }
+      normalizedIsActive = data.is_active;
     }
+
+    let normalizedAttributes: Record<string, string> | undefined;
     if (data.attributes !== undefined) {
-      values.push(JSON.stringify(data.attributes || {}));
-      fields.push(`attributes = $${values.length}`);
+      if (
+        data.attributes === null ||
+        typeof data.attributes !== 'object' ||
+        Array.isArray(data.attributes)
+      ) {
+        throw new AppHttpError(
+          400,
+          'Atribut varian harus berupa objek key-value.',
+          'INVALID_ATTRIBUTES'
+        );
+      }
+      normalizedAttributes = data.attributes;
     }
 
-    if (fields.length === 0) return null;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-    values.push(variantId);
-    fields.push('updated_at = CURRENT_TIMESTAMP');
+      const existingRes = await client.query(
+        `SELECT pv.*, p.name AS product_name, p.has_variants,
+                (SELECT COUNT(*)::int FROM product_variants pv2 WHERE pv2.product_id = pv.product_id) AS sibling_count
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id
+         WHERE pv.id = $1
+         FOR UPDATE OF pv, p`,
+        [trimmedId]
+      );
 
-    const sql = `UPDATE product_variants SET ${fields.join(', ')} WHERE id = $${values.length} RETURNING *`;
-    const res = await query(sql, values);
-    this.syncProductByVariantId(variantId);
-    return res.rows[0];
+      if (existingRes.rows.length === 0) {
+        throw new AppHttpError(404, 'Varian produk tidak ditemukan.', 'VARIANT_NOT_FOUND');
+      }
+
+      const existing = existingRes.rows[0];
+
+      // Cek konflik duplikasi SKU
+      if (normalizedSku !== undefined) {
+        const dupSkuRes = await client.query(
+          `SELECT pv.id, pv.variant_name, p.name AS product_name
+           FROM product_variants pv
+           JOIN products p ON p.id = pv.product_id
+           WHERE LOWER(BTRIM(pv.sku)) = LOWER(BTRIM($1))
+             AND pv.id <> $2
+           LIMIT 1`,
+          [normalizedSku, trimmedId]
+        );
+        if (dupSkuRes.rows.length > 0) {
+          const dup = dupSkuRes.rows[0];
+          throw new AppHttpError(
+            409,
+            `SKU "${normalizedSku}" sudah digunakan oleh "${dup.product_name} — ${dup.variant_name}".`,
+            'DUPLICATE_SKU'
+          );
+        }
+      }
+
+      // Cek konflik duplikasi Barcode lintas varian maupun produk lain
+      if (normalizedBarcode !== undefined && normalizedBarcode !== null) {
+        const dupVarBarcodeRes = await client.query(
+          `SELECT pv.id, pv.variant_name, p.name AS product_name
+           FROM product_variants pv
+           JOIN products p ON p.id = pv.product_id
+           WHERE pv.barcode IS NOT NULL
+             AND BTRIM(pv.barcode) <> ''
+             AND LOWER(BTRIM(pv.barcode)) = LOWER(BTRIM($1))
+             AND pv.id <> $2
+           LIMIT 1`,
+          [normalizedBarcode, trimmedId]
+        );
+        if (dupVarBarcodeRes.rows.length > 0) {
+          const dup = dupVarBarcodeRes.rows[0];
+          throw new AppHttpError(
+            409,
+            `Barcode "${normalizedBarcode}" sudah terdaftar pada "${dup.product_name} — ${dup.variant_name}".`,
+            'DUPLICATE_BARCODE'
+          );
+        }
+
+        const dupProdBarcodeRes = await client.query(
+          `SELECT p.id, p.name AS product_name
+           FROM products p
+           WHERE p.barcode IS NOT NULL
+             AND BTRIM(p.barcode) <> ''
+             AND LOWER(BTRIM(p.barcode)) = LOWER(BTRIM($1))
+             AND p.id <> $2
+           LIMIT 1`,
+          [normalizedBarcode, existing.product_id]
+        );
+        if (dupProdBarcodeRes.rows.length > 0) {
+          const dup = dupProdBarcodeRes.rows[0];
+          throw new AppHttpError(
+            409,
+            `Barcode "${normalizedBarcode}" sudah terdaftar pada produk "${dup.product_name}".`,
+            'DUPLICATE_BARCODE'
+          );
+        }
+      }
+
+      const fields: string[] = [];
+      const values: any[] = [];
+
+      if (normalizedName !== undefined) {
+        values.push(normalizedName);
+        fields.push(`variant_name = $${values.length}`);
+      }
+      if (normalizedSku !== undefined) {
+        values.push(normalizedSku);
+        fields.push(`sku = $${values.length}`);
+      }
+      if (normalizedBarcode !== undefined) {
+        values.push(normalizedBarcode);
+        fields.push(`barcode = $${values.length}`);
+      }
+      if (normalizedMinStock !== undefined) {
+        values.push(normalizedMinStock);
+        fields.push(`min_stock = $${values.length}`);
+      }
+      if (normalizedIsActive !== undefined) {
+        values.push(normalizedIsActive);
+        fields.push(`is_active = $${values.length}`);
+      }
+      if (normalizedAttributes !== undefined) {
+        values.push(JSON.stringify(normalizedAttributes));
+        fields.push(`attributes = $${values.length}`);
+      }
+
+      let updatedRow = existing;
+      if (fields.length > 0) {
+        values.push(trimmedId);
+        fields.push('updated_at = CURRENT_TIMESTAMP');
+        const sql = `UPDATE product_variants SET ${fields.join(', ')} WHERE id = $${values.length} RETURNING *`;
+        const res = await client.query(sql, values);
+        updatedRow = res.rows[0];
+      }
+
+      // Sinkronkan ke products.barcode apabila produk merupakan non-varian (has_variants = false atau hanya memiliki 1 varian)
+      let productBarcodeSynced = false;
+      const isSingleNonVariantProduct =
+        !existing.has_variants || Number(existing.sibling_count) <= 1;
+      if (normalizedBarcode !== undefined && isSingleNonVariantProduct) {
+        await client.query(
+          `UPDATE products
+           SET barcode = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
+          [normalizedBarcode, existing.product_id]
+        );
+        productBarcodeSynced = true;
+      }
+
+      await client.query('COMMIT');
+
+      this.syncProductByVariantId(trimmedId);
+      return {
+        ...updatedRow,
+        product_barcode_synced: productBarcodeSynced,
+      };
+    } catch (error: any) {
+      await client.query('ROLLBACK');
+      if (error instanceof AppHttpError) {
+        throw error;
+      }
+      if (error?.code === '23505') {
+        throw new AppHttpError(
+          409,
+          'SKU atau barcode varian sudah digunakan oleh data lain.',
+          'DUPLICATE_CONFLICT'
+        );
+      }
+      if (error?.code === '22P02') {
+        throw new AppHttpError(400, 'Format input varian tidak valid.', 'INVALID_INPUT');
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /**

@@ -1,0 +1,952 @@
+export type UserRole = 'owner' | 'admin' | 'gudang' | 'kasir' | (string & {});
+
+export type Permission =
+  | 'dashboard:read'
+  | 'products:read'
+  | 'products:create'
+  | 'products:update'
+  | 'products:delete'
+  | 'products:view_buy_price'
+  | 'pricing:write'
+  | 'pricing:analytics'
+  | 'pricing:threshold'
+  | 'master:read'
+  | 'suppliers:read'
+  | 'master:write'
+  | 'master:delete'
+  | 'stock:read'
+  | 'stock:adjust'
+  | 'users:read'
+  | 'users:manage'
+  | 'users:delete'
+  | 'reservations:read'
+  | 'reservations:create'
+  | 'reservations:pickup'
+  | 'reservations:cancel'
+  | 'roles:manage'
+  | 'data:import'
+  | 'data:export'
+  | 'logs:read'
+  | 'logs:manage';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string | null;
+  full_name: string;
+  role: UserRole;
+  is_active: boolean;
+  must_change_password: boolean;
+  last_login_at?: string | null;
+}
+
+export interface AuthSessionPayload {
+  access_token: string;
+  refresh_token: string;
+  expires_in?: number;
+  user: AuthUser;
+  permissions: Permission[];
+}
+
+export interface AuthMePayload {
+  user: AuthUser;
+  permissions: Permission[];
+}
+
+export interface SystemVersionPayload {
+  name: string;
+  version: string;
+  apiVersion: string;
+  commit: string;
+  releasedAt: string | null;
+  startedAt: string;
+  uptimeSeconds: number;
+  environment: string;
+}
+
+export interface VariantUnitItem {
+  id: string;
+  variant_id?: string;
+  unit_name: string;
+  conversion_factor: number;
+  is_base_unit: boolean;
+  buy_price: number | null;
+  sell_price: number;
+  wholesale_price: number | null;
+}
+
+export interface VariantProductSummary {
+  id: string;
+  name: string;
+  sku: string;
+  barcode: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  brand_id: string | null;
+  brand: string | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  supplier_code?: string | null;
+  description?: string | null;
+  has_variants: boolean;
+  is_active: boolean;
+  min_stock_alert?: number | string | null;
+  weight?: number | string | null;
+  length?: number | string | null;
+  width?: number | string | null;
+  height?: number | string | null;
+  material?: string | null;
+  specifications?: string | null;
+}
+
+export interface VariantDetailPayload {
+  id: string;
+  product_id: string;
+  variant_name: string;
+  sku: string;
+  barcode: string | null;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  is_low_stock: boolean;
+  is_out_of_stock: boolean;
+  is_active: boolean;
+  attributes: Record<string, string>;
+  units: VariantUnitItem[];
+  locations?: VariantLocationTag[];
+  product: VariantProductSummary;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BarcodeLookupMatch {
+  product_id: string;
+  product_name: string;
+  variant_id: string | null;
+  variant_name: string | null;
+  matched_by: 'variant_barcode' | 'product_barcode';
+}
+
+export interface BarcodeLookupPayload {
+  barcode: string;
+  matched_by: 'variant_barcode' | 'product_barcode';
+  is_ambiguous: boolean;
+  matched_variant_id: string | null;
+  matched_variant: {
+    id: string;
+    variant_name: string;
+    sku: string;
+    barcode: string | null;
+    current_stock: number | string;
+    reserved_stock: number | string;
+    available_stock: number | string;
+    min_stock: number | string;
+    is_active: boolean;
+    attributes?: Record<string, string>;
+    units: VariantUnitItem[];
+  } | null;
+  product: VariantProductSummary & {
+    variants?: Array<any>;
+  };
+  matches: BarcodeLookupMatch[];
+}
+
+export interface ReservationItemDetail {
+  id: string;
+  reservation_id: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  sku: string;
+  barcode?: string | null;
+  current_stock?: number | string;
+  reserved_stock?: number | string;
+  available_stock?: number | string;
+  unit_name: string;
+  base_unit_name?: string | null;
+  conversion_factor: number | string;
+  qty_ordered_unit: number | string;
+  qty_reserved_base: number | string;
+  qty_picked_up_base: number | string;
+  remaining_base: number | string;
+  qty_remaining_base: number | string;
+}
+
+export interface ReservationPickupItemRecord {
+  item_id?: string;
+  product_id?: string;
+  product_name?: string;
+  variant_id?: string;
+  variant_name?: string;
+  unit_name?: string;
+  base_unit_name?: string;
+  qty_picked_up_base?: number | string;
+  qty_picked_up?: number | string;
+  remaining_base_after?: number | string;
+}
+
+export interface ReservationPickupRecord {
+  id: string;
+  reservation_id?: string;
+  receiver_name: string;
+  vehicle_plate: string | null;
+  notes: string | null;
+  handed_by: string | null;
+  user_id?: string | null;
+  handed_by_username?: string | null;
+  picked_up_at: string;
+  items: ReservationPickupItemRecord[];
+}
+
+export interface ReservationDetailPayload {
+  id: string;
+  reservation_code: string;
+  invoice_no: string | null;
+  customer_name: string;
+  customer_phone: string | null;
+  customer_address: string | null;
+  status: 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED' | 'CLOSED_PARTIAL';
+  pickup_deadline: string;
+  notes: string | null;
+  created_by: string | null;
+  is_overdue: boolean;
+  is_due_soon: boolean;
+  days_overdue: number;
+  days_remaining: number;
+  total_items_count?: number;
+  total_reserved_base?: number | string;
+  total_picked_up_base?: number | string;
+  items: ReservationItemDetail[] | null;
+  pickups: ReservationPickupRecord[] | null;
+  created_at: string;
+}
+
+export type ProductSearchMode = 'hybrid' | 'keyword' | 'semantic';
+export type ProductStockFilter = 'all' | 'low' | 'out' | 'normal';
+export type ProductMatchType = 'exact' | 'hybrid' | 'semantic' | 'keyword';
+
+export interface CategoryTreeNode {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  description?: string | null;
+  parent_name?: string | null;
+  children?: CategoryTreeNode[];
+}
+
+export interface BrandItem {
+  id: string;
+  name: string;
+  name_key?: string;
+  product_count?: number;
+}
+
+export interface CatalogProductVariant {
+  id: string;
+  variant_name: string;
+  sku: string;
+  barcode: string | null;
+  current_stock: number | string;
+  reserved_stock: number | string;
+  available_stock: number | string;
+  min_stock: number | string;
+  is_active: boolean;
+  attributes?: Record<string, string>;
+  units: VariantUnitItem[] | null;
+}
+
+export interface CatalogProductItem extends VariantProductSummary {
+  total_stock: number | string;
+  total_reserved_stock: number | string;
+  total_available_stock: number | string;
+  variant_count: number;
+  has_low_stock: boolean;
+  has_out_of_stock: boolean;
+  has_unbarcoded_variant?: boolean;
+  has_any_barcode?: boolean;
+  match_type?: ProductMatchType;
+  similarity_score?: number;
+  matched_terms?: string[];
+  variants: CatalogProductVariant[] | null;
+}
+
+export interface ProductListFilters {
+  search?: string;
+  mode?: ProductSearchMode;
+  categoryId?: string;
+  brand?: string;
+  stockStatus?: ProductStockFilter;
+  saleStatus?: 'all' | 'active' | 'inactive';
+  hasBarcode?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+// ==========================================
+// Issue #14: Core Warehouse Operations Types
+// ==========================================
+
+export type StockAdjustmentMode = 'SET' | 'ADD' | 'SUBTRACT';
+
+export type ManualStockActionType =
+  | 'STOCK_OPNAME'
+  | 'PURCHASE_RESTOCK'
+  | 'SALE_DEDUCT'
+  | 'DAMAGED_EXPIRED'
+  | 'RETURN_IN'
+  | 'RETURN_OUT'
+  | 'MANUAL_ADJUSTMENT';
+
+export type StockActionType =
+  | ManualStockActionType
+  | 'RESERVATION_HOLD'
+  | 'RESERVATION_PICKUP'
+  | 'RESERVATION_RELEASE'
+  | 'VARIANT_MOVED';
+
+export interface AdjustStockRequest {
+  variant_id: string;
+  adjustment_mode: StockAdjustmentMode;
+  amount: number;
+  movement_type: ManualStockActionType;
+  reference_no?: string;
+  notes: string;
+}
+
+export interface AdjustStockResponse {
+  movement_id: string;
+  product_id: string;
+  variant_id: string;
+  product_name: string;
+  variant_name: string;
+  previous_stock: number;
+  quantity_change: number;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  movement_type: ManualStockActionType;
+  reference_no: string | null;
+  notes: string;
+  created_by: string;
+  user_id: string | null;
+  price_updated?: boolean;
+}
+
+export interface StockMovementItem {
+  id: string;
+  product_id: string;
+  variant_id: string;
+  product_name: string;
+  variant_name: string;
+  variant_sku?: string;
+  movement_type: StockActionType;
+  previous_stock: number | string;
+  quantity_change: number | string;
+  current_stock: number | string;
+  reference_no: string | null;
+  notes: string | null;
+  created_by: string | null;
+  user_id?: string | null;
+  created_by_username?: string | null;
+  created_by_role?: string | null;
+  created_at: string;
+}
+
+export interface StockMovementsListResponse {
+  total: number;
+  items: StockMovementItem[];
+}
+
+export interface StockMovementsFilters {
+  variantId?: string;
+  productId?: string;
+  type?: StockActionType | 'ALL';
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SalesPhoneItem {
+  number: string;
+  label?: string;
+  is_primary?: boolean;
+}
+
+export interface SupplierSalesItem {
+  id: string;
+  supplier_id: string;
+  name: string;
+  email: string | null;
+  is_active: boolean;
+  phones: SalesPhoneItem[];
+  notes: string | null;
+}
+
+export interface ReservationAlertStats {
+  total_active: number;
+  overdue_count: number;
+  due_soon_count: number;
+  total_items_held: number | string;
+}
+
+export interface ReservationListFilters {
+  status?: string;
+  search?: string;
+  deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
+  limit?: number;
+  offset?: number;
+}
+
+export interface ReservationListResponse {
+  total: number;
+  items: ReservationDetailPayload[];
+  reservations?: ReservationDetailPayload[];
+}
+
+export interface PickupReservationItemInput {
+  item_id: string;
+  qty_picked_up_base: number;
+}
+
+export interface PickupReservationRequest {
+  receiver_name: string;
+  vehicle_plate?: string;
+  notes?: string;
+  items: PickupReservationItemInput[];
+}
+
+export interface DashboardLowStockItem {
+  variant_id: string;
+  variant_name: string;
+  sku: string;
+  current_stock: number | string;
+  min_stock: number | string;
+  product_id: string;
+  product_name: string;
+  category_name: string | null;
+}
+
+export interface DashboardSummaryPayload {
+  total_products: number;
+  total_variants: number;
+  total_categories: number;
+  total_brands: number;
+  total_suppliers: number;
+  total_sales: number;
+  active_sales: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  recent_movements: StockMovementItem[];
+  low_stock_items: DashboardLowStockItem[];
+}
+
+// ==========================================
+// Issue #15 & #10: Goods Receipt & Quick Bind Barcode Types
+// ==========================================
+
+export interface SupplierOptionItem {
+  id: string;
+  name: string;
+  code: string | null;
+  contact_person: string | null;
+  phone: string | null;
+  city: string | null;
+  is_active: boolean;
+  product_count?: number;
+  active_sales_count?: number;
+}
+
+export interface UpdateVariantRequest {
+  variant_name?: string;
+  sku?: string;
+  barcode?: string | null;
+  min_stock?: number;
+  is_active?: boolean;
+  attributes?: Record<string, string>;
+}
+
+export interface UpdateVariantResponse {
+  id: string;
+  product_id: string;
+  variant_name: string;
+  sku: string;
+  barcode: string | null;
+  current_stock: number | string;
+  reserved_stock: number | string;
+  min_stock: number | string;
+  is_active: boolean;
+  product_barcode_synced?: boolean;
+}
+
+export type GoodsReceiptStatus =
+  | 'PENDING'
+  | 'PARTIAL'
+  | 'COMPLETED'
+  | 'CLOSED_PARTIAL'
+  | 'CANCELLED';
+
+export interface GoodsReceiptSummaryStats {
+  active_count: number;
+  pending_count: number;
+  partial_count: number;
+  completed_today_count: number;
+  with_rejection_count: number;
+}
+
+export interface GoodsReceiptItemRecord {
+  id: string;
+  goods_receipt_id?: string;
+  product_id: string;
+  product_name: string;
+  product_has_variants?: boolean;
+  product_barcode?: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku?: string;
+  barcode: string | null;
+  effective_barcode?: string | null;
+  current_stock?: number | string;
+  unit_name: string;
+  conversion_factor: number | string;
+  base_unit_name: string;
+  qty_expected_unit: number | string;
+  qty_expected_base: number | string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  remaining_base: number | string;
+  rejection_reason: string | null;
+  notes?: string | null;
+  units?: VariantUnitItem[];
+}
+
+export interface GoodsReceiptEventItemRecord {
+  item_id: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  unit_name: string;
+  base_unit_name: string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  rejection_reason?: string | null;
+  remaining_base_after: number | string;
+  stock_movement_id?: string | null;
+}
+
+export interface GoodsReceiptEventRecord {
+  id: string;
+  goods_receipt_id: string;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  delivery_note_no: string | null;
+  notes: string | null;
+  received_by: string;
+  user_id?: string | null;
+  received_by_username?: string | null;
+  items: GoodsReceiptEventItemRecord[];
+  received_at: string;
+}
+
+export interface GoodsReceiptDetailPayload {
+  id: string;
+  receipt_code: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_code?: string | null;
+  supplier_phone?: string | null;
+  supplier_contact_person?: string | null;
+  supplier_invoice_id?: string | null;
+  supplier_invoice_number?: string | null;
+  delivery_note_no: string | null;
+  purchase_order_no: string | null;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  status: GoodsReceiptStatus;
+  notes: string | null;
+  received_at: string | null;
+  completed_at: string | null;
+  closed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  user_id: string | null;
+  created_by: string;
+  created_by_username?: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count?: number;
+  total_expected_base: number | string;
+  total_received_base: number | string;
+  total_rejected_base: number | string;
+  total_remaining_base: number | string;
+  items: GoodsReceiptItemRecord[];
+  events?: GoodsReceiptEventRecord[];
+  active_sales?: SupplierSalesItem[];
+}
+
+export interface GoodsReceiptListFilters {
+  status?: string;
+  supplierId?: string;
+  hasRejection?: boolean;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface GoodsReceiptListResponse {
+  total: number;
+  items: GoodsReceiptDetailPayload[];
+}
+
+export interface CreateGoodsReceiptItemInput {
+  variant_id: string;
+  unit_name?: string;
+  conversion_factor?: number;
+  qty_expected_unit?: number;
+  qty_expected_base?: number;
+  qty_received_base?: number;
+  qty_rejected_base?: number;
+  rejection_reason?: string;
+  notes?: string;
+}
+
+export interface CreateGoodsReceiptRequest {
+  supplier_id: string;
+  supplier_invoice_id?: string;
+  delivery_note_no?: string;
+  purchase_order_no?: string;
+  driver_name?: string;
+  vehicle_plate?: string;
+  notes?: string;
+  items: CreateGoodsReceiptItemInput[];
+}
+
+export interface ReceiveGoodsReceiptItemInput {
+  item_id: string;
+  qty_received_base: number;
+  qty_rejected_base: number;
+  rejection_reason?: string;
+  notes?: string;
+}
+
+export interface ReceiveGoodsReceiptRequest {
+  items: ReceiveGoodsReceiptItemInput[];
+  driver_name?: string;
+  vehicle_plate?: string;
+  delivery_note_no?: string;
+  notes?: string;
+  allow_over_receive?: boolean;
+}
+
+export interface AddGoodsReceiptItemRequest {
+  variant_id: string;
+  unit_name?: string;
+  conversion_factor?: number;
+  qty_expected_unit?: number;
+  qty_expected_base?: number;
+  notes?: string;
+}
+
+// Issue #16: Sesi Stock Opname Terstruktur (Cycle Count, Blind Count, Batch Commit & Approval)
+export type StockOpnameStatus =
+  | 'IN_PROGRESS'
+  | 'PENDING_APPROVAL'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export type StockOpnameScopeType = 'CATEGORY' | 'ZONE' | 'LOW_STOCK' | 'CUSTOM';
+
+export interface OpnameApprovalConfig {
+  abs_qty_threshold: number;
+  pct_threshold: number;
+  always_require_approval: boolean;
+}
+
+export interface StockOpnameCountBreakdownItem {
+  unit_name: string;
+  conversion_factor: number;
+  qty_unit: number;
+}
+
+export interface StockOpnameDashboardSummary {
+  in_progress_count: number;
+  pending_approval_count: number;
+  completed_today_count: number;
+  flagged_items_pending_count: number;
+  can_approve: boolean;
+  approval_config: OpnameApprovalConfig;
+}
+
+export interface StockOpnameSessionSummary {
+  id: string;
+  session_code: string;
+  title: string;
+  scope_type: StockOpnameScopeType;
+  category_id: string | null;
+  category_name: string | null;
+  zone_name: string | null;
+  is_blind_count: boolean;
+  is_blind_masked: boolean;
+  status: StockOpnameStatus;
+  notes: string | null;
+  approval_threshold_snapshot: OpnameApprovalConfig;
+  created_by_user_id: string | null;
+  created_by_name: string;
+  submitted_by_user_id: string | null;
+  submitted_by_name: string | null;
+  submitted_at: string | null;
+  submit_notes: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+  committed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  total_items: number;
+  counted_items: number;
+  uncounted_items: number;
+  items_with_variance: number | null;
+  items_requiring_approval: number | null;
+  total_variance_abs: number | null;
+}
+
+export interface StockOpnameItem {
+  id: string;
+  session_id: string;
+  product_id: string;
+  product_name: string;
+  product_sku: string;
+  category_name: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku: string;
+  variant_barcode: string | null;
+  base_unit: string;
+  units: VariantUnitItem[];
+  counted_qty_base: number | null;
+  count_breakdown: StockOpnameCountBreakdownItem[];
+  location_note: string | null;
+  notes: string | null;
+  counted_by_user_id: string | null;
+  counted_by_name: string | null;
+  counted_at: string | null;
+  system_stock_snapshot: number | null;
+  reserved_stock_snapshot: number | null;
+  live_current_stock: number | null;
+  live_reserved_stock: number | null;
+  variance_qty: number | null;
+  variance_pct: number | null;
+  requires_approval: boolean | null;
+  below_live_reserved: boolean | null;
+  base_buy_price: number | null;
+  estimated_variance_buy_value: number | null;
+  committed_previous_stock: number | null;
+  committed_stock_change: number | null;
+  committed_new_stock: number | null;
+  stock_movement_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StockOpnameSessionDetail extends StockOpnameSessionSummary {
+  can_approve: boolean;
+  items_below_reserved: number | null;
+  estimated_net_variance_buy_value: number | null;
+  items: StockOpnameItem[];
+}
+
+export interface StockOpnameListFilters {
+  status?: string;
+  scopeType?: string;
+  categoryId?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface StockOpnameListResponse {
+  items: StockOpnameSessionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateStockOpnameSessionRequest {
+  title?: string;
+  scope_type: StockOpnameScopeType;
+  category_id?: string;
+  warehouse_location_id?: string;
+  zone_name?: string;
+  variant_ids?: string[];
+  is_blind_count?: boolean;
+  notes?: string;
+  max_items?: number;
+}
+
+export interface RecordOpnameItemCountRequest {
+  clear_count?: boolean;
+  counted_qty_base?: number;
+  count_breakdown?: StockOpnameCountBreakdownItem[];
+  location_note?: string | null;
+  notes?: string | null;
+}
+
+export interface SubmitStockOpnameRequest {
+  allow_uncounted?: boolean;
+  submit_notes?: string;
+}
+
+export interface ApproveStockOpnameRequest {
+  review_notes?: string;
+}
+
+export interface RejectStockOpnameRequest {
+  review_notes: string;
+  reopen?: boolean;
+}
+
+// Issue #18: Manajemen Lokasi Rak / Zona Gudang (Relasi Many-to-Many & Scan QR Lokasi)
+export type WarehouseLocationType =
+  | 'ZONE'
+  | 'RACK'
+  | 'BIN'
+  | 'PALLET'
+  | 'YARD'
+  | 'DISPLAY';
+
+export interface WarehouseLocationSummaryStats {
+  active_locations_count: number;
+  inactive_locations_count: number;
+  zone_groups_count: number;
+  mapped_variants_count: number;
+  unmapped_variants_count: number;
+}
+
+export interface VariantLocationTag {
+  assignment_id: string;
+  location_id: string;
+  code: string;
+  name: string;
+  location_type: WarehouseLocationType;
+  zone_group: string | null;
+  is_active: boolean;
+  qr_payload: string;
+  is_primary: boolean;
+  placement_note: string | null;
+  updated_by_name?: string;
+  assigned_at?: string;
+}
+
+export interface WarehouseLocationItem {
+  id: string;
+  code: string;
+  name: string;
+  location_type: WarehouseLocationType;
+  zone_group: string | null;
+  description: string | null;
+  is_active: boolean;
+  qr_payload: string;
+  variant_count: number;
+  low_stock_variant_count: number;
+  out_of_stock_variant_count: number;
+  created_by_user_id: string | null;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LocationAssignedVariant {
+  assignment_id: string;
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  product_sku: string;
+  category_name: string | null;
+  variant_name: string;
+  variant_sku: string;
+  variant_barcode: string | null;
+  base_unit: string;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  is_out_of_stock: boolean;
+  is_low_stock: boolean;
+  is_active: boolean;
+  is_primary: boolean;
+  placement_note: string | null;
+  other_locations_count: number;
+  base_buy_price: number | null;
+  updated_by_name: string;
+  assigned_at: string;
+}
+
+export interface WarehouseLocationDetail extends WarehouseLocationItem {
+  variants: LocationAssignedVariant[];
+}
+
+export interface WarehouseLocationListFilters {
+  search?: string;
+  locationType?: string;
+  zoneGroup?: string;
+  isActive?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface WarehouseLocationListResponse {
+  items: WarehouseLocationItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  zone_groups: string[];
+}
+
+export interface CreateWarehouseLocationRequest {
+  code: string;
+  name: string;
+  location_type?: WarehouseLocationType;
+  zone_group?: string;
+  description?: string;
+}
+
+export interface UpdateWarehouseLocationRequest {
+  code?: string;
+  name?: string;
+  location_type?: WarehouseLocationType;
+  zone_group?: string | null;
+  description?: string | null;
+  is_active?: boolean;
+}
+
+export interface AssignVariantToLocationRequest {
+  variant_id: string;
+  is_primary?: boolean;
+  placement_note?: string | null;
+}
+
+export interface SyncVariantLocationsRequest {
+  locations: Array<{
+    location_id: string;
+    is_primary?: boolean;
+    placement_note?: string | null;
+  }>;
+}
+
+export interface MoveVariantLocationRequest {
+  from_location_id: string;
+  to_location_id: string;
+  is_primary?: boolean;
+  placement_note?: string | null;
+}
+
+export interface VariantLocationsResponse {
+  variant_id: string;
+  locations: VariantLocationTag[];
+}

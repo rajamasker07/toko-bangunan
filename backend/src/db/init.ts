@@ -399,6 +399,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
       CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku);
       CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_active);
+      CREATE INDEX IF NOT EXISTS idx_products_barcode_lower
+        ON products (LOWER(BTRIM(barcode)))
+        WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
     `);
 
     // 3b. Migrasi skema lama: kolom teks `products.brand` -> relasi `products.brand_id`
@@ -466,6 +469,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_product_variants_product ON product_variants(product_id);
       CREATE INDEX IF NOT EXISTS idx_product_variants_sku ON product_variants(sku);
       CREATE INDEX IF NOT EXISTS idx_product_variants_active ON product_variants(is_active);
+      CREATE INDEX IF NOT EXISTS idx_product_variants_barcode_lower
+        ON product_variants (LOWER(BTRIM(barcode)))
+        WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
     `);
 
     // 3e. Kolom reserved_stock jika belum ada
@@ -586,6 +592,14 @@ export async function initializeDatabase() {
         'margin_alert_threshold',
         '{"threshold_pct": 10.0}'::jsonb,
         'Ambang batas persentase gross margin untuk peringatan margin tipis/kritis'
+      )
+      ON CONFLICT (key) DO NOTHING;
+
+      INSERT INTO store_settings (key, value, description)
+      VALUES (
+        'opname_approval_threshold',
+        '{"abs_qty_threshold": 10, "pct_threshold": 10, "always_require_approval": false}'::jsonb,
+        'Ambang batas selisih stock opname yang memerlukan approval admin/owner'
       )
       ON CONFLICT (key) DO NOTHING;
     `);
@@ -917,6 +931,8 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_reservations_status ON stock_reservations(status);
       CREATE INDEX IF NOT EXISTS idx_stock_reservations_deadline ON stock_reservations(pickup_deadline);
       CREATE INDEX IF NOT EXISTS idx_stock_reservations_code ON stock_reservations(reservation_code);
+      CREATE INDEX IF NOT EXISTS idx_stock_reservations_code_upper
+        ON stock_reservations (UPPER(BTRIM(reservation_code)));
       CREATE INDEX IF NOT EXISTS idx_stock_reservations_created ON stock_reservations(created_at DESC);
     `);
 
@@ -972,6 +988,209 @@ export async function initializeDatabase() {
       );
       await client.query(
         'CREATE INDEX IF NOT EXISTS idx_stock_reservation_pickups_user ON stock_reservation_pickups(user_id);'
+      );
+    }
+
+    // 8e. Idempotency Keys Table (Anti-duplikasi mutasi stok & pickup saat retry jaringan mobile)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS idempotency_keys (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        scope VARCHAR(64) NOT NULL,
+        idempotency_key VARCHAR(128) NOT NULL,
+        request_hash VARCHAR(64) NOT NULL,
+        status_code INT NOT NULL DEFAULT 200,
+        response_body JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMPTZ NOT NULL DEFAULT (CURRENT_TIMESTAMP + INTERVAL '7 days')
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_idempotency_user_scope_key
+        ON idempotency_keys (user_id, scope, idempotency_key);
+      CREATE INDEX IF NOT EXISTS idx_idempotency_expires
+        ON idempotency_keys (expires_at);
+    `);
+    await client.query('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP;');
+
+    // 8f. Goods Receipts (Penerimaan Barang per Nota/Truk Supplier — Issue #15)
+    //     Terpisah dari HPP/nominal hutang agar staf gudang dapat memproses penerimaan
+    //     parsial maupun penolakan barang rusak langsung di truk tanpa memotong stok rak.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS goods_receipts (
+        id UUID PRIMARY KEY,
+        receipt_code VARCHAR(50) UNIQUE NOT NULL,
+        supplier_id UUID NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+        supplier_invoice_id UUID REFERENCES supplier_invoices(id) ON DELETE SET NULL,
+        delivery_note_no VARCHAR(100),
+        purchase_order_no VARCHAR(100),
+        driver_name VARCHAR(150),
+        vehicle_plate VARCHAR(50),
+        status VARCHAR(30) DEFAULT 'PENDING' NOT NULL,
+        notes TEXT,
+        received_at TIMESTAMPTZ,
+        completed_at TIMESTAMPTZ,
+        closed_at TIMESTAMPTZ,
+        cancelled_at TIMESTAMPTZ,
+        cancel_reason TEXT,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_supplier ON goods_receipts(supplier_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_status ON goods_receipts(status);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_created ON goods_receipts(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipts_code_upper
+        ON goods_receipts (UPPER(BTRIM(receipt_code)));
+
+      CREATE TABLE IF NOT EXISTS goods_receipt_items (
+        id UUID PRIMARY KEY,
+        goods_receipt_id UUID NOT NULL REFERENCES goods_receipts(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id),
+        variant_id UUID NOT NULL REFERENCES product_variants(id),
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(12, 4) DEFAULT 1 NOT NULL,
+        qty_expected_unit NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_expected_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_received_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        qty_rejected_base NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        rejection_reason TEXT,
+        notes TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_receipt ON goods_receipt_items(goods_receipt_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_variant ON goods_receipt_items(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_items_product ON goods_receipt_items(product_id);
+
+      CREATE TABLE IF NOT EXISTS goods_receipt_events (
+        id UUID PRIMARY KEY,
+        goods_receipt_id UUID NOT NULL REFERENCES goods_receipts(id) ON DELETE CASCADE,
+        driver_name VARCHAR(150),
+        vehicle_plate VARCHAR(50),
+        delivery_note_no VARCHAR(100),
+        notes TEXT,
+        received_by VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        items JSONB NOT NULL,
+        received_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_receipt ON goods_receipt_events(goods_receipt_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_receipt_events_date ON goods_receipt_events(received_at DESC);
+    `);
+
+    // 8g. Stock Opname Sessions & Items (Sesi Opname Terstruktur, Blind Count & Approval — Issue #16)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS stock_opname_sessions (
+        id UUID PRIMARY KEY,
+        session_code VARCHAR(50) UNIQUE NOT NULL,
+        title VARCHAR(180) NOT NULL,
+        scope_type VARCHAR(30) DEFAULT 'CATEGORY' NOT NULL,
+        category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+        zone_name VARCHAR(120),
+        is_blind_count BOOLEAN DEFAULT TRUE NOT NULL,
+        status VARCHAR(30) DEFAULT 'IN_PROGRESS' NOT NULL,
+        notes TEXT,
+        approval_threshold_snapshot JSONB DEFAULT '{"abs_qty_threshold": 10, "pct_threshold": 10, "always_require_approval": false}'::jsonb NOT NULL,
+        created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        submitted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        submitted_by_name VARCHAR(100),
+        submitted_at TIMESTAMPTZ,
+        submit_notes TEXT,
+        reviewed_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_by_name VARCHAR(100),
+        reviewed_at TIMESTAMPTZ,
+        review_notes TEXT,
+        committed_at TIMESTAMPTZ,
+        cancelled_at TIMESTAMPTZ,
+        cancel_reason TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_status ON stock_opname_sessions(status);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_category ON stock_opname_sessions(category_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_created ON stock_opname_sessions(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_code_upper
+        ON stock_opname_sessions (UPPER(BTRIM(session_code)));
+
+      CREATE TABLE IF NOT EXISTS stock_opname_items (
+        id UUID PRIMARY KEY,
+        session_id UUID NOT NULL REFERENCES stock_opname_sessions(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id),
+        variant_id UUID NOT NULL REFERENCES product_variants(id),
+        system_stock_snapshot NUMERIC(12, 2) NOT NULL,
+        reserved_stock_snapshot NUMERIC(12, 2) DEFAULT 0 NOT NULL,
+        counted_qty_base NUMERIC(12, 2),
+        count_breakdown JSONB DEFAULT '[]'::jsonb NOT NULL,
+        location_note VARCHAR(120),
+        variance_qty NUMERIC(12, 2),
+        variance_pct NUMERIC(10, 2),
+        requires_approval BOOLEAN DEFAULT FALSE NOT NULL,
+        committed_previous_stock NUMERIC(12, 2),
+        committed_stock_change NUMERIC(12, 2),
+        committed_new_stock NUMERIC(12, 2),
+        stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        notes TEXT,
+        counted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        counted_by_name VARCHAR(100),
+        counted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        CONSTRAINT uq_stock_opname_session_variant UNIQUE (session_id, variant_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_session ON stock_opname_items(session_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_variant ON stock_opname_items(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_product ON stock_opname_items(product_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_approval ON stock_opname_items(session_id, requires_approval);
+    `);
+
+    // 8h. Warehouse Locations & Variant Locations (Manajemen Lokasi Rak / Zona Gudang — Issue #18)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS warehouse_locations (
+        id UUID PRIMARY KEY,
+        code VARCHAR(60) UNIQUE NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        location_type VARCHAR(30) DEFAULT 'RACK' NOT NULL,
+        zone_group VARCHAR(100),
+        description TEXT,
+        is_active BOOLEAN DEFAULT TRUE NOT NULL,
+        created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_code_upper
+        ON warehouse_locations (UPPER(BTRIM(code)));
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_active ON warehouse_locations(is_active);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_type ON warehouse_locations(location_type);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_locations_zone_group ON warehouse_locations(zone_group);
+
+      CREATE TABLE IF NOT EXISTS variant_locations (
+        id UUID PRIMARY KEY,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+        location_id UUID NOT NULL REFERENCES warehouse_locations(id) ON DELETE CASCADE,
+        is_primary BOOLEAN DEFAULT FALSE NOT NULL,
+        placement_note VARCHAR(160),
+        updated_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        updated_by_name VARCHAR(100) DEFAULT 'Admin' NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        CONSTRAINT uq_variant_location UNIQUE (variant_id, location_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_variant ON variant_locations(variant_id);
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_location ON variant_locations(location_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_variant_primary_location
+        ON variant_locations (variant_id)
+        WHERE is_primary = TRUE;
+    `);
+
+    // 8i. Tautan opsional stock_opname_sessions -> warehouse_locations (Issue #18 + #16, kompatibel PostgreSQL 9.5)
+    if (!(await columnExists(client, 'stock_opname_sessions', 'warehouse_location_id'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_sessions ADD COLUMN warehouse_location_id UUID REFERENCES warehouse_locations(id) ON DELETE SET NULL;'
+      );
+      await client.query(
+        'CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_location ON stock_opname_sessions(warehouse_location_id);'
       );
     }
 
