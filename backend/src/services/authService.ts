@@ -13,6 +13,7 @@ import {
 import { logger } from '../utils/logger.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
+import { validateShiftPin } from '../validators/notificationValidator.js';
 
 export const USER_PUBLIC_COLUMNS = `
   id, username, email, full_name, role, is_active,
@@ -623,6 +624,211 @@ export class AuthService {
       await client.query('COMMIT');
       clearGraceCacheForUser(userId);
       return buildAuthResponse(updatedUser, activeSessionId, activeRefreshRaw);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Status konfigurasi Shift PIN (Multi-Operator HP bersama — Issue #19 F1)
+   */
+  static async getShiftPinStatus(userId: string) {
+    const res = await query(
+      'SELECT quick_pin_hash IS NOT NULL AS pin_configured, quick_pin_updated_at FROM users WHERE id = $1 LIMIT 1',
+      [userId]
+    );
+    if (res.rows.length === 0) {
+      throw new AppHttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    }
+    return {
+      pin_configured: Boolean(res.rows[0].pin_configured),
+      updated_at: res.rows[0].quick_pin_updated_at
+        ? new Date(res.rows[0].quick_pin_updated_at).toISOString()
+        : null,
+    };
+  }
+
+  /**
+   * Atur atau perbarui Shift PIN 6 digit (membutuhkan verifikasi password akun saat ini).
+   */
+  static async setShiftPin(userId: string, currentPassword: string, rawPin: unknown) {
+    if (!currentPassword || typeof currentPassword !== 'string') {
+      throw new AppHttpError(
+        400,
+        'Password akun saat ini wajib diisi untuk mengatur Shift PIN.',
+        'PASSWORD_REQUIRED'
+      );
+    }
+    const pin = validateShiftPin(rawPin);
+
+    const userRes = await query(
+      'SELECT id, password_hash, is_active FROM users WHERE id = $1 LIMIT 1',
+      [userId]
+    );
+    const row = userRes.rows[0];
+    if (!row || !row.is_active) {
+      throw new AppHttpError(404, 'Akun pengguna tidak aktif atau tidak ditemukan.', 'USER_NOT_FOUND');
+    }
+
+    const valid = await verifyPassword(currentPassword, row.password_hash);
+    if (!valid) {
+      throw new AppHttpError(401, 'Password akun saat ini salah.', 'INVALID_PASSWORD');
+    }
+
+    const pinHash = await hashPassword(pin);
+    await query(
+      `UPDATE users
+       SET quick_pin_hash = $2,
+           quick_pin_updated_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [userId, pinHash]
+    );
+
+    return {
+      pin_configured: true,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Nonaktifkan / hapus Shift PIN akun sendiri.
+   */
+  static async removeShiftPin(userId: string, currentPassword: string) {
+    if (!currentPassword || typeof currentPassword !== 'string') {
+      throw new AppHttpError(
+        400,
+        'Password akun saat ini wajib diisi untuk menonaktifkan Shift PIN.',
+        'PASSWORD_REQUIRED'
+      );
+    }
+
+    const userRes = await query(
+      'SELECT id, password_hash FROM users WHERE id = $1 LIMIT 1',
+      [userId]
+    );
+    const row = userRes.rows[0];
+    if (!row) {
+      throw new AppHttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    }
+
+    const valid = await verifyPassword(currentPassword, row.password_hash);
+    if (!valid) {
+      throw new AppHttpError(401, 'Password akun saat ini salah.', 'INVALID_PASSWORD');
+    }
+
+    await query(
+      `UPDATE users
+       SET quick_pin_hash = NULL,
+           quick_pin_updated_at = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [userId]
+    );
+
+    return { pin_configured: false, updated_at: null };
+  }
+
+  /**
+   * Daftar operator aktif yang telah mengaktifkan Shift PIN untuk layar Ganti Operator pada HP bersama.
+   */
+  static async listShiftOperators() {
+    const res = await query(
+      `SELECT id, username, full_name, role
+       FROM users
+       WHERE is_active = TRUE
+         AND quick_pin_hash IS NOT NULL
+       ORDER BY full_name ASC, username ASC`
+    );
+    return res.rows.map((r: any) => ({
+      id: r.id,
+      username: r.username,
+      full_name: r.full_name,
+      role: r.role as UserRole,
+    }));
+  }
+
+  /**
+   * Ganti operator aktif pada perangkat gudang bersama menggunakan username + Shift PIN 6 digit.
+   */
+  static async switchOperatorByPin(
+    username: string,
+    rawPin: unknown,
+    meta: { userAgent?: string; ipAddress?: string; previousSessionId?: string }
+  ): Promise<AuthTokensResponse> {
+    const normalized = typeof username === 'string' ? username.trim().toLowerCase() : '';
+    if (!normalized) {
+      throw new AppHttpError(400, 'Username operator tujuan wajib dipilih.', 'INVALID_INPUT');
+    }
+    const pin = validateShiftPin(rawPin);
+
+    const userRes = await query(
+      `SELECT ${USER_PUBLIC_COLUMNS}, password_hash, token_version, quick_pin_hash
+       FROM users
+       WHERE LOWER(username) = $1
+       LIMIT 1`,
+      [normalized]
+    );
+
+    const userRow = userRes.rows[0] as (UserRow & { quick_pin_hash: string | null }) | undefined;
+    if (!userRow || !userRow.is_active || !userRow.quick_pin_hash) {
+      await verifyPassword(pin, DUMMY_SCRYPT_HASH);
+      throw new AppHttpError(
+        401,
+        'Operator tidak valid atau belum mengaktifkan Shift PIN.',
+        'INVALID_SHIFT_PIN'
+      );
+    }
+
+    const pinValid = await verifyPassword(pin, userRow.quick_pin_hash);
+    if (!pinValid) {
+      throw new AppHttpError(401, 'Shift PIN salah. Silakan coba lagi.', 'INVALID_SHIFT_PIN');
+    }
+
+    const sessionId = generateUUIDv7();
+    const { rawToken, tokenHash } = generateRefreshToken(sessionId);
+    const expiresAt = refreshExpiresAt();
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      if (meta.previousSessionId) {
+        await client.query(
+          `UPDATE user_sessions
+           SET revoked_at = CURRENT_TIMESTAMP,
+               previous_refresh_token_hash = NULL,
+               rotated_at = NULL
+           WHERE id = $1 AND revoked_at IS NULL`,
+          [meta.previousSessionId]
+        );
+        clearGraceCacheForSession(meta.previousSessionId);
+      }
+
+      await client.query(
+        `INSERT INTO user_sessions (
+           id, user_id, refresh_token_hash, user_agent, ip_address, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          sessionId,
+          userRow.id,
+          tokenHash,
+          meta.userAgent ? meta.userAgent.slice(0, 255) : null,
+          meta.ipAddress ? meta.ipAddress.slice(0, 64) : null,
+          expiresAt,
+        ]
+      );
+
+      await client.query(
+        'UPDATE users SET last_login_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+        [userRow.id]
+      );
+
+      await client.query('COMMIT');
+      return buildAuthResponse(userRow, sessionId, rawToken);
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;

@@ -21,6 +21,11 @@ import {
 } from '../services/apiClient';
 import { preferencesStore } from '../storage/preferences';
 import { MAX_PIN_ATTEMPTS, quickPinManager } from '../utils/quickPin';
+import {
+  registerDeviceForPushNotifications,
+  unregisterDevicePushToken,
+  type PushRegistrationState,
+} from '../utils/pushNotifications';
 import { hasAnyPermission, hasPermission } from '../utils/rbac';
 import type { AuthSessionPayload, AuthUser, Permission } from '../types';
 
@@ -35,7 +40,10 @@ interface AuthContextValue {
   biometricEnabled: boolean;
   biometricSupported: boolean;
   failedPinAttempts: number;
+  pushRegistration: PushRegistrationState | null;
   login: (identifier: string, password: string) => Promise<AuthSessionPayload>;
+  switchOperatorWithPin: (username: string, pin: string) => Promise<AuthSessionPayload>;
+  refreshPushRegistration: () => Promise<PushRegistrationState>;
   logout: (options?: { allDevices?: boolean }) => Promise<void>;
   retryHydration: () => Promise<void>;
   lockSession: () => void;
@@ -63,6 +71,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [biometricSupported, setBiometricSupported] = useState<boolean>(false);
   const [failedPinAttempts, setFailedPinAttempts] = useState<number>(0);
+  const [pushRegistration, setPushRegistration] = useState<PushRegistrationState | null>(null);
 
   const backgroundTimestampRef = useRef<number | null>(null);
   const appStateRef = useRef<AppStateStatus>((AppState.currentState as AppStateStatus) || 'active');
@@ -195,6 +204,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.remove();
   }, [user, pinEnabled, biometricEnabled]);
 
+  const refreshPushRegistration = useCallback(async (): Promise<PushRegistrationState> => {
+    const res = await registerDeviceForPushNotifications();
+    setPushRegistration(res);
+    return res;
+  }, []);
+
+  // Otomatis daftarkan Expo Push Token saat user terautentikasi
+  useEffect(() => {
+    if (!user?.id) {
+      setPushRegistration(null);
+      return;
+    }
+    void refreshPushRegistration();
+  }, [user?.id, refreshPushRegistration]);
+
   const login = useCallback(
     async (identifier: string, password: string) => {
       const session = await mobileApi.login(identifier.trim(), password);
@@ -204,9 +228,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [applySession]
   );
 
+  const switchOperatorWithPin = useCallback(
+    async (username: string, pin: string) => {
+      const session = await mobileApi.switchOperatorByPin(username.trim(), pin);
+      await applySession(session);
+      return session;
+    },
+    [applySession]
+  );
+
   const logout = useCallback(
     async (options?: { allDevices?: boolean }) => {
       try {
+        await unregisterDevicePushToken();
         const token = await getAccessToken();
         if (token) {
           if (options?.allDevices) {
@@ -218,6 +252,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // Best-effort revocation; selalu bersihkan sesi lokal
       } finally {
+        setPushRegistration(null);
         await resetLocalSession();
       }
     },
@@ -337,7 +372,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       biometricEnabled,
       biometricSupported,
       failedPinAttempts,
+      pushRegistration,
       login,
+      switchOperatorWithPin,
+      refreshPushRegistration,
       logout,
       retryHydration: hydrateSession,
       lockSession,
@@ -359,7 +397,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       biometricEnabled,
       biometricSupported,
       failedPinAttempts,
+      pushRegistration,
       login,
+      switchOperatorWithPin,
+      refreshPushRegistration,
       logout,
       hydrateSession,
       lockSession,

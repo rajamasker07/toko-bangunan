@@ -8,6 +8,7 @@ import {
   ApiError,
   buildGoodsReceiptsQueryString,
   buildMovementsQueryString,
+  buildNotificationsQueryString,
   buildOpnameSessionsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
@@ -45,6 +46,12 @@ import {
   buildSafeLocationPdfFilename,
   getLocationTypeLabel,
 } from '../utils/locationLabelPdf';
+import {
+  buildAndroidAlertChannelConfig,
+  isValidExpoPushTokenFormat,
+  resolveNotificationRoute,
+  sanitizePushRegistrationError,
+} from '../utils/pushNotifications';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -559,7 +566,59 @@ async function runTests() {
   assert.ok(locHtml.includes('Rak Pipa &lt;Utama&gt;'), 'Nama lokasi pada PDF wajib ter-escape HTML');
   console.log('   ✓ Deep link QR lokasi, query builder & template label PDF (HTML-safe) akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16 & #18) LULUS 100%!');
+  // 13. Uji Push Notification Token Validator, Deep-Link Route Resolver & Query Builder (Issue #19)
+  console.log('13. Menguji push token format, deep-link notifikasi & query builder (Issue #19)...');
+  assert.equal(isValidExpoPushTokenFormat('ExponentPushToken[abc123XYZ_-98765]'), true);
+  assert.equal(isValidExpoPushTokenFormat('ExpoPushToken[deviceToken_12345678]'), true);
+  assert.equal(isValidExpoPushTokenFormat('not-a-valid-token'), false);
+
+  assert.equal(
+    resolveNotificationRoute('udsahabat://v/01950f00-1111-7222-8333-444455556666'),
+    '/v/01950f00-1111-7222-8333-444455556666'
+  );
+  assert.equal(
+    resolveNotificationRoute('udsahabat://r/TTP-20261130-ABCD'),
+    '/r/TTP-20261130-ABCD'
+  );
+  assert.equal(resolveNotificationRoute('/opname/01950f00-aaaa'), '/opname/01950f00-aaaa');
+  assert.equal(
+    resolveNotificationRoute(null, { reservation_code: 'ttp-20261130-wxyz' }),
+    '/r/TTP-20261130-WXYZ'
+  );
+
+  const notifQs = buildNotificationsQueryString({
+    category: 'STOCK',
+    unreadOnly: true,
+    limit: 30,
+    offset: 10,
+  });
+  assert.ok(
+    notifQs.includes('category=STOCK') &&
+      notifQs.includes('unreadOnly=true') &&
+      notifQs.includes('limit=30') &&
+      notifQs.includes('offset=10')
+  );
+  assert.equal(buildNotificationsQueryString({ category: 'ALL' }), '');
+
+  const channelCfg = buildAndroidAlertChannelConfig();
+  assert.equal(channelCfg.importance, 6, 'AndroidImportance.HIGH wajib bernilai enum 6');
+  assert.equal('sound' in channelCfg, false, 'Channel Android tidak boleh mengirim sound: default tanpa audioAttributes');
+  assert.equal(channelCfg.lightColor, '#FFD97706');
+
+  const sanitizedNpe = sanitizePushRegistrationError(
+    new Error(
+      "Call to function 'ExpoNotificationChannelManager.setNotificationChannelAsync' has been rejected. Caused by: java.lang.NullPointerException"
+    )
+  );
+  assert.equal(sanitizedNpe.status, 'expo-go-fallback');
+  assert.equal(
+    /NullPointerException|ExpoNotificationChannelManager/.test(sanitizedNpe.message),
+    false,
+    'Pesan error ke pengguna tidak boleh membocorkan stacktrace Java mentah'
+  );
+  console.log('   ✓ Validator Expo Push token, deep-link notifikasi, channel config & sanitasi error akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #18 & #19) LULUS 100%!');
 }
 
 runTests().catch((err) => {

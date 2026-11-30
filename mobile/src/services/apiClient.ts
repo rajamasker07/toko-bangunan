@@ -21,16 +21,26 @@ import type {
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
   MoveVariantLocationRequest,
+  NotificationListFilters,
+  NotificationListResponse,
+  NotificationPreferencesPayload,
+  NotificationUnreadCountPayload,
   OpnameApprovalConfig,
   PickupReservationRequest,
   ProductListFilters,
   ReceiveGoodsReceiptRequest,
   RecordOpnameItemCountRequest,
+  RegisterPushTokenRequest,
+  RegisteredPushTokenItem,
   RejectStockOpnameRequest,
   ReservationAlertStats,
   ReservationDetailPayload,
   ReservationListFilters,
   ReservationListResponse,
+  RunNotificationCheckResponse,
+  SendTestNotificationResponse,
+  ShiftOperatorItem,
+  ShiftPinStatusPayload,
   StockMovementsFilters,
   StockMovementsListResponse,
   StockOpnameDashboardSummary,
@@ -42,6 +52,7 @@ import type {
   SupplierSalesItem,
   SyncVariantLocationsRequest,
   SystemVersionPayload,
+  UpdateNotificationPreferencesRequest,
   UpdateVariantRequest,
   UpdateVariantResponse,
   UpdateWarehouseLocationRequest,
@@ -560,6 +571,25 @@ export function buildWarehouseLocationsQueryString(
   return qs ? `?${qs}` : '';
 }
 
+export function buildNotificationsQueryString(filters?: NotificationListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.category && filters.category !== 'ALL') {
+    params.set('category', filters.category);
+  }
+  if (filters.unreadOnly) {
+    params.set('unreadOnly', 'true');
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -909,4 +939,83 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #19: Push Notifications, In-App Alert Inbox & Multi-Operator Shift PIN
+  getNotifications: (filters?: NotificationListFilters) =>
+    fetchJson<NotificationListResponse>(
+      `/notifications${buildNotificationsQueryString(filters)}`
+    ),
+
+  getNotificationUnreadCount: () =>
+    fetchJson<NotificationUnreadCountPayload>('/notifications/unread-count'),
+
+  markNotificationAsRead: (notificationId: string) =>
+    fetchJson<{ id: string; read_at: string }>(
+      `/notifications/${encodeURIComponent(notificationId.trim())}/read`,
+      { method: 'PATCH' }
+    ),
+
+  markAllNotificationsAsRead: () =>
+    fetchJson<{ marked_count: number }>('/notifications/read-all', {
+      method: 'POST',
+    }),
+
+  getPushTokens: () => fetchJson<RegisteredPushTokenItem[]>('/notifications/tokens'),
+
+  registerPushToken: (payload: RegisterPushTokenRequest) =>
+    fetchJson<RegisteredPushTokenItem>('/notifications/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokePushToken: (expoPushToken: string) =>
+    fetchJson<{ revoked: boolean; expo_push_token: string }>('/notifications/tokens', {
+      method: 'DELETE',
+      body: JSON.stringify({ expo_push_token: expoPushToken }),
+    }),
+
+  getNotificationPreferences: () =>
+    fetchJson<NotificationPreferencesPayload>('/notifications/preferences'),
+
+  updateNotificationPreferences: (payload: UpdateNotificationPreferencesRequest) =>
+    fetchJson<NotificationPreferencesPayload>('/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  sendTestNotification: () =>
+    fetchJson<SendTestNotificationResponse>('/notifications/test', {
+      method: 'POST',
+    }),
+
+  runNotificationAlertCheck: (options?: {
+    ignore_quiet_hours?: boolean;
+    force_cooldown?: boolean;
+  }) =>
+    fetchJson<RunNotificationCheckResponse>('/notifications/run-check', {
+      method: 'POST',
+      body: JSON.stringify(options || { ignore_quiet_hours: true }),
+    }),
+
+  getShiftPinStatus: () => fetchJson<ShiftPinStatusPayload>('/auth/pin'),
+
+  setShiftPin: (currentPassword: string, pin: string) =>
+    fetchJson<ShiftPinStatusPayload>('/auth/pin', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password: currentPassword, pin }),
+    }),
+
+  removeShiftPin: (currentPassword: string) =>
+    fetchJson<ShiftPinStatusPayload>('/auth/pin', {
+      method: 'DELETE',
+      body: JSON.stringify({ current_password: currentPassword }),
+    }),
+
+  listShiftOperators: () => fetchJson<ShiftOperatorItem[]>('/auth/shift-operators'),
+
+  switchOperatorByPin: (username: string, pin: string) =>
+    fetchJson<AuthSessionPayload>('/auth/switch-operator', {
+      method: 'POST',
+      body: JSON.stringify({ username, pin }),
+    }),
 };

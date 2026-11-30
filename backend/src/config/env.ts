@@ -60,6 +60,8 @@ function resolveCorsOrigins(): string[] {
 }
 
 const refreshDaysRaw = Number(process.env.JWT_REFRESH_TTL_DAYS || 7);
+const pushIntervalRaw = Number(process.env.PUSH_SCHEDULER_INTERVAL_MINUTES || 15);
+const pushCooldownRaw = Number(process.env.PUSH_ALERT_COOLDOWN_HOURS || 6);
 
 function resolveRefreshGraceWindowSeconds(): number {
   const raw = process.env.JWT_REFRESH_GRACE_WINDOW_SECONDS?.trim().toLowerCase();
@@ -78,6 +80,18 @@ export const env = {
   jwtRefreshTtlDays: Number.isFinite(refreshDaysRaw) && refreshDaysRaw > 0 ? refreshDaysRaw : 7,
   jwtRefreshGraceWindowSeconds: resolveRefreshGraceWindowSeconds(),
   corsOrigins: resolveCorsOrigins(),
+  pushNotifications: {
+    schedulerEnabled: process.env.PUSH_SCHEDULER_ENABLED !== 'false',
+    intervalMinutes:
+      Number.isFinite(pushIntervalRaw) && pushIntervalRaw >= 1
+        ? Math.min(Math.floor(pushIntervalRaw), 1440)
+        : 15,
+    cooldownHours:
+      Number.isFinite(pushCooldownRaw) && pushCooldownRaw >= 1
+        ? Math.min(Math.floor(pushCooldownRaw), 168)
+        : 6,
+    expoAccessToken: process.env.EXPO_ACCESS_TOKEN?.trim() || null,
+  },
   bootstrapOwner: {
     username: (process.env.BOOTSTRAP_OWNER_USERNAME || 'owner').trim().toLowerCase(),
     fullName: (process.env.BOOTSTRAP_OWNER_NAME || 'Pemilik Toko').trim(),
