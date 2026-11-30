@@ -5,6 +5,7 @@ import type {
   AdjustStockRequest,
   AdjustStockResponse,
   ApproveStockOpnameRequest,
+  AssignVariantToLocationRequest,
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
@@ -13,11 +14,13 @@ import type {
   CategoryTreeNode,
   CreateGoodsReceiptRequest,
   CreateStockOpnameSessionRequest,
+  CreateWarehouseLocationRequest,
   DashboardSummaryPayload,
   GoodsReceiptDetailPayload,
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
+  MoveVariantLocationRequest,
   OpnameApprovalConfig,
   PickupReservationRequest,
   ProductListFilters,
@@ -37,10 +40,17 @@ import type {
   SubmitStockOpnameRequest,
   SupplierOptionItem,
   SupplierSalesItem,
+  SyncVariantLocationsRequest,
   SystemVersionPayload,
   UpdateVariantRequest,
   UpdateVariantResponse,
+  UpdateWarehouseLocationRequest,
   VariantDetailPayload,
+  VariantLocationsResponse,
+  WarehouseLocationDetail,
+  WarehouseLocationListFilters,
+  WarehouseLocationListResponse,
+  WarehouseLocationSummaryStats,
 } from '../types';
 
 const SESSION_ERROR_CODES = new Set([
@@ -522,6 +532,34 @@ export function buildOpnameSessionsQueryString(filters?: StockOpnameListFilters)
   return qs ? `?${qs}` : '';
 }
 
+export function buildWarehouseLocationsQueryString(
+  filters?: WarehouseLocationListFilters
+): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  const q = filters.search?.trim();
+  if (q) {
+    params.set('search', q);
+  }
+  if (filters.locationType && filters.locationType !== 'ALL') {
+    params.set('locationType', filters.locationType);
+  }
+  if (filters.zoneGroup && filters.zoneGroup.trim()) {
+    params.set('zoneGroup', filters.zoneGroup.trim());
+  }
+  if (typeof filters.isActive === 'boolean') {
+    params.set('isActive', String(filters.isActive));
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -781,6 +819,94 @@ export const mobileApi = {
       {
         method: 'POST',
         body: JSON.stringify({ cancel_reason: cancelReason }),
+      }
+    ),
+
+  // Issue #18: Manajemen Lokasi Rak / Zona Gudang (Relasi Many-to-Many & Scan QR Lokasi)
+  getWarehouseLocationsSummary: () =>
+    fetchJson<WarehouseLocationSummaryStats>('/warehouse-locations/summary'),
+
+  getWarehouseLocations: (filters?: WarehouseLocationListFilters) =>
+    fetchJson<WarehouseLocationListResponse>(
+      `/warehouse-locations${buildWarehouseLocationsQueryString(filters)}`
+    ),
+
+  getWarehouseLocationById: (idOrCode: string, search?: string) => {
+    const q = search?.trim();
+    const qs = q ? `?search=${encodeURIComponent(q)}` : '';
+    return fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}${qs}`
+    );
+  },
+
+  createWarehouseLocation: (payload: CreateWarehouseLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>('/warehouse-locations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateWarehouseLocation: (idOrCode: string, payload: UpdateWarehouseLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  toggleWarehouseLocationStatus: (idOrCode: string) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/toggle-status`,
+      {
+        method: 'PATCH',
+      }
+    ),
+
+  deleteWarehouseLocation: (idOrCode: string, force = false) =>
+    fetchJson<{ id: string; code: string; deleted: boolean }>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}${force ? '?force=true' : ''}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  assignVariantToLocation: (idOrCode: string, payload: AssignVariantToLocationRequest) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/variants`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  unassignVariantFromLocation: (idOrCode: string, variantId: string) =>
+    fetchJson<WarehouseLocationDetail>(
+      `/warehouse-locations/${encodeURIComponent(idOrCode.trim())}/variants/${encodeURIComponent(variantId.trim())}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  getVariantLocations: (variantId: string) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations`
+    ),
+
+  syncVariantLocations: (variantId: string, payload: SyncVariantLocationsRequest) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  moveVariantLocation: (variantId: string, payload: MoveVariantLocationRequest) =>
+    fetchJson<VariantLocationsResponse>(
+      `/variants/${encodeURIComponent(variantId.trim())}/locations/move`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       }
     ),
 };

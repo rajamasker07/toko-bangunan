@@ -155,7 +155,8 @@ export default function OmniSearchAndScanScreen() {
         return;
       }
 
-      // 2. Lookup barcode kemasan langsung ke endpoint instan Issue #11
+      // 2. Lookup barcode kemasan langsung ke endpoint instan Issue #11,
+      //    dengan fallback otomatis ke kode lokasi rak/zona (Issue #18) bila teks polos adalah kode rak.
       setBarcodeLoading(true);
       try {
         const res = await mobileApi.getProductByBarcode(trimmed);
@@ -167,12 +168,24 @@ export default function OmniSearchAndScanScreen() {
         }
         setAmbiguousResult(res);
       } catch (err: any) {
+        if (err?.status === 404 && /^[A-Za-z0-9][A-Za-z0-9_-]{1,59}$/.test(trimmed)) {
+          try {
+            const loc = await mobileApi.getWarehouseLocationById(trimmed.toUpperCase());
+            if (loc?.id) {
+              await triggerFieldFeedback('success');
+              router.push(`/locations/${encodeURIComponent(loc.code)}` as any);
+              return;
+            }
+          } catch {
+            // lanjutkan ke pesan barcode tidak ditemukan
+          }
+        }
         await triggerFieldFeedback('error');
         setScanBanner({
           kind: 'error',
           text:
             err?.message ||
-            `Barcode "${trimmed}" tidak ditemukan di katalog. Coba cari dengan Omni-Search.`,
+            `Barcode atau kode lokasi "${trimmed}" tidak ditemukan. Coba cari dengan Omni-Search.`,
           fallbackQuery: trimmed,
         });
       } finally {

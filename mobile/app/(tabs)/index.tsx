@@ -79,6 +79,16 @@ export default function HomeDashboardScreen() {
     enabled: canReadMovements,
   });
 
+  const {
+    data: locationSummary,
+    isFetching: locationFetching,
+    refetch: refetchLocationSummary,
+  } = useQuery({
+    queryKey: ['warehouse-locations-summary'],
+    queryFn: () => mobileApi.getWarehouseLocationsSummary(),
+    enabled: canReadMovements,
+  });
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -89,6 +99,7 @@ export default function HomeDashboardScreen() {
     if (canReadMovements) {
       void refetchGrSummary();
       void refetchOpnameSummary();
+      void refetchLocationSummary();
     }
   };
 
@@ -114,7 +125,12 @@ export default function HomeDashboardScreen() {
       refreshControl={
         <RefreshControl
           refreshing={
-            (summaryFetching || alertsFetching || grFetching || opnameFetching) && !summaryLoading
+            (summaryFetching ||
+              alertsFetching ||
+              grFetching ||
+              opnameFetching ||
+              locationFetching) &&
+            !summaryLoading
           }
           onRefresh={handleRefresh}
           tintColor={colors.primary}
@@ -442,6 +458,19 @@ export default function HomeDashboardScreen() {
                   }
                 />
               }
+            />
+          ) : null}
+          {canReadMovements ? (
+            <FieldButton
+              label={
+                (locationSummary?.active_locations_count ?? 0) > 0
+                  ? `Lokasi Rak / Zona (${locationSummary?.active_locations_count} Aktif)`
+                  : 'Lokasi Rak / Zona Gudang'
+              }
+              variant="secondary"
+              compact
+              onPress={() => router.push('/locations' as any)}
+              icon={<Ionicons name="location-outline" size={18} color={colors.text} />}
             />
           ) : null}
           {canReadMovements ? (

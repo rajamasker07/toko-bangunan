@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -23,6 +24,7 @@ import {
   type StockOperationTab,
 } from '../../src/components/operations/StockOperationModal';
 import { QuickBindBarcodeModal } from '../../src/components/operations/QuickBindBarcodeModal';
+import { VariantLocationsModal } from '../../src/components/operations/VariantLocationsModal';
 import { SupplierSalesSheet } from '../../src/components/operations/SupplierSalesSheet';
 import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
 import { FieldButton } from '../../src/components/ui/FieldButton';
@@ -35,7 +37,7 @@ import { RADII } from '../../src/theme/tokens';
 export default function VariantDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { can } = useAuth();
+  const { can, canAny } = useAuth();
   const { colors } = useAppTheme();
 
   const [calcBaseQty, setCalcBaseQty] = useState<number>(1);
@@ -43,6 +45,7 @@ export default function VariantDetailScreen() {
   const [stockModalTab, setStockModalTab] = useState<StockOperationTab>('inbound');
   const [salesSheetOpen, setSalesSheetOpen] = useState(false);
   const [bindBarcodeOpen, setBindBarcodeOpen] = useState(false);
+  const [locationsModalOpen, setLocationsModalOpen] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   useWarehouseKeepAwake('variant-detail-screen', true);
@@ -263,6 +266,86 @@ export default function VariantDetailScreen() {
               ))}
             </View>
           ) : null}
+        </View>
+
+        {/* 2b. Lokasi Rak / Zona Gudang (Relasi Many-to-Many — Issue #18) */}
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.locationHeaderRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="location-outline" size={18} color={colors.primary} />
+              <Text style={[styles.locationSectionTitle, { color: colors.text }]}>
+                Lokasi Rak / Zona Gudang
+              </Text>
+            </View>
+            {canAny(['stock:adjust', 'products:update', 'master:write']) ? (
+              <Pressable
+                onPress={() => setLocationsModalOpen(true)}
+                style={[
+                  styles.locationEditBtn,
+                  { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder },
+                ]}
+              >
+                <Ionicons name="swap-horizontal-outline" size={14} color={colors.primary} />
+                <Text style={[styles.locationEditBtnText, { color: colors.primary }]}>
+                  Atur / Pindah
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {data.locations && data.locations.length > 0 ? (
+            <View style={styles.locationChipsWrap}>
+              {data.locations.map((loc) => (
+                <Pressable
+                  key={loc.location_id}
+                  onPress={() => router.push(`/locations/${encodeURIComponent(loc.code)}` as any)}
+                  style={[
+                    styles.locationChip,
+                    {
+                      backgroundColor: loc.is_primary ? colors.primarySoft : colors.surfaceAlt,
+                      borderColor: loc.is_primary ? colors.primaryBorder : colors.border,
+                      borderWidth: colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    {loc.is_primary ? (
+                      <Ionicons name="star" size={12} color={colors.primary} />
+                    ) : (
+                      <Ionicons name="location" size={12} color={colors.textSecondary} />
+                    )}
+                    <Text
+                      style={[
+                        styles.locationChipCode,
+                        { color: loc.is_primary ? colors.primary : colors.text },
+                      ]}
+                    >
+                      {loc.code}
+                    </Text>
+                    <Ionicons name="chevron-forward" size={13} color={colors.textMuted} />
+                  </View>
+                  <Text style={[styles.locationChipSub, { color: colors.textSecondary }]}>
+                    {loc.name}
+                    {loc.placement_note ? ` • ${loc.placement_note}` : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : (
+            <Text style={[styles.muted, { color: colors.textMuted }]}>
+              Belum ditandai ke rak atau zona mana pun. Ketuk &ldquo;Atur / Pindah&rdquo; untuk
+              memetakan posisi barang.
+            </Text>
+          )}
         </View>
 
         {/* 2. Stock 3 KPI Cards: Fisik / Ditahan / Bebas Jual */}
@@ -539,6 +622,24 @@ export default function VariantDetailScreen() {
           }}
         />
       ) : null}
+
+      {canAny(['stock:adjust', 'products:update', 'master:write']) ? (
+        <VariantLocationsModal
+          visible={locationsModalOpen}
+          variantId={data.id}
+          variantTitle={`${data.product.name} — ${data.variant_name}`}
+          currentLocations={data.locations || []}
+          onClose={() => setLocationsModalOpen(false)}
+          onSaved={(updatedLocs) => {
+            setSuccessToast(
+              updatedLocs.length > 0
+                ? `Lokasi varian diperbarui (${updatedLocs.map((l) => l.code).join(', ')}).`
+                : 'Semua penandaan lokasi varian telah dilepas.'
+            );
+            void refetch();
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -560,6 +661,33 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: RADII.lg,
   },
+  locationHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  locationSectionTitle: { fontSize: 14, fontWeight: '800' },
+  locationEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  locationEditBtnText: { fontSize: 12, fontWeight: '800' },
+  locationChipsWrap: { gap: 8 },
+  locationChip: {
+    borderRadius: RADII.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 2,
+  },
+  locationChipCode: { fontSize: 14, fontWeight: '900' },
+  locationChipSub: { fontSize: 12 },
   toastText: {
     flex: 1,
     fontSize: 13,

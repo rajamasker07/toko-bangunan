@@ -604,12 +604,30 @@ export class StockOpnameService {
       }
 
       // Resolusi daftar varian target sesuai scope_type
+      let resolvedZoneName = input.zone_name ?? null;
+      let resolvedLocationId = input.warehouse_location_id ?? null;
+
       let variantRows: Array<{
         variant_id: string;
         product_id: string;
         current_stock: string | number;
         reserved_stock: string | number;
+        placement_note?: string | null;
       }> = [];
+
+      if (resolvedLocationId) {
+        const locRes = await client.query(
+          'SELECT id, code, name FROM warehouse_locations WHERE id = $1 LIMIT 1',
+          [resolvedLocationId]
+        );
+        if (locRes.rows.length === 0) {
+          throw new AppHttpError(404, 'Lokasi rak/zona yang dipilih tidak ditemukan.', 'LOCATION_NOT_FOUND');
+        }
+        const locRow = locRes.rows[0];
+        if (!resolvedZoneName) {
+          resolvedZoneName = `${locRow.code} — ${locRow.name}`.slice(0, 120);
+        }
+      }
 
       if (input.scope_type === 'CATEGORY') {
         const res = await client.query(
@@ -665,7 +683,26 @@ export class StockOpnameService {
           );
         }
       } else if (input.scope_type === 'ZONE') {
-        if (input.variant_ids.length > 0) {
+        if (resolvedLocationId && input.variant_ids.length === 0) {
+          const res = await client.query(
+            `SELECT
+               pv.id AS variant_id,
+               pv.product_id,
+               pv.current_stock,
+               pv.reserved_stock,
+               vl.placement_note
+             FROM variant_locations vl
+             JOIN product_variants pv ON pv.id = vl.variant_id
+             JOIN products p ON p.id = pv.product_id
+             WHERE vl.location_id = $1
+               AND p.is_active = TRUE
+               AND pv.is_active = TRUE
+             ORDER BY vl.is_primary DESC, p.name ASC, pv.variant_name ASC
+             LIMIT $2`,
+            [resolvedLocationId, input.max_items]
+          );
+          variantRows = res.rows;
+        } else if (input.variant_ids.length > 0) {
           const res = await client.query(
             `SELECT
                pv.id AS variant_id,
@@ -736,7 +773,7 @@ export class StockOpnameService {
         input.scope_type === 'CATEGORY'
           ? `Opname Kategori ${categoryName}`
           : input.scope_type === 'ZONE'
-            ? `Opname Zona ${input.zone_name}`
+            ? `Opname Zona ${resolvedZoneName}`
             : input.scope_type === 'LOW_STOCK'
               ? 'Opname Stok Menipis / Habis'
               : 'Opname Pilihan Manual';
@@ -747,13 +784,13 @@ export class StockOpnameService {
 
       await client.query(
         `INSERT INTO stock_opname_sessions (
-           id, session_code, title, scope_type, category_id, zone_name,
+           id, session_code, title, scope_type, category_id, warehouse_location_id, zone_name,
            is_blind_count, status, notes, approval_threshold_snapshot,
            created_by_user_id, created_by_name
          ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, 'IN_PROGRESS', $8, $9::jsonb,
-           $10, $11
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, 'IN_PROGRESS', $9, $10::jsonb,
+           $11, $12
          )`,
         [
           sessionId,
@@ -761,7 +798,8 @@ export class StockOpnameService {
           finalTitle,
           input.scope_type,
           input.category_id ?? null,
-          input.zone_name ?? null,
+          resolvedLocationId,
+          resolvedZoneName,
           input.is_blind_count,
           input.notes ?? null,
           JSON.stringify(config),
@@ -774,8 +812,8 @@ export class StockOpnameService {
         await client.query(
           `INSERT INTO stock_opname_items (
              id, session_id, product_id, variant_id,
-             system_stock_snapshot, reserved_stock_snapshot
-           ) VALUES ($1, $2, $3, $4, $5, $6)
+             system_stock_snapshot, reserved_stock_snapshot, location_note
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (session_id, variant_id) DO NOTHING`,
           [
             generateUUIDv7(),
@@ -784,6 +822,7 @@ export class StockOpnameService {
             vr.variant_id,
             roundStockQty(Number(vr.current_stock || 0)),
             roundStockQty(Number(vr.reserved_stock || 0)),
+            vr.placement_note ? String(vr.placement_note).slice(0, 120) : null,
           ]
         );
       }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { addQty, clampQty, parseDecimal, roundQty } from '../utils/decimal';
-import { parseWarehouseDeepLink } from '../utils/deepLink';
+import { buildLocationQrPayload, parseWarehouseDeepLink } from '../utils/deepLink';
 import { canApproveOpname, hasPermission } from '../utils/rbac';
 import { setSecureStorageBackendForTest } from '../storage/secureStorage';
 import { quickPinManager } from '../utils/quickPin';
@@ -11,6 +11,7 @@ import {
   buildOpnameSessionsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
+  buildWarehouseLocationsQueryString,
   fetchJson,
   getAccessToken,
   getRefreshToken,
@@ -39,6 +40,11 @@ import {
   buildSafeReceiptPdfFilename,
   escapeHtml,
 } from '../utils/pickupReceiptPdf';
+import {
+  buildLocationLabelHtml,
+  buildSafeLocationPdfFilename,
+  getLocationTypeLabel,
+} from '../utils/locationLabelPdf';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -496,7 +502,64 @@ async function runTests() {
   assert.equal(buildOpnameSessionsQueryString({ status: 'ALL', scopeType: 'ALL' }), '');
   console.log('   ✓ Query builder Stock Opname, RBAC approver & idempotency key opname akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15 & #16) LULUS 100%!');
+  // 12. Uji Deep Link QR Lokasi, Query Builder Lokasi & Template Label PDF (Issue #18)
+  console.log('12. Menguji deep link QR lokasi, query builder & template label PDF (Issue #18)...');
+  assert.equal(buildLocationQrPayload('rak-pipa-b1'), 'udsahabat://l/RAK-PIPA-B1');
+  const parsedLoc1 = parseWarehouseDeepLink('udsahabat://l/rak-pipa-b1');
+  assert.deepEqual(parsedLoc1, {
+    type: 'location',
+    code: 'RAK-PIPA-B1',
+    route: '/locations/RAK-PIPA-B1',
+  });
+  const parsedLoc2 = parseWarehouseDeepLink('bangunjaya://loc/zona-pasir');
+  assert.deepEqual(parsedLoc2, {
+    type: 'location',
+    code: 'ZONA-PASIR',
+    route: '/locations/ZONA-PASIR',
+  });
+
+  const locQs = buildWarehouseLocationsQueryString({
+    search: 'pipa',
+    locationType: 'RACK',
+    zoneGroup: 'Gudang Depan',
+    isActive: true,
+    limit: 50,
+    offset: 0,
+  });
+  assert.ok(
+    locQs.includes('search=pipa') &&
+      locQs.includes('locationType=RACK') &&
+      locQs.includes('isActive=true') &&
+      locQs.includes('limit=50')
+  );
+  assert.equal(buildWarehouseLocationsQueryString({ locationType: 'ALL' }), '');
+
+  assert.equal(getLocationTypeLabel('YARD'), 'Area Curah / Yard');
+  assert.equal(buildSafeLocationPdfFilename('RAK PIPA/B1'), 'Label-Lokasi-RAK-PIPA-B1.pdf');
+  const locHtml = buildLocationLabelHtml({
+    id: 'loc-1',
+    code: 'RAK-PIPA-B1',
+    name: 'Rak Pipa <Utama>',
+    location_type: 'RACK',
+    zone_group: 'Gudang Depan',
+    description: null,
+    is_active: true,
+    qr_payload: 'udsahabat://l/RAK-PIPA-B1',
+    variant_count: 1,
+    low_stock_variant_count: 0,
+    out_of_stock_variant_count: 0,
+    created_by_user_id: null,
+    created_by_name: 'Admin',
+    created_at: '2026-11-30T00:00:00.000Z',
+    updated_at: '2026-11-30T00:00:00.000Z',
+    variants: [],
+  });
+  assert.ok(locHtml.includes('UD SAHABAT GUDANG'));
+  assert.ok(locHtml.includes('RAK-PIPA-B1') && locHtml.includes('udsahabat://l/RAK-PIPA-B1'));
+  assert.ok(locHtml.includes('Rak Pipa &lt;Utama&gt;'), 'Nama lokasi pada PDF wajib ter-escape HTML');
+  console.log('   ✓ Deep link QR lokasi, query builder & template label PDF (HTML-safe) akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16 & #18) LULUS 100%!');
 }
 
 runTests().catch((err) => {
