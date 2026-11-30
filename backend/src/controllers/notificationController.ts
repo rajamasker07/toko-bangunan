@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { env } from '../config/env.js';
 import { NotificationService } from '../services/notificationService.js';
 import { canApproveOpname } from '../services/stockOpnameService.js';
 import { AppHttpError, sendErrorResponse } from '../utils/errors.js';
@@ -116,6 +117,14 @@ export class NotificationController {
 
   static async sendTest(req: Request, res: Response) {
     try {
+      if (env.isProduction) {
+        throw new AppHttpError(
+          404,
+          'Endpoint uji notifikasi tidak tersedia pada mode production.',
+          'NOT_FOUND'
+        );
+      }
+
       const data = await NotificationService.sendTestNotification(
         req.user!.id,
         req.user!.full_name

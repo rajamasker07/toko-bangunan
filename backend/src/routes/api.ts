@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { env } from '../config/env.js';
 import { AuthController } from '../controllers/authController.js';
 import { BrandController } from '../controllers/brandController.js';
 import { CategoryController } from '../controllers/categoryController.js';
@@ -487,7 +488,9 @@ router.post('/notifications/tokens', NotificationController.registerToken);
 router.delete('/notifications/tokens', NotificationController.revokeToken);
 router.get('/notifications/preferences', NotificationController.getPreferences);
 router.put('/notifications/preferences', NotificationController.updatePreferences);
-router.post('/notifications/test', NotificationController.sendTest);
+if (!env.isProduction) {
+  router.post('/notifications/test', NotificationController.sendTest);
+}
 router.post('/notifications/run-check', NotificationController.runCheck);
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)

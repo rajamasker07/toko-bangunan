@@ -53,6 +53,7 @@ let cachedRegisteredToken: string | null = null;
 function safeRequire(moduleName: string): any {
   try {
     if (moduleName === 'react-native') return require('react-native');
+    if (moduleName === 'expo') return require('expo');
     if (moduleName === 'expo-notifications') return require('expo-notifications');
     if (moduleName === 'expo-device') return require('expo-device');
     if (moduleName === 'expo-constants') return require('expo-constants');
@@ -60,6 +61,67 @@ function safeRequire(moduleName: string): any {
   } catch {
     return null;
   }
+}
+
+export function isExpoGoRuntime(): boolean {
+  const ExpoPkg = safeRequire('expo');
+  if (typeof ExpoPkg?.isRunningInExpoGo === 'function') {
+    try {
+      if (ExpoPkg.isRunningInExpoGo()) return true;
+    } catch {
+      // Lanjut cek fallback Constants
+    }
+  }
+  const Constants = safeRequire('expo-constants');
+  const executionEnv = Constants?.default?.executionEnvironment ?? Constants?.executionEnvironment;
+  return executionEnv === 'storeClient';
+}
+
+/**
+ * Konfigurasi Android Notification Channel yang aman dari NullPointerException:
+ * - JANGAN mengirim `sound: 'default'` tanpa `audioAttributes`, karena pada AndroidXNotificationsChannelManager
+ *   hal tersebut memanggil `channel.setSound(uri, null)` dan melempar NullPointerException.
+ *   Membiarkan properti `sound` kosong secara otomatis memakai suara & AudioAttributes default Android OS.
+ * - Nilai enum `AndroidImportance.HIGH` pada expo-notifications adalah `6`.
+ */
+export function buildAndroidAlertChannelConfig(notificationsModule?: any) {
+  const highImportance =
+    typeof notificationsModule?.AndroidImportance?.HIGH === 'number'
+      ? notificationsModule.AndroidImportance.HIGH
+      : 6;
+  return {
+    name: 'Peringatan Gudang & Titipan',
+    importance: highImportance,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: '#FFD97706',
+  };
+}
+
+export function sanitizePushRegistrationError(err: unknown): PushRegistrationState {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const isNativeModuleMismatch =
+    /NullPointerException|ExpoNotificationChannelManager|UnavailabilityError|Cannot find native module/i.test(
+      rawMessage
+    );
+
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && rawMessage) {
+    console.warn('[pushNotifications] Registrasi push gagal:', rawMessage);
+  }
+
+  if (isNativeModuleMismatch) {
+    return {
+      status: 'expo-go-fallback',
+      token: null,
+      message:
+        'Modul notifikasi native perangkat belum sinkron dengan build saat ini. Kotak Masuk Notifikasi (In-App Alerts) tetap aktif.',
+    };
+  }
+
+  return {
+    status: 'error',
+    token: null,
+    message: 'Gagal mendaftarkan perangkat untuk Push Notification. Coba tekan Sinkron Token lagi.',
+  };
 }
 
 export function configureForegroundNotificationHandler(): void {
@@ -97,8 +159,7 @@ export async function registerDeviceForPushNotifications(): Promise<PushRegistra
   }
 
   const Constants = safeRequire('expo-constants');
-  const executionEnv = Constants?.default?.executionEnvironment ?? Constants?.executionEnvironment;
-  if (executionEnv === 'storeClient') {
+  if (isExpoGoRuntime()) {
     return {
       status: 'expo-go-fallback',
       token: null,
@@ -126,14 +187,20 @@ export async function registerDeviceForPushNotifications(): Promise<PushRegistra
   }
 
   try {
-    if (platformOS === 'android' && Notifications.setNotificationChannelAsync) {
-      await Notifications.setNotificationChannelAsync('warehouse-alerts', {
-        name: 'Peringatan Gudang & Titipan',
-        importance: Notifications.AndroidImportance?.HIGH ?? 4,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: '#d97706',
-        sound: 'default',
-      });
+    if (platformOS === 'android' && typeof Notifications.setNotificationChannelAsync === 'function') {
+      try {
+        await Notifications.setNotificationChannelAsync(
+          'warehouse-alerts',
+          buildAndroidAlertChannelConfig(Notifications)
+        );
+      } catch (channelErr) {
+        if (typeof __DEV__ !== 'undefined' && __DEV__) {
+          console.warn(
+            '[pushNotifications] Gagal membuat channel Android warehouse-alerts (lanjut memakai channel default):',
+            channelErr instanceof Error ? channelErr.message : String(channelErr)
+          );
+        }
+      }
     }
 
     const permRes = await Notifications.getPermissionsAsync();
@@ -188,12 +255,8 @@ export async function registerDeviceForPushNotifications(): Promise<PushRegistra
       token: pushToken,
       message: 'Perangkat terdaftar untuk menerima Push Notification.',
     };
-  } catch (err: any) {
-    return {
-      status: 'error',
-      token: null,
-      message: err?.message || 'Gagal mendaftarkan perangkat untuk Push Notification.',
-    };
+  } catch (err: unknown) {
+    return sanitizePushRegistrationError(err);
   }
 }
 

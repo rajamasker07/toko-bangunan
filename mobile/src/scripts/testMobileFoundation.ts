@@ -47,8 +47,10 @@ import {
   getLocationTypeLabel,
 } from '../utils/locationLabelPdf';
 import {
+  buildAndroidAlertChannelConfig,
   isValidExpoPushTokenFormat,
   resolveNotificationRoute,
+  sanitizePushRegistrationError,
 } from '../utils/pushNotifications';
 import type {
   CatalogProductItem,
@@ -597,7 +599,24 @@ async function runTests() {
       notifQs.includes('offset=10')
   );
   assert.equal(buildNotificationsQueryString({ category: 'ALL' }), '');
-  console.log('   ✓ Validator Expo Push token, deep-link notifikasi & query builder akurat.');
+
+  const channelCfg = buildAndroidAlertChannelConfig();
+  assert.equal(channelCfg.importance, 6, 'AndroidImportance.HIGH wajib bernilai enum 6');
+  assert.equal('sound' in channelCfg, false, 'Channel Android tidak boleh mengirim sound: default tanpa audioAttributes');
+  assert.equal(channelCfg.lightColor, '#FFD97706');
+
+  const sanitizedNpe = sanitizePushRegistrationError(
+    new Error(
+      "Call to function 'ExpoNotificationChannelManager.setNotificationChannelAsync' has been rejected. Caused by: java.lang.NullPointerException"
+    )
+  );
+  assert.equal(sanitizedNpe.status, 'expo-go-fallback');
+  assert.equal(
+    /NullPointerException|ExpoNotificationChannelManager/.test(sanitizedNpe.message),
+    false,
+    'Pesan error ke pengguna tidak boleh membocorkan stacktrace Java mentah'
+  );
+  console.log('   ✓ Validator Expo Push token, deep-link notifikasi, channel config & sanitasi error akurat.');
 
   console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #18 & #19) LULUS 100%!');
 }

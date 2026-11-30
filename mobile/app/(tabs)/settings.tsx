@@ -26,6 +26,8 @@ import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { PIN_LENGTH } from '../../src/utils/quickPin';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 
+const IS_DEV_MODE = typeof __DEV__ !== 'undefined' && __DEV__;
+
 const AUTO_LOCK_OPTIONS = [
   { label: '1 Menit', minutes: 1 },
   { label: '5 Menit', minutes: 5 },
@@ -116,7 +118,7 @@ export default function SettingsScreen() {
   };
 
   const handleSendTestPush = async () => {
-    if (sendingTestPush) return;
+    if (!IS_DEV_MODE || sendingTestPush) return;
     setSendingTestPush(true);
     try {
       const res = await mobileApi.sendTestNotification();
@@ -648,14 +650,16 @@ export default function SettingsScreen() {
         </View>
 
         <View style={styles.btnRow}>
-          <FieldButton
-            label="Kirim Uji"
-            variant="secondary"
-            compact
-            style={styles.flex}
-            loading={sendingTestPush}
-            onPress={() => void handleSendTestPush()}
-          />
+          {IS_DEV_MODE ? (
+            <FieldButton
+              label="Kirim Uji (Dev)"
+              variant="secondary"
+              compact
+              style={styles.flex}
+              loading={sendingTestPush}
+              onPress={() => void handleSendTestPush()}
+            />
+          ) : null}
           <FieldButton
             label="Kotak Masuk"
             variant="outline"
@@ -667,6 +671,7 @@ export default function SettingsScreen() {
             label="Sinkron Token"
             variant="outline"
             compact
+            style={IS_DEV_MODE ? undefined : styles.flex}
             onPress={() => void refreshPushRegistration()}
           />
         </View>
