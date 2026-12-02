@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Modal,
   PanResponder,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -11,12 +10,15 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
 import { FieldButton } from '../ui/FieldButton';
 import { MIN_TOUCH_SIZE, RADII } from '../../theme/tokens';
 import { triggerFieldFeedback } from '../../utils/feedback';
+import {
+  encodeStrokesToPngDataUri,
+  type SignaturePoint,
+} from '../../utils/signaturePngEncoder';
 
 export interface CapturedSignatureResult {
   uri: string;
@@ -31,67 +33,49 @@ interface SignaturePadModalProps {
   onSave: (result: CapturedSignatureResult) => void;
 }
 
-interface StrokePoint {
-  x: number;
-  y: number;
+interface LineSegmentGeom {
+  key: string;
+  cx: number;
+  cy: number;
+  length: number;
+  angleRad: number;
 }
 
-function pointsToSvgPath(points: StrokePoint[]): string {
-  if (points.length === 0) return '';
+function strokeToSegments(points: SignaturePoint[], prefix: string): LineSegmentGeom[] {
+  if (points.length === 0) return [];
   if (points.length === 1) {
-    const p = points[0];
-    return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + 0.5).toFixed(1)} ${(p.y + 0.5).toFixed(1)}`;
+    return [
+      {
+        key: `${prefix}-dot`,
+        cx: points[0].x,
+        cy: points[0].y,
+        length: 3.2,
+        angleRad: 0,
+      },
+    ];
   }
-  const [first, ...rest] = points;
-  const cmds = [`M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`];
-  for (const pt of rest) {
-    cmds.push(`L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+  const segs: LineSegmentGeom[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const p0 = points[i - 1];
+    const p1 = points[i];
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    segs.push({
+      key: `${prefix}-${i}`,
+      cx: (p0.x + p1.x) / 2,
+      cy: (p0.y + p1.y) / 2,
+      length: len + 1.4,
+      angleRad: Math.atan2(dy, dx),
+    });
   }
-  return cmds.join(' ');
-}
-
-function renderStrokesToWebPngDataUrl(
-  strokes: StrokePoint[][],
-  width: number,
-  height: number
-): string {
-  const scale = 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(200, Math.round(width * scale));
-  canvas.height = Math.max(120, Math.round(height * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Canvas 2D tidak tersedia pada browser ini.');
-  }
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.scale(scale, scale);
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 3.2;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  for (const stroke of strokes) {
-    if (stroke.length === 0) continue;
-    ctx.beginPath();
-    ctx.moveTo(stroke[0].x, stroke[0].y);
-    if (stroke.length === 1) {
-      ctx.lineTo(stroke[0].x + 0.5, stroke[0].y + 0.5);
-    } else {
-      for (let i = 1; i < stroke.length; i += 1) {
-        ctx.lineTo(stroke[i].x, stroke[i].y);
-      }
-    }
-    ctx.stroke();
-  }
-
-  return canvas.toDataURL('image/png');
+  return segs;
 }
 
 /**
  * Modal kanvas tanda tangan digital penerima / supir (OPSIONAL — Issue #17).
- * Berbasis react-native-svg + PanResponder + react-native-view-shot (100% kompatibel Expo Go SDK 58 & Dev Build).
+ * Menggunakan komponen View murni React Native + pure-TS PNG encoder sehingga 100% bebas
+ * dependensi modul native tambahan (berjalan identik di Dev Build APK lama/baru, Expo Go, iOS, & Web).
  */
 export function SignaturePadModal({
   visible,
@@ -100,16 +84,26 @@ export function SignaturePadModal({
   onSave,
 }: SignaturePadModalProps) {
   const { colors } = useAppTheme();
-  const captureViewRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const canvasSizeRef = useRef({ width: 320, height: 240 });
-  const activeStrokeRef = useRef<StrokePoint[]>([]);
+  const activeStrokeRef = useRef<SignaturePoint[]>([]);
 
-  const [strokes, setStrokes] = useState<StrokePoint[][]>([]);
-  const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
+  const [strokes, setStrokes] = useState<SignaturePoint[][]>([]);
+  const [activeStroke, setActiveStroke] = useState<SignaturePoint[]>([]);
   const [exporting, setExporting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const hasSignature = strokes.length > 0 || activeStroke.length > 0;
+
+  const renderedSegments = useMemo(() => {
+    const all: LineSegmentGeom[] = [];
+    strokes.forEach((st, idx) => {
+      all.push(...strokeToSegments(st, `s${idx}`));
+    });
+    if (activeStroke.length > 0) {
+      all.push(...strokeToSegments(activeStroke, 'active'));
+    }
+    return all;
+  }, [strokes, activeStroke]);
 
   const panResponder = useMemo(
     () =>
@@ -134,7 +128,7 @@ export function SignaturePadModal({
             y: Math.max(0, Math.min(canvasSizeRef.current.height, locationY)),
           };
           const prev = activeStrokeRef.current[activeStrokeRef.current.length - 1];
-          if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 1.5) {
+          if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 2) {
             return;
           }
           activeStrokeRef.current = [...activeStrokeRef.current, pt];
@@ -187,32 +181,11 @@ export function SignaturePadModal({
     const fileName = `pod-signature-${Date.now()}.png`;
 
     try {
-      if (Platform.OS === 'web') {
-        const dataUrl = renderStrokesToWebPngDataUrl(
-          allStrokes,
-          canvasSizeRef.current.width,
-          canvasSizeRef.current.height
-        );
-        await triggerFieldFeedback('success');
-        onSave({ uri: dataUrl, fileName, mimeType: 'image/png' });
-        handleClear();
-        return;
-      }
-
-      // Native Android / iOS: tangkap view SVG langsung ke data-uri PNG di memori
-      // agar bebas dari kendala path ScopedContext (%2540) pada Expo Go Android saat upload.
-      const viewShot = require('react-native-view-shot');
-      const captureFn = viewShot?.captureRef;
-      if (typeof captureFn !== 'function' || !captureViewRef.current) {
-        throw new Error('Modul penyimpanan kanvas tanda tangan tidak tersedia di perangkat ini.');
-      }
-
-      const dataUri: string = await captureFn(captureViewRef.current, {
-        format: 'png',
-        quality: 0.9,
-        result: 'data-uri',
-      });
-
+      const dataUri = encodeStrokesToPngDataUri(
+        allStrokes,
+        canvasSizeRef.current.width,
+        canvasSizeRef.current.height
+      );
       await triggerFieldFeedback('success');
       onSave({ uri: dataUri, fileName, mimeType: 'image/png' });
       handleClear();
@@ -263,40 +236,29 @@ export function SignaturePadModal({
               },
             ]}
           >
-            {/* View yang ditangkap ke PNG (latar putih bersih tanpa elemen UI bantu) */}
             <View
-              ref={captureViewRef}
-              collapsable={false}
               onLayout={handleCanvasLayout}
               style={styles.captureCanvas}
               {...panResponder.panHandlers}
             >
-              <Svg style={StyleSheet.absoluteFill}>
-                {strokes.map((st, idx) => (
-                  <Path
-                    key={`stroke-${idx}`}
-                    d={pointsToSvgPath(st)}
-                    stroke="#0f172a"
-                    strokeWidth={3.2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill="none"
+              <View pointerEvents="none" style={styles.strokeLayer}>
+                {renderedSegments.map((seg) => (
+                  <View
+                    key={seg.key}
+                    style={[
+                      styles.strokeSegment,
+                      {
+                        width: seg.length,
+                        left: seg.cx - seg.length / 2,
+                        top: seg.cy - 1.6,
+                        transform: [{ rotate: `${seg.angleRad}rad` }],
+                      },
+                    ]}
                   />
                 ))}
-                {activeStroke.length > 0 ? (
-                  <Path
-                    d={pointsToSvgPath(activeStroke)}
-                    stroke="#0f172a"
-                    strokeWidth={3.2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill="none"
-                  />
-                ) : null}
-              </Svg>
+              </View>
             </View>
 
-            {/* Garis panduan visual (tidak ikut tercetak pada PNG tanda tangan) */}
             <View pointerEvents="none" style={styles.guideOverlay}>
               {!hasSignature ? (
                 <Text style={styles.placeholderText}>Goreskan tanda tangan di sini</Text>
@@ -392,6 +354,19 @@ const styles = StyleSheet.create({
   captureCanvas: {
     flex: 1,
     backgroundColor: '#ffffff',
+  },
+  strokeLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  strokeSegment: {
+    position: 'absolute',
+    height: 3.2,
+    borderRadius: 1.6,
+    backgroundColor: '#0f172a',
   },
   guideOverlay: {
     position: 'absolute',
