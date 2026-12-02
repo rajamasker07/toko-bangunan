@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 
@@ -43,10 +44,34 @@ function resolveJwtAccessSecret(): string {
     );
   }
 
-  console.warn(
-    '⚠️  JWT_ACCESS_SECRET belum diisi (minimal 32 karakter); memakai secret ephemeral dev sementara (token akan reset saat server restart).'
-  );
-  return crypto.randomBytes(32).toString('hex');
+  // Issue #7: Di mode development, bila JWT_ACCESS_SECRET belum diisi di `.env`,
+  // simpan/baca secret dev lokal di `.cache/dev-jwt-secret` (diabaikan .gitignore)
+  // agar sesi aplikasi mobile tidak ter-reset setiap kali `tsx watch` me-restart server.
+  const devCacheDir = path.resolve(process.cwd(), '.cache');
+  const devSecretFile = path.join(devCacheDir, 'dev-jwt-secret');
+  try {
+    if (fs.existsSync(devSecretFile)) {
+      const cached = fs.readFileSync(devSecretFile, 'utf8').trim();
+      if (cached.length >= 32) {
+        console.warn(
+          '⚠️  JWT_ACCESS_SECRET belum diset (>= 32 karakter) di .env; memakai secret dev persisten dari .cache/dev-jwt-secret. Disarankan mengisi JWT_ACCESS_SECRET di backend/.env.'
+        );
+        return cached;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(devCacheDir, { recursive: true });
+    fs.writeFileSync(devSecretFile, generated, { mode: 0o600 });
+    console.warn(
+      '⚠️  JWT_ACCESS_SECRET belum diset (>= 32 karakter) di .env; membuat secret dev persisten di .cache/dev-jwt-secret agar sesi mobile tidak logout saat restart.'
+    );
+    return generated;
+  } catch {
+    console.warn(
+      '⚠️  JWT_ACCESS_SECRET belum diisi (minimal 32 karakter); memakai secret ephemeral dev sementara.'
+    );
+    return crypto.randomBytes(32).toString('hex');
+  }
 }
 
 function resolveCorsOrigins(): string[] {

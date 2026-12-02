@@ -100,6 +100,91 @@ export function sanitizeAndRedactProduct<
 
 export class ProductService {
   /**
+   * Lookup instan berbasis index B-Tree PostgreSQL untuk UUID (`variant.id` / `product.id`),
+   * `barcode`, dan `sku` tanpa melakukan full-table scan pada tabel `products` (Issue #6).
+   */
+  private static async findExactCodeOrUuidMatches(rawSearch: string): Promise<{
+    mode: 'uuid' | 'code' | 'none';
+    productIds: string[];
+    matchedVariantByProduct: Map<string, string>;
+  }> {
+    const cleaned = rawSearch.trim();
+    const matchedVariantByProduct = new Map<string, string>();
+    if (!cleaned) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const isUuidQuery: boolean = isValidUuid(cleaned as unknown);
+    if (isUuidQuery) {
+      const uuidRes = await query(
+        `SELECT product_id, matched_variant_id FROM (
+           SELECT pv.product_id, pv.id AS matched_variant_id, 1 AS prio
+           FROM product_variants pv
+           WHERE pv.id = $1::uuid
+           UNION ALL
+           SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 2 AS prio
+           FROM products p
+           WHERE p.id = $1::uuid
+         ) u
+         ORDER BY prio ASC`,
+        [cleaned.toLowerCase()]
+      );
+      const productIds: string[] = [];
+      for (const row of uuidRes.rows) {
+        if (!productIds.includes(row.product_id)) {
+          productIds.push(row.product_id);
+        }
+        if (row.matched_variant_id && !matchedVariantByProduct.has(row.product_id)) {
+          matchedVariantByProduct.set(row.product_id, row.matched_variant_id);
+        }
+      }
+      return { mode: 'uuid', productIds, matchedVariantByProduct };
+    }
+
+    // Hanya jalankan fast-path kode untuk token tunggal tanpa spasi (kandidat barcode / SKU)
+    if (cleaned.length < 2 || /\s/.test(cleaned)) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const codeRes = await query(
+      `SELECT product_id, matched_variant_id FROM (
+         SELECT pv.product_id, pv.id AS matched_variant_id, 1 AS prio
+         FROM product_variants pv
+         WHERE pv.barcode IS NOT NULL AND BTRIM(pv.barcode) <> '' AND LOWER(BTRIM(pv.barcode)) = LOWER($1)
+         UNION ALL
+         SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 2 AS prio
+         FROM products p
+         WHERE p.barcode IS NOT NULL AND BTRIM(p.barcode) <> '' AND LOWER(BTRIM(p.barcode)) = LOWER($1)
+         UNION ALL
+         SELECT pv.product_id, pv.id AS matched_variant_id, 3 AS prio
+         FROM product_variants pv
+         WHERE pv.sku IS NOT NULL AND BTRIM(pv.sku) <> '' AND LOWER(BTRIM(pv.sku)) = LOWER($1)
+         UNION ALL
+         SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 4 AS prio
+         FROM products p
+         WHERE p.sku IS NOT NULL AND BTRIM(p.sku) <> '' AND LOWER(BTRIM(p.sku)) = LOWER($1)
+       ) c
+       ORDER BY prio ASC`,
+      [cleaned]
+    );
+
+    if (codeRes.rows.length === 0) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const productIds: string[] = [];
+    for (const row of codeRes.rows) {
+      if (!productIds.includes(row.product_id)) {
+        productIds.push(row.product_id);
+      }
+      if (row.matched_variant_id && !matchedVariantByProduct.has(row.product_id)) {
+        matchedVariantByProduct.set(row.product_id, row.matched_variant_id);
+      }
+    }
+    return { mode: 'code', productIds, matchedVariantByProduct };
+  }
+
+  /**
    * List all products with variant counts, total stock, category info, and low stock status
    * Mendukung Hybrid Semantic Search (BM25 Keyword + Xenova/multilingual-e5-small + RRF)
    */
@@ -122,9 +207,37 @@ export class ProductService {
     const searchMode = filters?.searchMode || filters?.mode || 'keyword';
     const rawSearch = (filters?.search || '').trim();
     const isSearching = rawSearch.length > 0;
+    const preAnalyzed = isSearching ? analyzeSearchQuery(rawSearch) : null;
+
+    // Issue #6: Jalankan lookup index B-Tree sebelum query utama agar scan barcode, SKU,
+    // maupun `variant.id` / `product.id` tidak melakukan full-table scan di PostgreSQL/Node.js.
+    let exactMatchLookup: {
+      mode: 'uuid' | 'code' | 'none';
+      productIds: string[];
+      matchedVariantByProduct: Map<string, string>;
+    } = { mode: 'none', productIds: [], matchedVariantByProduct: new Map() };
+
+    if (isSearching) {
+      exactMatchLookup = await this.findExactCodeOrUuidMatches(rawSearch);
+      // Jika input valid UUID namun tidak ditemukan di DB, langsung kembalikan kosong tanpa full scan
+      if (exactMatchLookup.mode === 'uuid' && exactMatchLookup.productIds.length === 0) {
+        return [];
+      }
+    }
 
     const params: any[] = [];
     const conditions: string[] = [];
+
+    const canRestrictToExactSqlIds =
+      exactMatchLookup.productIds.length > 0 &&
+      (exactMatchLookup.mode === 'uuid' ||
+        preAnalyzed?.intentType === 'code_or_sku' ||
+        !preAnalyzed?.headNoun);
+
+    if (canRestrictToExactSqlIds) {
+      params.push(exactMatchLookup.productIds);
+      conditions.push(`p.id = ANY($${params.length}::uuid[])`);
+    }
 
     if (filters?.categoryId) {
       params.push(filters.categoryId);
@@ -248,7 +361,7 @@ export class ProductService {
     if (isSearching) {
       const qLower = rawSearch.toLowerCase();
       const productIds = rows.map((r) => r.id);
-      const analyzed = analyzeSearchQuery(rawSearch);
+      const analyzed = preAnalyzed || analyzeSearchQuery(rawSearch);
 
       // 1. Keyword scoring (Word-Boundary + Exact Synonyms + Fuzzy Typo; Intent Synonyms hanya untuk hybrid/semantic)
       const kwMap = new Map<
@@ -269,30 +382,37 @@ export class ProductService {
             searchMode !== 'keyword' && analyzed.intentType === 'descriptive_intent',
           includeFuzzy: true,
         });
-        const pSku = (p.sku || '').toLowerCase();
-        const pBarcode = (p.barcode || '').toLowerCase();
-        const pName = (p.name || '').toLowerCase();
+        const pId = String(p.id || '').toLowerCase();
+        const pSku = (p.sku || '').trim().toLowerCase();
+        const pBarcode = (p.barcode || '').trim().toLowerCase();
+        const pName = (p.name || '').trim().toLowerCase();
         const variantExact =
           Array.isArray(p.variants) &&
           p.variants.some(
             (v: any) =>
-              (v.sku && String(v.sku).toLowerCase() === qLower) ||
-              (v.barcode && String(v.barcode).toLowerCase() === qLower)
+              (v.id && String(v.id).toLowerCase() === qLower) ||
+              (v.sku && String(v.sku).trim().toLowerCase() === qLower) ||
+              (v.barcode && String(v.barcode).trim().toLowerCase() === qLower)
           );
-        const isExact = pSku === qLower || pBarcode === qLower || pName === qLower || variantExact;
+        const isExact =
+          pId === qLower ||
+          pSku === qLower ||
+          pBarcode === qLower ||
+          pName === qLower ||
+          variantExact;
         if (isExact) hasExactMatch = true;
         if (isExact || kw.directScore >= 140) strongKwCount++;
 
         kwMap.set(p.id, {
-          score: kw.score,
-          directScore: kw.directScore,
+          score: isExact ? Math.max(kw.score, 500) : kw.score,
+          directScore: isExact ? Math.max(kw.directScore, 500) : kw.directScore,
           matchedTerms: kw.matchedTerms,
           isExact,
         });
       }
 
       // 2. Hybrid Gating: Tentukan bobot dinamis, topK, dan Z-score multiplier berdasarkan intentType
-      let shouldRunSemantic = searchMode !== 'keyword';
+      let shouldRunSemantic = searchMode !== 'keyword' && !canRestrictToExactSqlIds;
       let wKw = 1.0;
       let wSem = 0.0;
       let semTopK = 12;
@@ -496,6 +616,7 @@ export class ProductService {
 
         scoredProducts.push({
           ...p,
+          matched_variant_id: exactMatchLookup.matchedVariantByProduct.get(p.id) ?? null,
           match_type: matchType,
           similarity_score: displayScore,
           rrf_score: Math.round(rawRrfScore * 10000) / 10000,

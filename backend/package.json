@@ -12,6 +12,7 @@
     "db:seed": "tsx src/db/seed.ts",
     "test:pricing": "tsx src/scripts/testPriceHistory.ts",
     "test:version": "tsx src/scripts/testVersioning.ts",
+    "test:issue6": "tsx src/scripts/testIssue6And7SearchAndConfig.ts",
     "test:issue9": "tsx src/scripts/testIssue9ProductFilters.ts",
     "test:issue11": "tsx src/scripts/testIssue11ScanAndIdempotency.ts",
     "test:issue15": "tsx src/scripts/testIssue15GoodsReceiptAndBarcode.ts",

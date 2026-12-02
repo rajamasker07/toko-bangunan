@@ -402,6 +402,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_products_barcode_lower
         ON products (LOWER(BTRIM(barcode)))
         WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
+      CREATE INDEX IF NOT EXISTS idx_products_sku_lower
+        ON products (LOWER(BTRIM(sku)))
+        WHERE sku IS NOT NULL AND BTRIM(sku) <> '';
     `);
 
     // 3b. Migrasi skema lama: kolom teks `products.brand` -> relasi `products.brand_id`
@@ -472,6 +475,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_product_variants_barcode_lower
         ON product_variants (LOWER(BTRIM(barcode)))
         WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
+      CREATE INDEX IF NOT EXISTS idx_product_variants_sku_lower
+        ON product_variants (LOWER(BTRIM(sku)))
+        WHERE sku IS NOT NULL AND BTRIM(sku) <> '';
     `);
 
     // 3e. Kolom reserved_stock jika belum ada
