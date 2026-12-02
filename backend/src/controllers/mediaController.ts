@@ -34,12 +34,48 @@ async function hasValidBearerAuth(req: Request): Promise<boolean> {
   }
 }
 
+function decodeBase64ImagePayload(rawBase64: unknown): Buffer {
+  if (typeof rawBase64 !== 'string' || !rawBase64.trim()) {
+    throw new AppHttpError(
+      400,
+      'Field data_base64 wajib berupa string base64 gambar yang valid.',
+      'MISSING_IMAGE_FILE'
+    );
+  }
+  const trimmed = rawBase64.trim();
+  const commaIdx = trimmed.indexOf(',');
+  const cleanBase64 =
+    trimmed.startsWith('data:') && commaIdx !== -1
+      ? trimmed.slice(commaIdx + 1).replace(/\s+/g, '')
+      : trimmed.replace(/\s+/g, '');
+
+  if (!cleanBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+    throw new AppHttpError(
+      400,
+      'Format string base64 gambar tidak valid.',
+      'INVALID_BASE64_IMAGE'
+    );
+  }
+
+  return Buffer.from(cleanBase64, 'base64');
+}
+
 export class MediaController {
   static async upload(req: Request, res: Response) {
     try {
       const purpose = req.body?.purpose ?? req.query?.purpose ?? 'PICKUP_PHOTO';
+      const uploadInput = req.file
+        ? req.file
+        : req.body?.data_base64 !== undefined
+          ? {
+              buffer: decodeBase64ImagePayload(req.body.data_base64),
+              originalname:
+                typeof req.body?.file_name === 'string' ? req.body.file_name : undefined,
+            }
+          : undefined;
+
       const saved = await MediaService.saveUploadedImage(
-        req.file,
+        uploadInput,
         purpose,
         req.user?.id ?? null
       );

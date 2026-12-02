@@ -121,7 +121,7 @@ async function runTests() {
   await initializeDatabase();
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '6mb' }));
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
   app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -215,6 +215,25 @@ async function runTests() {
 
     const sigDbRow = await query('SELECT storage_rel_path FROM media_uploads WHERE id = $1', [sigMedia.id]);
     createdDiskPaths.push(MediaService.resolveSafeDiskPath(sigDbRow.rows[0].storage_rel_path));
+
+    // Uji upload JSON data_base64 berukuran ~200 KB (simulasi foto nyata dari Mobile Expo Go)
+    const realisticJpegBuf = Buffer.concat([SAMPLE_JPEG_BYTES, Buffer.alloc(200 * 1024, 0xaa)]);
+    const jsonUploadRes = await httpRequest(baseUrl, 'POST', '/api/v1/media/upload', {
+      token,
+      body: {
+        purpose: 'PICKUP_PHOTO',
+        file_name: 'pod-mobile-base64.jpg',
+        mime_type: 'image/jpeg',
+        data_base64: `data:image/jpeg;base64,${realisticJpegBuf.toString('base64')}`,
+      },
+    });
+    assert.equal(jsonUploadRes.status, 201, `Upload JSON base64 ~200KB wajib 201`);
+    assert.equal(jsonUploadRes.body.data.size_bytes, realisticJpegBuf.length);
+    createdMediaIds.push(jsonUploadRes.body.data.id);
+    const jsonDbRow = await query('SELECT storage_rel_path FROM media_uploads WHERE id = $1', [
+      jsonUploadRes.body.data.id,
+    ]);
+    createdDiskPaths.push(MediaService.resolveSafeDiskPath(jsonDbRow.rows[0].storage_rel_path));
 
     // File teks menyamar sebagai .jpg wajib ditolak oleh magic bytes check
     const spoofedRes = await uploadMultipart(baseUrl, token, {

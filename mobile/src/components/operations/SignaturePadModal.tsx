@@ -199,21 +199,22 @@ export function SignaturePadModal({
         return;
       }
 
-      // Native Android / iOS: tangkap view SVG ke file PNG via react-native-view-shot
+      // Native Android / iOS: tangkap view SVG langsung ke data-uri PNG di memori
+      // agar bebas dari kendala path ScopedContext (%2540) pada Expo Go Android saat upload.
       const viewShot = require('react-native-view-shot');
       const captureFn = viewShot?.captureRef;
       if (typeof captureFn !== 'function' || !captureViewRef.current) {
         throw new Error('Modul penyimpanan kanvas tanda tangan tidak tersedia di perangkat ini.');
       }
 
-      const uri: string = await captureFn(captureViewRef.current, {
+      const dataUri: string = await captureFn(captureViewRef.current, {
         format: 'png',
         quality: 0.9,
-        result: 'tmpfile',
+        result: 'data-uri',
       });
 
       await triggerFieldFeedback('success');
-      onSave({ uri, fileName, mimeType: 'image/png' });
+      onSave({ uri: dataUri, fileName, mimeType: 'image/png' });
       handleClear();
     } catch (err: any) {
       await triggerFieldFeedback('error');

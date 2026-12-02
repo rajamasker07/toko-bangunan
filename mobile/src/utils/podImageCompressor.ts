@@ -14,6 +14,7 @@ export interface CompressionAttemptPlan {
 
 export interface CompressedPodPhoto {
   uri: string;
+  base64?: string | null;
   width: number;
   height: number;
   sizeBytes: number | null;
@@ -169,6 +170,7 @@ export async function compressPodPhoto(
     }
 
     let outUri = sourceUri;
+    let outBase64: string | null = null;
     let outWidth = origWidth || 0;
     let outHeight = origHeight || 0;
 
@@ -183,8 +185,10 @@ export async function compressPodPhoto(
         const saved = await imageRef.saveAsync({
           compress: plan.quality,
           format: jpegFormat,
+          base64: true,
         });
         outUri = saved.uri;
+        outBase64 = typeof saved.base64 === 'string' && saved.base64 ? saved.base64 : null;
         outWidth = saved.width || outWidth;
         outHeight = saved.height || outHeight;
       } finally {
@@ -200,15 +204,21 @@ export async function compressPodPhoto(
       const manipulated = await ManipulatorMod.manipulateAsync(sourceUri, actions, {
         compress: plan.quality,
         format: jpegFormat,
+        base64: true,
       });
       outUri = manipulated.uri;
+      outBase64 =
+        typeof manipulated.base64 === 'string' && manipulated.base64 ? manipulated.base64 : null;
       outWidth = manipulated.width || outWidth;
       outHeight = manipulated.height || outHeight;
     }
 
-    const sizeBytes = await measureLocalFileSize(outUri);
+    const sizeBytes = outBase64
+      ? Math.floor((outBase64.length * 3) / 4)
+      : await measureLocalFileSize(outUri);
     bestResult = {
       uri: outUri,
+      base64: outBase64,
       width: outWidth,
       height: outHeight,
       sizeBytes,

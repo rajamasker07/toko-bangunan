@@ -62,7 +62,7 @@ app.use(
     ],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '6mb' }));
 
 // Sisipkan metadata versi aplikasi & kontrak API pada setiap respons HTTP
 app.use((_req, res, next) => {

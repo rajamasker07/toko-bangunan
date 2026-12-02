@@ -131,20 +131,28 @@ export class MediaService {
   }
 
   /**
-   * Memvalidasi magic bytes gambar, menulis file ke disk terstruktur (uploads/pod/YYYY/MM/<uuid>.<ext>),
+   * Memvalidasi magic bytes gambar (baik dari multipart `req.file` maupun JSON `data_base64`),
+   * menulis file ke disk terstruktur (uploads/pod/YYYY/MM/<uuid>.<ext>),
    * dan mencatat metadata audit di tabel media_uploads.
    */
   static async saveUploadedImage(
-    file: Express.Multer.File | undefined,
+    fileOrBase64:
+      | Express.Multer.File
+      | { buffer: Buffer; originalname?: string }
+      | undefined,
     rawPurpose: unknown,
     uploadedByUserId: string | null
   ): Promise<SavedMediaUploadResult> {
-    if (!file || !file.buffer) {
-      throw new AppHttpError(400, 'File gambar wajib dikirim pada field "file".', 'MISSING_IMAGE_FILE');
+    if (!fileOrBase64 || !fileOrBase64.buffer) {
+      throw new AppHttpError(
+        400,
+        'File gambar wajib dikirim (melalui field "file" multipart atau "data_base64" JSON).',
+        'MISSING_IMAGE_FILE'
+      );
     }
 
     const purpose = this.parsePurpose(rawPurpose);
-    const detected = detectAndValidateImageFormat(file.buffer);
+    const detected = detectAndValidateImageFormat(fileOrBase64.buffer);
     const id = generateUUIDv7();
     const now = new Date();
     const year = String(now.getUTCFullYear());
@@ -153,10 +161,10 @@ export class MediaService {
     const fullPath = this.resolveSafeDiskPath(relPath);
 
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, file.buffer);
+    await fs.writeFile(fullPath, fileOrBase64.buffer);
 
-    const safeOrigName = file.originalname
-      ? path.basename(file.originalname).slice(0, 255)
+    const safeOrigName = fileOrBase64.originalname
+      ? path.basename(fileOrBase64.originalname).slice(0, 255)
       : `${id}${detected.ext}`;
 
     try {
@@ -165,7 +173,15 @@ export class MediaService {
           id, purpose, original_filename, storage_rel_path, mime_type, size_bytes, uploaded_by_user_id
         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING created_at`,
-        [id, purpose, safeOrigName, relPath, detected.mimeType, file.buffer.length, uploadedByUserId]
+        [
+          id,
+          purpose,
+          safeOrigName,
+          relPath,
+          detected.mimeType,
+          fileOrBase64.buffer.length,
+          uploadedByUserId,
+        ]
       );
 
       const canonicalUrl = this.buildCanonicalMediaPath(id);
@@ -177,7 +193,7 @@ export class MediaService {
         url: canonicalUrl,
         signed_url: signedUrl,
         mime_type: detected.mimeType,
-        size_bytes: file.buffer.length,
+        size_bytes: fileOrBase64.buffer.length,
         created_at: res.rows[0]?.created_at ?? now.toISOString(),
       };
     } catch (err) {

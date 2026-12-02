@@ -203,6 +203,7 @@ export default function ReservationDetailAndPickupScreen() {
         setSubmitStage('Mengunggah foto bukti muatan...');
         const uploaded = await mobileApi.uploadPodMedia({
           uri: podPhoto.uri,
+          base64: podPhoto.base64,
           fileName: podPhoto.fileName,
           mimeType: podPhoto.mimeType,
           purpose: 'PICKUP_PHOTO',

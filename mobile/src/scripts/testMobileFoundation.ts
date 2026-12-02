@@ -13,6 +13,7 @@ import {
   buildProductsQueryString,
   buildReservationsQueryString,
   buildWarehouseLocationsQueryString,
+  extractBase64FromDataUri,
   fetchJson,
   getAccessToken,
   getRefreshToken,
@@ -654,6 +655,11 @@ async function runTests() {
     resolveServerAssetUrl('https://cdn.example.com/x.jpg', 'http://192.168.1.99:5000'),
     'https://cdn.example.com/x.jpg'
   );
+  assert.equal(
+    extractBase64FromDataUri('data:image/png;base64,iVBORw0KGgo='),
+    'iVBORw0KGgo='
+  );
+  assert.equal(extractBase64FromDataUri('file:///tmp/x.jpg'), null);
 
   const mockResvForPdf: any = {
     id: 'resv-1',

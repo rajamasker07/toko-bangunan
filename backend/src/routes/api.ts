@@ -497,10 +497,18 @@ if (!env.isProduction) {
 router.post('/notifications/run-check', NotificationController.runCheck);
 
 // Proof-of-Delivery Media Upload (Foto Bukti Muatan & Tanda Tangan Digital Opsional — Issue #17)
+// Mendukung JSON { purpose, file_name, mime_type, data_base64 } (anti bug FormData %2540 di Android)
+// maupun multipart/form-data field "file".
 router.post(
   '/media/upload',
   requireAnyPermission('reservations:pickup', 'stock:adjust'),
-  podImageUpload.single('file'),
+  (req, res, next) => {
+    if (req.is('multipart/form-data')) {
+      podImageUpload.single('file')(req, res, next);
+      return;
+    }
+    next();
+  },
   MediaController.upload
 );
 
