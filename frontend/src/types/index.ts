@@ -390,6 +390,8 @@ export interface ReservationPickup {
   handed_by: string;
   user_id?: string | null;
   handed_by_username?: string | null;
+  photo_url?: string | null;
+  signature_url?: string | null;
   items: ReservationPickupItem[];
   picked_up_at: string;
 }

@@ -17,6 +17,7 @@ import {
   getAccessToken,
   getRefreshToken,
   resetApiClientStateForTest,
+  resolveServerAssetUrl,
   setAuthTokens,
 } from '../services/apiClient';
 import { THEME_PALETTES } from '../theme/tokens';
@@ -52,6 +53,11 @@ import {
   resolveNotificationRoute,
   sanitizePushRegistrationError,
 } from '../utils/pushNotifications';
+import {
+  computeResizeDimensions,
+  formatBytesCompact,
+  getPodCompressionPlans,
+} from '../utils/podImageCompressor';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -618,7 +624,76 @@ async function runTests() {
   );
   console.log('   ✓ Validator Expo Push token, deep-link notifikasi, channel config & sanitasi error akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #18 & #19) LULUS 100%!');
+  // 14. Uji Kompresi Foto POD, Asset URL Resolver & PDF Bukti Serah Terima (Opsional Foto/TTD — Issue #17)
+  console.log('14. Menguji utilitas foto POD, resolver URL media & PDF dengan/tanpa tanda tangan (Issue #17)...');
+  const landscapeResize = computeResizeDimensions(4000, 3000, 1280);
+  assert.deepEqual(landscapeResize, { width: 1280, height: 960 });
+  const portraitResize = computeResizeDimensions(2000, 4000, 1280);
+  assert.deepEqual(portraitResize, { width: 640, height: 1280 });
+  const smallNoUpscale = computeResizeDimensions(800, 600, 1280);
+  assert.deepEqual(smallNoUpscale, { width: 800, height: 600 });
+  assert.equal(getPodCompressionPlans().length, 3);
+  assert.equal(formatBytesCompact(184320), '180 KB');
+
+  assert.equal(
+    resolveServerAssetUrl('/api/v1/media/abc/file?exp=1&sig=2', 'http://192.168.1.99:5000'),
+    'http://192.168.1.99:5000/api/v1/media/abc/file?exp=1&sig=2'
+  );
+  assert.equal(
+    resolveServerAssetUrl('/api/v1/media/abc/file', 'http://192.168.1.99:5000/api/v1'),
+    'http://192.168.1.99:5000/api/v1/media/abc/file'
+  );
+  assert.equal(
+    resolveServerAssetUrl('https://cdn.example.com/x.jpg', 'http://192.168.1.99:5000'),
+    'https://cdn.example.com/x.jpg'
+  );
+
+  const mockResvForPdf: any = {
+    id: 'resv-1',
+    reservation_code: 'TTP-20261202-POD1',
+    invoice_no: 'INV-001',
+    customer_name: 'CV Bangun Maju',
+    customer_phone: '08123456789',
+    customer_address: null,
+    status: 'PARTIAL',
+    pickup_deadline: '2026-12-10T00:00:00.000Z',
+    notes: null,
+    created_by: 'Kasir',
+    is_overdue: false,
+    is_due_soon: false,
+    days_overdue: 0,
+    days_remaining: 8,
+    items: [],
+    pickups: [],
+    created_at: '2026-12-02T00:00:00.000Z',
+  };
+  const mockPickupForPdf: any = {
+    id: 'p-1',
+    receiver_name: 'Pak Joko',
+    vehicle_plate: 'B 1717 POD',
+    notes: 'Muatan aman',
+    handed_by: 'Staf Gudang',
+    picked_up_at: '2026-12-02T10:00:00.000Z',
+    items: [{ product_name: 'Semen', variant_name: '40kg', unit_name: 'Sak', qty_picked_up_base: 5 }],
+  };
+
+  const pdfWithoutPod = buildPickupReceiptHtml(mockResvForPdf, mockPickupForPdf);
+  assert.equal(
+    pdfWithoutPod.includes('<img class="sign-img"'),
+    false,
+    'Tanpa tanda tangan, PDF memakai garis tanda tangan kosong'
+  );
+  assert.equal(pdfWithoutPod.includes('Lampiran Foto Bukti Muatan'), false);
+
+  const pdfWithPod = buildPickupReceiptHtml(mockResvForPdf, mockPickupForPdf, {
+    signatureDataUri: 'data:image/png;base64,AAA',
+    photoDataUri: 'data:image/jpeg;base64,BBB',
+  });
+  assert.ok(pdfWithPod.includes('data:image/png;base64,AAA'), 'PDF wajib menyematkan tanda tangan bila ada');
+  assert.ok(pdfWithPod.includes('Lampiran Foto Bukti Muatan') && pdfWithPod.includes('data:image/jpeg;base64,BBB'));
+  console.log('   ✓ Kompresi foto POD, resolver URL media & PDF opsional foto/tanda tangan akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #17, #18 & #19) LULUS 100%!');
 }
 
 runTests().catch((err) => {

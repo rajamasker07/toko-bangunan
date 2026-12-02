@@ -120,6 +120,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       [
+        'expo-image-picker',
+        {
+          photosPermission:
+            'Izinkan UD Sahabat Gudang mengakses galeri foto untuk melampirkan foto bukti muatan barang.',
+          cameraPermission:
+            'Izinkan UD Sahabat Gudang mengakses kamera untuk mengambil foto bukti muatan barang.',
+        },
+      ],
+      [
         'expo-audio',
         {
           microphonePermission: false,

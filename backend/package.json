@@ -16,6 +16,7 @@
     "test:issue11": "tsx src/scripts/testIssue11ScanAndIdempotency.ts",
     "test:issue15": "tsx src/scripts/testIssue15GoodsReceiptAndBarcode.ts",
     "test:issue16": "tsx src/scripts/testIssue16StockOpname.ts",
+    "test:issue17": "tsx src/scripts/testIssue17PodMedia.ts",
     "test:issue18": "tsx src/scripts/testIssue18WarehouseLocations.ts",
     "test:issue19": "tsx src/scripts/testIssue19PushAndShiftPin.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",

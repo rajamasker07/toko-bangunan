@@ -20,6 +20,7 @@ import type {
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
+  MediaUploadPurpose,
   MoveVariantLocationRequest,
   NotificationListFilters,
   NotificationListResponse,
@@ -56,6 +57,7 @@ import type {
   UpdateVariantRequest,
   UpdateVariantResponse,
   UpdateWarehouseLocationRequest,
+  UploadedMediaResult,
   VariantDetailPayload,
   VariantLocationsResponse,
   WarehouseLocationDetail,
@@ -165,6 +167,27 @@ export function getApiBaseUrl(): string {
     return origin;
   }
   return `${origin}/api/v1`;
+}
+
+/**
+ * Mengubah path relatif media dari backend (`/api/v1/media/:id/file?exp=...&sig=...`)
+ * menjadi URL lengkap berbasis server origin aktif (tahan perubahan IP LAN).
+ */
+export function resolveServerAssetUrl(
+  pathOrUrl: string | null | undefined,
+  overrideOrigin?: string
+): string | null {
+  if (typeof pathOrUrl !== 'string') return null;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return null;
+  if (/^(https?:|data:|file:|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const rawOrigin = (overrideOrigin || getServerOrigin()).trim().replace(/\/+$/, '');
+  const hostOrigin = rawOrigin.replace(/\/api(?:\/v1)?$/i, '');
+  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${hostOrigin}${normalizedPath}`;
 }
 
 export function getLatestServerVersion(): string | null {
@@ -681,6 +704,57 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #17: Upload Foto Bukti Muatan & Tanda Tangan Digital Opsional (POD)
+  uploadPodMedia: async (params: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    purpose: MediaUploadPurpose;
+  }): Promise<UploadedMediaResult> => {
+    const buildFormData = async (): Promise<FormData> => {
+      const formData = new FormData();
+      formData.append('purpose', params.purpose);
+
+      // Pada Expo Web, URI berupa blob:/data: perlu dikonversi menjadi Blob sebelum append ke FormData
+      const isWeb =
+        typeof document !== 'undefined' &&
+        typeof window !== 'undefined' &&
+        (params.uri.startsWith('blob:') || params.uri.startsWith('data:'));
+
+      if (isWeb) {
+        const res = await fetch(params.uri);
+        const blob = await res.blob();
+        formData.append('file', blob, params.fileName);
+      } else {
+        formData.append('file', {
+          uri: params.uri,
+          name: params.fileName,
+          type: params.mimeType,
+        } as any);
+      }
+      return formData;
+    };
+
+    const formData = await buildFormData();
+    const response = await executeWithAuthRetry('/media/upload', (token) => {
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return {
+        method: 'POST',
+        headers,
+        body: formData,
+      };
+    });
+
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      throwApiErrorFromPayload(response, json);
+    }
+    return json.data as UploadedMediaResult;
+  },
 
   // Issue #15 & #10: Goods Receipt & Quick Bind Barcode endpoints
   getSuppliers: (params?: { search?: string; isActive?: boolean }) => {

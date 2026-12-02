@@ -187,6 +187,21 @@ export interface ReservationPickupItemRecord {
   remaining_base_after?: number | string;
 }
 
+export type MediaUploadPurpose =
+  | 'PICKUP_PHOTO'
+  | 'PICKUP_SIGNATURE'
+  | 'GOODS_RECEIPT_PHOTO';
+
+export interface UploadedMediaResult {
+  id: string;
+  purpose: MediaUploadPurpose;
+  url: string;
+  signed_url: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
 export interface ReservationPickupRecord {
   id: string;
   reservation_id?: string;
@@ -196,6 +211,8 @@ export interface ReservationPickupRecord {
   handed_by: string | null;
   user_id?: string | null;
   handed_by_username?: string | null;
+  photo_url?: string | null;
+  signature_url?: string | null;
   picked_up_at: string;
   items: ReservationPickupItemRecord[];
 }
@@ -414,6 +431,8 @@ export interface PickupReservationRequest {
   receiver_name: string;
   vehicle_plate?: string;
   notes?: string;
+  photo_url?: string | null;
+  signature_url?: string | null;
   items: PickupReservationItemInput[];
 }
 

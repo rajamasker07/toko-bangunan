@@ -121,7 +121,7 @@ export class ReservationController {
     try {
       const id = String(req.params.id ?? '').trim();
       const idempotencyKey = resolveIdempotencyKey(req);
-      const { receiver_name, vehicle_plate, notes, items } = req.body || {};
+      const { receiver_name, vehicle_plate, notes, photo_url, signature_url, items } = req.body || {};
 
       if (!receiver_name || !items || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({
@@ -136,6 +136,8 @@ export class ReservationController {
         receiver_name,
         vehicle_plate,
         notes,
+        photo_url: photo_url ?? null,
+        signature_url: signature_url ?? null,
         user_id: actor.userId,
         handed_by: actor.fullName,
         items,
