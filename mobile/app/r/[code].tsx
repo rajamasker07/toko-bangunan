@@ -28,13 +28,14 @@ import {
 } from '../../src/utils/pickupReceiptPdf';
 import {
   formatBytesCompact,
-  pickAndCompressPodPhoto,
+  pickAndCompressPodPhotoFromGallery,
   type CompressedPodPhoto,
 } from '../../src/utils/podImageCompressor';
 import { buildReservationCustomerMessage, openWhatsApp } from '../../src/utils/whatsapp';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
 import { FieldButton } from '../../src/components/ui/FieldButton';
+import { PodCameraModal } from '../../src/components/operations/PodCameraModal';
 import {
   SignaturePadModal,
   type CapturedSignatureResult,
@@ -72,6 +73,7 @@ export default function ReservationDetailAndPickupScreen() {
   const [podPhoto, setPodPhoto] = useState<CompressedPodPhoto | null>(null);
   const [uploadedPhotoUrl, setUploadedPhotoUrl] = useState<string | null>(null);
   const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [podSignature, setPodSignature] = useState<CapturedSignatureResult | null>(null);
   const [uploadedSignatureUrl, setUploadedSignatureUrl] = useState<string | null>(null);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
@@ -146,20 +148,27 @@ export default function ReservationDetailAndPickupScreen() {
       .filter((it) => it.qty_picked_up_base > 0);
   }, [pickableItems, selectedItems, pickupQtyMap]);
 
-  const handlePickPodPhoto = async (source: 'camera' | 'gallery') => {
+  const handleOpenPodCamera = () => {
+    if (pickingPhoto || submitting) return;
+    setFormError(null);
+    triggerFieldFeedback('tap');
+    setCameraModalOpen(true);
+  };
+
+  const handlePickPodGallery = async () => {
     if (pickingPhoto || submitting) return;
     setFormError(null);
     setPickingPhoto(true);
     try {
       await triggerFieldFeedback('tap');
-      const outcome = await pickAndCompressPodPhoto(source);
+      const outcome = await pickAndCompressPodPhotoFromGallery();
       if (outcome.status === 'ok' && outcome.photo) {
         setPodPhoto(outcome.photo);
         setUploadedPhotoUrl(null);
         await triggerFieldFeedback('success');
       } else if (outcome.status === 'permission-denied' || outcome.status === 'error') {
         await triggerFieldFeedback('warning');
-        setFormError(outcome.message || 'Tidak dapat mengambil foto bukti muatan.');
+        setFormError(outcome.message || 'Tidak dapat memilih foto dari galeri.');
       }
     } finally {
       setPickingPhoto(false);
@@ -705,11 +714,11 @@ export default function ReservationDetailAndPickupScreen() {
                       </Text>
                       <View style={styles.podMiniActions}>
                         <FieldButton
-                          label="Ganti"
+                          label="Foto Ulang"
                           variant="outline"
                           compact
                           disabled={pickingPhoto || submitting}
-                          onPress={() => void handlePickPodPhoto('camera')}
+                          onPress={handleOpenPodCamera}
                         />
                         <FieldButton
                           label="Hapus"
@@ -728,22 +737,22 @@ export default function ReservationDetailAndPickupScreen() {
                 ) : (
                   <View style={styles.shareActionsRow}>
                     <FieldButton
-                      label={pickingPhoto ? 'Memproses...' : 'Foto Kamera'}
+                      label="Foto Kamera"
                       variant="secondary"
+                      compact
+                      style={{ flex: 1 }}
+                      disabled={pickingPhoto || submitting}
+                      onPress={handleOpenPodCamera}
+                      icon={<Ionicons name="camera-outline" size={18} color={colors.text} />}
+                    />
+                    <FieldButton
+                      label={pickingPhoto ? 'Memproses...' : 'Pilih Galeri'}
+                      variant="outline"
                       compact
                       style={{ flex: 1 }}
                       loading={pickingPhoto}
                       disabled={pickingPhoto || submitting}
-                      onPress={() => void handlePickPodPhoto('camera')}
-                      icon={<Ionicons name="camera-outline" size={18} color={colors.text} />}
-                    />
-                    <FieldButton
-                      label="Pilih Galeri"
-                      variant="outline"
-                      compact
-                      style={{ flex: 1 }}
-                      disabled={pickingPhoto || submitting}
-                      onPress={() => void handlePickPodPhoto('gallery')}
+                      onPress={() => void handlePickPodGallery()}
                       icon={<Ionicons name="images-outline" size={18} color={colors.text} />}
                     />
                   </View>
@@ -1059,6 +1068,17 @@ export default function ReservationDetailAndPickupScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Modal Kamera In-App Foto Bukti Muatan (Opsional, bebas crash Expo Go) */}
+      <PodCameraModal
+        visible={cameraModalOpen}
+        onClose={() => setCameraModalOpen(false)}
+        onCaptured={(capturedPhoto) => {
+          setPodPhoto(capturedPhoto);
+          setUploadedPhotoUrl(null);
+          setCameraModalOpen(false);
+        }}
+      />
 
       {/* Modal Kanvas Tanda Tangan Digital Penerima (Opsional) */}
       <SignaturePadModal

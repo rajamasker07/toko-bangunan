@@ -54,6 +54,7 @@ import {
   sanitizePushRegistrationError,
 } from '../utils/pushNotifications';
 import {
+  buildGalleryPickerOptions,
   computeResizeDimensions,
   formatBytesCompact,
   getPodCompressionPlans,
@@ -634,6 +635,12 @@ async function runTests() {
   assert.deepEqual(smallNoUpscale, { width: 800, height: 600 });
   assert.equal(getPodCompressionPlans().length, 3);
   assert.equal(formatBytesCompact(184320), '180 KB');
+  const galleryOpts = buildGalleryPickerOptions();
+  assert.deepEqual(
+    galleryOpts.mediaTypes,
+    ['images'],
+    'Wajib memakai array MediaType non-deprecated SDK 58'
+  );
 
   assert.equal(
     resolveServerAssetUrl('/api/v1/media/abc/file?exp=1&sig=2', 'http://192.168.1.99:5000'),

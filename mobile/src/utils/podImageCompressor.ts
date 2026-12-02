@@ -60,6 +60,19 @@ export function getPodCompressionPlans(): CompressionAttemptPlan[] {
   ];
 }
 
+/**
+ * Opsi non-deprecated untuk expo-image-picker SDK 58 (memakai array MediaType `['images']`,
+ * bukan `ImagePicker.MediaTypeOptions` yang sudah deprecated).
+ */
+export function buildGalleryPickerOptions() {
+  return {
+    mediaTypes: ['images'] as Array<'images'>,
+    allowsEditing: false,
+    quality: 0.85,
+    exif: false,
+  };
+}
+
 export function formatBytesCompact(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
     return '-';
@@ -116,16 +129,20 @@ async function measureLocalFileSize(uri: string): Promise<number | null> {
 
 /**
  * Mengompresi gambar sumber secara adaptif ke format JPEG dengan target <= 250 KB.
+ * Menggunakan API kontekstual modern SDK 58 (`ImageManipulator.manipulate`) dengan pelepasan
+ * memori eksplisit (`release()`), serta fallback aman bila diperlukan.
  */
 export async function compressPodPhoto(
   sourceUri: string,
   origWidth?: number,
   origHeight?: number
 ): Promise<CompressedPodPhoto> {
-  const Manipulator = safeRequire('expo-image-manipulator');
+  const ManipulatorMod = safeRequire('expo-image-manipulator');
   const fileName = `pod-photo-${Date.now()}.jpg`;
+  const jpegFormat = ManipulatorMod?.SaveFormat?.JPEG ?? 'jpeg';
+  const contextualApi = ManipulatorMod?.ImageManipulator;
 
-  if (!Manipulator?.manipulateAsync) {
+  if (!contextualApi?.manipulate && typeof ManipulatorMod?.manipulateAsync !== 'function') {
     const sizeBytes = await measureLocalFileSize(sourceUri);
     return {
       uri: sourceUri,
@@ -141,26 +158,59 @@ export async function compressPodPhoto(
   let bestResult: CompressedPodPhoto | null = null;
 
   for (const plan of plans) {
-    const actions: Array<Record<string, unknown>> = [];
+    let targetResize: { width: number; height?: number } | null = null;
     if (origWidth && origHeight) {
       const resized = computeResizeDimensions(origWidth, origHeight, plan.maxWidth);
       if (resized && (resized.width < origWidth || resized.height < origHeight)) {
-        actions.push({ resize: { width: resized.width, height: resized.height } });
+        targetResize = { width: resized.width, height: resized.height };
       }
     } else {
-      actions.push({ resize: { width: plan.maxWidth } });
+      targetResize = { width: plan.maxWidth };
     }
 
-    const manipulated = await Manipulator.manipulateAsync(sourceUri, actions, {
-      compress: plan.quality,
-      format: Manipulator.SaveFormat?.JPEG ?? 'jpeg',
-    });
+    let outUri = sourceUri;
+    let outWidth = origWidth || 0;
+    let outHeight = origHeight || 0;
 
-    const sizeBytes = await measureLocalFileSize(manipulated.uri);
+    if (typeof contextualApi?.manipulate === 'function') {
+      const context = contextualApi.manipulate(sourceUri);
+      let imageRef: any = null;
+      try {
+        if (targetResize) {
+          context.resize(targetResize);
+        }
+        imageRef = await context.renderAsync();
+        const saved = await imageRef.saveAsync({
+          compress: plan.quality,
+          format: jpegFormat,
+        });
+        outUri = saved.uri;
+        outWidth = saved.width || outWidth;
+        outHeight = saved.height || outHeight;
+      } finally {
+        try {
+          imageRef?.release?.();
+        } catch {}
+        try {
+          context?.release?.();
+        } catch {}
+      }
+    } else {
+      const actions = targetResize ? [{ resize: targetResize }] : [];
+      const manipulated = await ManipulatorMod.manipulateAsync(sourceUri, actions, {
+        compress: plan.quality,
+        format: jpegFormat,
+      });
+      outUri = manipulated.uri;
+      outWidth = manipulated.width || outWidth;
+      outHeight = manipulated.height || outHeight;
+    }
+
+    const sizeBytes = await measureLocalFileSize(outUri);
     bestResult = {
-      uri: manipulated.uri,
-      width: manipulated.width || origWidth || 0,
-      height: manipulated.height || origHeight || 0,
+      uri: outUri,
+      width: outWidth,
+      height: outHeight,
       sizeBytes,
       mimeType: 'image/jpeg',
       fileName,
@@ -175,49 +225,30 @@ export async function compressPodPhoto(
 }
 
 /**
- * Membuka kamera atau galeri untuk memilih foto bukti muatan (opsional) dan otomatis mengompresinya.
+ * Memilih foto bukti muatan dari Galeri (`PickVisualMedia`) menggunakan opsi non-deprecated SDK 58,
+ * lalu otomatis mengompresinya ke ~150–250 KB.
+ * Catatan: Pengambilan dari Kamera menggunakan `PodCameraModal` berbasis `expo-camera` in-app
+ * agar bebas dari crash `FileUriExposedException` (`ImagePickerFileProvider` ScopedContext) di Expo Go Android.
  */
-export async function pickAndCompressPodPhoto(
-  source: 'camera' | 'gallery'
-): Promise<PickPodPhotoOutcome> {
+export async function pickAndCompressPodPhotoFromGallery(): Promise<PickPodPhotoOutcome> {
   const ImagePicker = safeRequire('expo-image-picker');
-  if (!ImagePicker) {
+  if (!ImagePicker?.launchImageLibraryAsync) {
     return {
       status: 'error',
-      message: 'Modul kamera/galeri belum tersedia pada build aplikasi ini.',
+      message: 'Modul galeri foto belum tersedia pada build aplikasi ini.',
     };
   }
 
   try {
-    if (source === 'camera') {
-      const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm?.granted) {
-        return {
-          status: 'permission-denied',
-          message: 'Izin kamera ditolak. Aktifkan izin kamera di Pengaturan HP untuk memotret muatan.',
-        };
-      }
-    } else {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm?.granted) {
-        return {
-          status: 'permission-denied',
-          message: 'Izin galeri ditolak. Aktifkan izin foto di Pengaturan HP untuk memilih gambar.',
-        };
-      }
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm?.granted) {
+      return {
+        status: 'permission-denied',
+        message: 'Izin galeri ditolak. Aktifkan izin foto di Pengaturan HP untuk memilih gambar.',
+      };
     }
 
-    const pickerOptions = {
-      mediaTypes: ImagePicker.MediaTypeOptions?.Images ?? ['images'],
-      allowsEditing: false,
-      quality: 0.85,
-      exif: false,
-    };
-
-    const result =
-      source === 'camera'
-        ? await ImagePicker.launchCameraAsync(pickerOptions)
-        : await ImagePicker.launchImageLibraryAsync(pickerOptions);
+    const result = await ImagePicker.launchImageLibraryAsync(buildGalleryPickerOptions());
 
     if (result?.canceled || !Array.isArray(result?.assets) || result.assets.length === 0) {
       return { status: 'cancelled' };
@@ -225,7 +256,7 @@ export async function pickAndCompressPodPhoto(
 
     const asset = result.assets[0];
     if (!asset?.uri) {
-      return { status: 'error', message: 'Gagal membaca gambar yang dipilih.' };
+      return { status: 'error', message: 'Gagal membaca gambar yang dipilih dari galeri.' };
     }
 
     const compressed = await compressPodPhoto(asset.uri, asset.width, asset.height);
@@ -233,7 +264,7 @@ export async function pickAndCompressPodPhoto(
   } catch (err: any) {
     return {
       status: 'error',
-      message: err?.message || 'Gagal mengambil atau mengompresi foto muatan.',
+      message: err?.message || 'Gagal memilih atau mengompresi foto dari galeri.',
     };
   }
 }
