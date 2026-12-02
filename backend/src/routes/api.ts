@@ -19,6 +19,7 @@ import { GoodsReceiptController } from '../controllers/goodsReceiptController.js
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
 import { NotificationController } from '../controllers/notificationController.js';
+import { MediaController } from '../controllers/mediaController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -28,7 +29,7 @@ import {
   requirePermission,
 } from '../middleware/auth.js';
 import { createLoginRateLimiter, loginRateLimiter } from '../middleware/rateLimit.js';
-import { importFileUpload, sqlFileUpload } from '../middleware/upload.js';
+import { importFileUpload, podImageUpload, sqlFileUpload } from '../middleware/upload.js';
 
 const router = Router();
 const shiftPinRateLimiter = createLoginRateLimiter({
@@ -45,6 +46,8 @@ router.get('/version', (_req, res) => {
 });
 router.post('/auth/login', loginRateLimiter, AuthController.login);
 router.post('/auth/refresh', AuthController.refresh);
+// Penyajian file bukti POD (memvalidasi HMAC signed query ?exp=&sig= ATAU Bearer JWT di controller)
+router.get('/media/:id/file', MediaController.serveFile);
 
 // ==========================================
 // FAIL-CLOSED AUTH GATE (All routes below require valid active session)
@@ -492,6 +495,22 @@ if (!env.isProduction) {
   router.post('/notifications/test', NotificationController.sendTest);
 }
 router.post('/notifications/run-check', NotificationController.runCheck);
+
+// Proof-of-Delivery Media Upload (Foto Bukti Muatan & Tanda Tangan Digital Opsional — Issue #17)
+// Mendukung JSON { purpose, file_name, mime_type, data_base64 } (anti bug FormData %2540 di Android)
+// maupun multipart/form-data field "file".
+router.post(
+  '/media/upload',
+  requireAnyPermission('reservations:pickup', 'stock:adjust'),
+  (req, res, next) => {
+    if (req.is('multipart/form-data')) {
+      podImageUpload.single('file')(req, res, next);
+      return;
+    }
+    next();
+  },
+  MediaController.upload
+);
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)
 router.get('/reservations', requirePermission('reservations:read'), ReservationController.list);

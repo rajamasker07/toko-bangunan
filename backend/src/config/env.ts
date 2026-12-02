@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -62,6 +63,8 @@ function resolveCorsOrigins(): string[] {
 const refreshDaysRaw = Number(process.env.JWT_REFRESH_TTL_DAYS || 7);
 const pushIntervalRaw = Number(process.env.PUSH_SCHEDULER_INTERVAL_MINUTES || 15);
 const pushCooldownRaw = Number(process.env.PUSH_ALERT_COOLDOWN_HOURS || 6);
+const maxPodImageBytesRaw = Number(process.env.MAX_POD_IMAGE_BYTES || 2 * 1024 * 1024);
+const mediaSignedTtlRaw = Number(process.env.MEDIA_SIGNED_URL_TTL_SECONDS || 86400);
 
 function resolveRefreshGraceWindowSeconds(): number {
   const raw = process.env.JWT_REFRESH_GRACE_WINDOW_SECONDS?.trim().toLowerCase();
@@ -91,6 +94,19 @@ export const env = {
         ? Math.min(Math.floor(pushCooldownRaw), 168)
         : 6,
     expoAccessToken: process.env.EXPO_ACCESS_TOKEN?.trim() || null,
+  },
+  uploads: {
+    storageDir: process.env.UPLOAD_STORAGE_DIR?.trim()
+      ? path.resolve(process.env.UPLOAD_STORAGE_DIR.trim())
+      : path.resolve(process.cwd(), 'uploads'),
+    maxImageSizeBytes:
+      Number.isFinite(maxPodImageBytesRaw) && maxPodImageBytesRaw >= 64 * 1024
+        ? Math.min(Math.floor(maxPodImageBytesRaw), 10 * 1024 * 1024)
+        : 2 * 1024 * 1024,
+    signedUrlTtlSeconds:
+      Number.isFinite(mediaSignedTtlRaw) && mediaSignedTtlRaw >= 60
+        ? Math.min(Math.floor(mediaSignedTtlRaw), 7 * 86400)
+        : 86400,
   },
   bootstrapOwner: {
     username: (process.env.BOOTSTRAP_OWNER_USERNAME || 'owner').trim().toLowerCase(),

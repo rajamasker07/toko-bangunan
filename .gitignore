@@ -39,3 +39,6 @@ mobile/.expo/
 mobile/android/
 mobile/ios/
 mobile/web-build/
+
+# Uploaded Proof-of-Delivery media files
+backend/uploads/

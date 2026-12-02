@@ -62,7 +62,7 @@ app.use(
     ],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '6mb' }));
 
 // Sisipkan metadata versi aplikasi & kontrak API pada setiap respons HTTP
 app.use((_req, res, next) => {
@@ -121,11 +121,15 @@ app.use((_req, res) => {
 app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof multer.MulterError || err?.name === 'MulterError') {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      logger.warn('HTTP', 'Upload rejected: file size exceeds 5 MB limit', { ip: req.ip });
+      const isMediaRoute = req.originalUrl.includes('/media/upload');
+      const maxLabel = isMediaRoute
+        ? `${Math.round(env.uploads.maxImageSizeBytes / (1024 * 1024))} MB`
+        : '5 MB';
+      logger.warn('HTTP', `Upload rejected: file size exceeds ${maxLabel} limit`, { ip: req.ip });
       res.status(413).json({
         success: false,
         code: 'FILE_TOO_LARGE',
-        message: 'Ukuran file melebihi batas maksimal 5 MB.',
+        message: `Ukuran file melebihi batas maksimal ${maxLabel}.`,
       });
       return;
     }

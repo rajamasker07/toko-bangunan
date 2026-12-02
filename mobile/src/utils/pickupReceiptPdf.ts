@@ -1,6 +1,54 @@
 import { formatQty, parseDecimal } from './decimal';
 import { openWhatsApp } from './whatsapp';
+import { getAccessToken, resolveServerAssetUrl } from '../services/apiClient';
 import type { ReservationDetailPayload, ReservationPickupRecord } from '../types';
+
+export interface EmbeddedReceiptMedia {
+  photoDataUri?: string | null;
+  signatureDataUri?: string | null;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return typeof btoa === 'function' ? btoa(binary) : '';
+}
+
+async function fetchMediaAsDataUri(rawUrl: string | null | undefined): Promise<string | null> {
+  const resolved = resolveServerAssetUrl(rawUrl);
+  if (!resolved) return null;
+  if (resolved.startsWith('data:image/')) return resolved;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const token = await getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const response = await fetch(resolved, { headers, signal: controller.signal });
+    if (!response.ok) return null;
+    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.toLowerCase().startsWith('image/')) return null;
+
+    const arrayBuffer = await response.arrayBuffer();
+    const base64 = uint8ArrayToBase64(new Uint8Array(arrayBuffer));
+    if (!base64) return null;
+    return `data:${contentType.split(';')[0].trim()};base64,${base64}`;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function getRNRuntime(): {
   Platform?: { OS?: string };
@@ -123,7 +171,8 @@ export function buildPickupReceiptWhatsappText(
  */
 export function buildPickupReceiptHtml(
   reservation: ReservationDetailPayload,
-  pickup: ReservationPickupRecord
+  pickup: ReservationPickupRecord,
+  embeddedMedia?: EmbeddedReceiptMedia
 ): string {
   const pickupItems = Array.isArray(pickup.items) ? pickup.items : [];
 
@@ -295,6 +344,48 @@ export function buildPickupReceiptHtml(
       padding-top: 6px;
       font-weight: 700;
     }
+    .sign-line-signed {
+      margin-top: 8px;
+      border-top: 1px solid #475569;
+      padding-top: 6px;
+      font-weight: 700;
+    }
+    .sign-img-wrap {
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 8px;
+    }
+    .sign-img {
+      max-height: 52px;
+      max-width: 170px;
+      object-fit: contain;
+    }
+    .pod-photo-box {
+      margin-top: 18px;
+      padding: 10px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      text-align: center;
+      page-break-inside: avoid;
+    }
+    .pod-photo-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .pod-photo-img {
+      max-width: 100%;
+      max-height: 220px;
+      border-radius: 6px;
+      object-fit: contain;
+      border: 1px solid #cbd5e1;
+    }
     .footer {
       margin-top: 24px;
       padding-top: 10px;
@@ -378,9 +469,22 @@ export function buildPickupReceiptHtml(
     </div>
     <div class="sign-col">
       <div>Penerima / Supir</div>
-      <div class="sign-line">${escapeHtml(pickup.receiver_name)}</div>
+      ${
+        embeddedMedia?.signatureDataUri
+          ? `<div class="sign-img-wrap"><img class="sign-img" src="${embeddedMedia.signatureDataUri}" alt="Tanda tangan penerima" /></div><div class="sign-line-signed">${escapeHtml(pickup.receiver_name)}</div>`
+          : `<div class="sign-line">${escapeHtml(pickup.receiver_name)}</div>`
+      }
     </div>
   </div>
+
+  ${
+    embeddedMedia?.photoDataUri
+      ? `<div class="pod-photo-box">
+          <div class="pod-photo-label">Lampiran Foto Bukti Muatan</div>
+          <img class="pod-photo-img" src="${embeddedMedia.photoDataUri}" alt="Foto bukti muatan" />
+        </div>`
+      : ''
+  }
 
   <div class="footer">
     Dokumen dicetak otomatis melalui aplikasi UD Sahabat Gudang • Kode Tiket: ${escapeHtml(reservation.reservation_code)}
@@ -460,7 +564,14 @@ export async function sharePickupReceiptPdf(
   }
 
   isPdfOperationActive = true;
-  const html = buildPickupReceiptHtml(reservation, pickup);
+  const [photoDataUri, signatureDataUri] = await Promise.all([
+    fetchMediaAsDataUri(pickup.photo_url),
+    fetchMediaAsDataUri(pickup.signature_url),
+  ]);
+  const html = buildPickupReceiptHtml(reservation, pickup, {
+    photoDataUri,
+    signatureDataUri,
+  });
   const platformOs = getPlatformOS();
   const fileName = buildSafeReceiptPdfFilename(reservation.reservation_code, pickup.id);
 

@@ -981,13 +981,23 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_reservation_pickups_date ON stock_reservation_pickups(picked_up_at DESC);
     `);
 
-    // 8d. Tambah kolom stock_reservation_pickups.user_id jika belum ada (kompatibel PostgreSQL 9.5)
+    // 8d. Tambah kolom stock_reservation_pickups.user_id, photo_url & signature_url jika belum ada (kompatibel PostgreSQL 9.5)
     if (!(await columnExists(client, 'stock_reservation_pickups', 'user_id'))) {
       await client.query(
         'ALTER TABLE stock_reservation_pickups ADD COLUMN user_id UUID REFERENCES users(id) ON DELETE SET NULL;'
       );
       await client.query(
         'CREATE INDEX IF NOT EXISTS idx_stock_reservation_pickups_user ON stock_reservation_pickups(user_id);'
+      );
+    }
+    if (!(await columnExists(client, 'stock_reservation_pickups', 'photo_url'))) {
+      await client.query(
+        'ALTER TABLE stock_reservation_pickups ADD COLUMN photo_url TEXT;'
+      );
+    }
+    if (!(await columnExists(client, 'stock_reservation_pickups', 'signature_url'))) {
+      await client.query(
+        'ALTER TABLE stock_reservation_pickups ADD COLUMN signature_url TEXT;'
       );
     }
 
@@ -1253,6 +1263,24 @@ export async function initializeDatabase() {
         WHERE read_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_notification_logs_dedupe
         ON notification_logs(user_id, dedupe_key, created_at DESC);
+    `);
+
+    // 8j. Media Uploads Registry (Penyimpanan Foto Bukti Muatan & Tanda Tangan Digital POD — Issue #17)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS media_uploads (
+        id UUID PRIMARY KEY,
+        purpose VARCHAR(40) NOT NULL,
+        original_filename VARCHAR(255),
+        storage_rel_path TEXT NOT NULL,
+        mime_type VARCHAR(60) NOT NULL,
+        size_bytes INT NOT NULL,
+        uploaded_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_media_uploads_purpose_date
+        ON media_uploads(purpose, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_uploads_uploader
+        ON media_uploads(uploaded_by_user_id);
     `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong

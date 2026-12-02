@@ -1414,6 +1414,45 @@ export const StockReservationView: React.FC<StockReservationViewProps> = ({
                                 </div>
                               </div>
                             )}
+
+                            {(p.photo_url || p.signature_url) && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                {p.photo_url && (
+                                  <a
+                                    href={p.photo_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-2 p-1.5 pr-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-amber-400 transition-colors"
+                                  >
+                                    <img
+                                      src={p.photo_url}
+                                      alt={`Foto muatan ${p.receiver_name}`}
+                                      className="w-9 h-9 rounded object-cover border border-slate-200 dark:border-slate-700"
+                                    />
+                                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                      Foto Bukti Muatan
+                                    </span>
+                                  </a>
+                                )}
+                                {p.signature_url && (
+                                  <a
+                                    href={p.signature_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-2 p-1.5 pr-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-amber-400 transition-colors"
+                                  >
+                                    <img
+                                      src={p.signature_url}
+                                      alt={`Tanda tangan ${p.receiver_name}`}
+                                      className="w-14 h-9 rounded object-contain bg-white border border-slate-200 p-0.5"
+                                    />
+                                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                      Tanda Tangan POD
+                                    </span>
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>

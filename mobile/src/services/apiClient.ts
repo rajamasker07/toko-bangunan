@@ -20,6 +20,7 @@ import type {
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
+  MediaUploadPurpose,
   MoveVariantLocationRequest,
   NotificationListFilters,
   NotificationListResponse,
@@ -56,6 +57,7 @@ import type {
   UpdateVariantRequest,
   UpdateVariantResponse,
   UpdateWarehouseLocationRequest,
+  UploadedMediaResult,
   VariantDetailPayload,
   VariantLocationsResponse,
   WarehouseLocationDetail,
@@ -165,6 +167,87 @@ export function getApiBaseUrl(): string {
     return origin;
   }
   return `${origin}/api/v1`;
+}
+
+/**
+ * Mengubah path relatif media dari backend (`/api/v1/media/:id/file?exp=...&sig=...`)
+ * menjadi URL lengkap berbasis server origin aktif (tahan perubahan IP LAN).
+ */
+export function resolveServerAssetUrl(
+  pathOrUrl: string | null | undefined,
+  overrideOrigin?: string
+): string | null {
+  if (typeof pathOrUrl !== 'string') return null;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return null;
+  if (/^(https?:|data:|file:|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const rawOrigin = (overrideOrigin || getServerOrigin()).trim().replace(/\/+$/, '');
+  const hostOrigin = rawOrigin.replace(/\/api(?:\/v1)?$/i, '');
+  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${hostOrigin}${normalizedPath}`;
+}
+
+export function extractBase64FromDataUri(uri: string): string | null {
+  if (typeof uri !== 'string') return null;
+  const trimmed = uri.trim();
+  if (!trimmed.startsWith('data:')) return null;
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx === -1) return null;
+  const raw = trimmed.slice(commaIdx + 1).trim();
+  return raw || null;
+}
+
+async function resolveMediaBase64ForUpload(
+  uri: string,
+  inlineBase64?: string | null
+): Promise<string> {
+  if (typeof inlineBase64 === 'string' && inlineBase64.trim()) {
+    return inlineBase64.trim();
+  }
+
+  const fromDataUri = extractBase64FromDataUri(uri);
+  if (fromDataUri) {
+    return fromDataUri;
+  }
+
+  // Native Android / iOS: baca base64 menggunakan JSI `expo-file-system` File
+  // (tahan path ScopedContext `%2540` di Expo Go Android)
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const FileSystem = require('expo-file-system');
+    const normalizedUri = uri.startsWith('/') ? `file://${uri}` : uri;
+    if (typeof FileSystem?.File === 'function') {
+      const fsFile = new FileSystem.File(normalizedUri);
+      const b64 = await fsFile.base64();
+      if (typeof b64 === 'string' && b64.length > 0) {
+        return b64;
+      }
+    }
+    if (typeof FileSystem?.readAsStringAsync === 'function') {
+      const b64 = await FileSystem.readAsStringAsync(normalizedUri, { encoding: 'base64' });
+      if (typeof b64 === 'string' && b64.length > 0) {
+        return b64;
+      }
+    }
+  } catch {
+    // Lanjut fallback Web fetch -> arrayBuffer
+  }
+
+  const resp = await fetch(uri);
+  const arrayBuffer = await resp.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 export function getLatestServerVersion(): string | null {
@@ -334,10 +417,15 @@ export function refreshSessionSingleFlight(
 async function executeWithAuthRetry(
   path: string,
   buildRequestInit: (token: string | null) => RequestInit,
-  isRetry = false
+  isRetry = false,
+  timeoutMs?: number
 ): Promise<Response> {
   const token = await getAccessToken();
-  const response = await fetchWithTimeout(`${getApiBaseUrl()}${path}`, buildRequestInit(token));
+  const response = await fetchWithTimeout(
+    `${getApiBaseUrl()}${path}`,
+    buildRequestInit(token),
+    timeoutMs
+  );
 
   if (response.status === 401) {
     const json = await safeParseJson(response);
@@ -357,14 +445,14 @@ async function executeWithAuthRetry(
       // Jika request paralel lain baru saja memperbarui access_token, langsung retry tanpa refresh ulang
       const latestToken = await getAccessToken();
       if (latestToken && latestToken !== token) {
-        return executeWithAuthRetry(path, buildRequestInit, true);
+        return executeWithAuthRetry(path, buildRequestInit, true, timeoutMs);
       }
 
       const storedRefresh = await getRefreshToken();
       if (storedRefresh) {
         try {
           await refreshSessionSingleFlight(storedRefresh);
-          return executeWithAuthRetry(path, buildRequestInit, true);
+          return executeWithAuthRetry(path, buildRequestInit, true, timeoutMs);
         } catch (refreshErr) {
           if (
             refreshErr instanceof ApiError &&
@@ -388,28 +476,33 @@ async function executeWithAuthRetry(
 
 export async function fetchJson<T>(
   path: string,
-  options?: RequestInit & { idempotencyKey?: string }
+  options?: RequestInit & { idempotencyKey?: string; timeoutMs?: number }
 ): Promise<T> {
-  const { idempotencyKey, ...restOptions } = options || {};
+  const { idempotencyKey, timeoutMs, ...restOptions } = options || {};
 
-  const response = await executeWithAuthRetry(path, (token) => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(restOptions.headers as Record<string, string> | undefined),
-    };
+  const response = await executeWithAuthRetry(
+    path,
+    (token) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(restOptions.headers as Record<string, string> | undefined),
+      };
 
-    if (token && !headers.Authorization) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    if (idempotencyKey) {
-      headers['Idempotency-Key'] = idempotencyKey;
-    }
+      if (token && !headers.Authorization) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      if (idempotencyKey) {
+        headers['Idempotency-Key'] = idempotencyKey;
+      }
 
-    return {
-      ...restOptions,
-      headers,
-    };
-  });
+      return {
+        ...restOptions,
+        headers,
+      };
+    },
+    false,
+    timeoutMs
+  );
 
   const json = await safeParseJson(response);
   if (!response.ok || json?.success === false) {
@@ -681,6 +774,30 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #17: Upload Foto Bukti Muatan & Tanda Tangan Digital Opsional (POD)
+  // Menggunakan transport JSON `data_base64` melalui pipa `fetchJson` yang sama dengan endpoint API lain,
+  // sehingga bebas dari kegagalan `ContentResolver.openInputStream` (%2540 ScopedContext) dan
+  // inkompatibilitas `FormData` pada Android Expo Go maupun Dev Build.
+  uploadPodMedia: async (params: {
+    uri: string;
+    base64?: string | null;
+    fileName: string;
+    mimeType: string;
+    purpose: MediaUploadPurpose;
+  }): Promise<UploadedMediaResult> => {
+    const dataBase64 = await resolveMediaBase64ForUpload(params.uri, params.base64);
+    return fetchJson<UploadedMediaResult>('/media/upload', {
+      method: 'POST',
+      timeoutMs: 30_000,
+      body: JSON.stringify({
+        purpose: params.purpose,
+        file_name: params.fileName,
+        mime_type: params.mimeType,
+        data_base64: dataBase64,
+      }),
+    });
+  },
 
   // Issue #15 & #10: Goods Receipt & Quick Bind Barcode endpoints
   getSuppliers: (params?: { search?: string; isActive?: boolean }) => {
