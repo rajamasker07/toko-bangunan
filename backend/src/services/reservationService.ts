@@ -489,7 +489,15 @@ export class ReservationService {
    * Get single reservation by ID with items, products, variants, and pickup history
    */
   static async getReservationById(id: string, db: Pool | PoolClient = pool) {
-    return this.queryReservationSingle('r.id = $1', id, db);
+    const trimmedId = typeof id === 'string' ? id.trim() : '';
+    if (!isValidUuid(trimmedId)) {
+      throw new AppHttpError(
+        400,
+        'Format ID reservasi tidak valid. Gunakan UUID yang valid atau endpoint /api/reservations/by-code/:code untuk kode TTP-....',
+        'INVALID_RESERVATION_ID'
+      );
+    }
+    return this.queryReservationSingle('r.id = $1', trimmedId, db);
   }
 
   /**

@@ -63,14 +63,18 @@ export class ReservationController {
 
   static async getById(req: Request, res: Response) {
     try {
-      const id = String(req.params.id);
+      const id = String(req.params.id ?? '').trim();
       const reservation = await ReservationService.getReservationById(id);
       if (!reservation) {
-        return res.status(404).json({ success: false, message: 'Data reservasi tidak ditemukan' });
+        return res.status(404).json({
+          success: false,
+          code: 'RESERVATION_NOT_FOUND',
+          message: 'Data reservasi tidak ditemukan',
+        });
       }
       res.json({ success: true, data: reservation });
-    } catch (error: any) {
-      res.status(500).json({ success: false, message: error.message });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
     }
   }
 
