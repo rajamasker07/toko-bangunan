@@ -4,6 +4,8 @@
  * Dirancang aman untuk Node (unit test), Expo Go SDK 58, Expo Dev Build, dan Web.
  */
 
+import { hasExpoNativeModule } from './optionalNative';
+
 export const POD_PHOTO_TARGET_MAX_BYTES = 250 * 1024; // 250 KB
 export const POD_PHOTO_MAX_DIMENSION = 1280;
 
@@ -90,8 +92,14 @@ export function formatBytesCompact(bytes: number | null | undefined): string {
 
 function safeRequire(name: 'expo-image-picker' | 'expo-image-manipulator' | 'expo-file-system'): any {
   try {
-    if (name === 'expo-image-picker') return require('expo-image-picker');
-    if (name === 'expo-image-manipulator') return require('expo-image-manipulator');
+    if (name === 'expo-image-picker') {
+      if (!hasExpoNativeModule('ExponentImagePicker')) return null;
+      return require('expo-image-picker');
+    }
+    if (name === 'expo-image-manipulator') {
+      if (!hasExpoNativeModule('ExpoImageManipulator')) return null;
+      return require('expo-image-manipulator');
+    }
     if (name === 'expo-file-system') return require('expo-file-system');
     return null;
   } catch {
@@ -136,7 +144,8 @@ async function measureLocalFileSize(uri: string): Promise<number | null> {
 export async function compressPodPhoto(
   sourceUri: string,
   origWidth?: number,
-  origHeight?: number
+  origHeight?: number,
+  fallbackBase64?: string | null
 ): Promise<CompressedPodPhoto> {
   const ManipulatorMod = safeRequire('expo-image-manipulator');
   const fileName = `pod-photo-${Date.now()}.jpg`;
@@ -144,9 +153,13 @@ export async function compressPodPhoto(
   const contextualApi = ManipulatorMod?.ImageManipulator;
 
   if (!contextualApi?.manipulate && typeof ManipulatorMod?.manipulateAsync !== 'function') {
-    const sizeBytes = await measureLocalFileSize(sourceUri);
+    const cleanBase64 = typeof fallbackBase64 === 'string' && fallbackBase64 ? fallbackBase64 : null;
+    const sizeBytes = cleanBase64
+      ? Math.floor((cleanBase64.length * 3) / 4)
+      : await measureLocalFileSize(sourceUri);
     return {
       uri: sourceUri,
+      base64: cleanBase64,
       width: origWidth || 0,
       height: origHeight || 0,
       sizeBytes,

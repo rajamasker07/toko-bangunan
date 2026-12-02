@@ -16,6 +16,7 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { FieldButton } from '../ui/FieldButton';
 import { MIN_TOUCH_SIZE, RADII } from '../../theme/tokens';
 import { triggerFieldFeedback } from '../../utils/feedback';
+import { hasExpoNativeModule } from '../../utils/optionalNative';
 import {
   compressPodPhoto,
   pickAndCompressPodPhotoFromGallery,
@@ -67,8 +68,10 @@ export function PodCameraModal({ visible, onClose, onCaptured }: PodCameraModalP
 
     try {
       await triggerFieldFeedback('tap');
+      const hasManipulator = hasExpoNativeModule('ExpoImageManipulator');
       const captured = await cameraRef.current.takePictureAsync({
-        quality: 0.78,
+        quality: hasManipulator ? 0.78 : 0.42,
+        base64: !hasManipulator,
         exif: false,
         skipProcessing: false,
       });
@@ -78,7 +81,12 @@ export function PodCameraModal({ visible, onClose, onCaptured }: PodCameraModalP
       }
 
       setTorchEnabled(false);
-      const compressed = await compressPodPhoto(captured.uri, captured.width, captured.height);
+      const compressed = await compressPodPhoto(
+        captured.uri,
+        captured.width,
+        captured.height,
+        captured.base64 ?? null
+      );
       await triggerFieldFeedback('success');
       onCaptured(compressed);
     } catch (err: any) {

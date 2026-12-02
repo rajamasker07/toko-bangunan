@@ -60,6 +60,8 @@ import {
   formatBytesCompact,
   getPodCompressionPlans,
 } from '../utils/podImageCompressor';
+import { encodeStrokesToPngDataUri } from '../utils/signaturePngEncoder';
+import { hasExpoNativeModule } from '../utils/optionalNative';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -704,7 +706,28 @@ async function runTests() {
   });
   assert.ok(pdfWithPod.includes('data:image/png;base64,AAA'), 'PDF wajib menyematkan tanda tangan bila ada');
   assert.ok(pdfWithPod.includes('Lampiran Foto Bukti Muatan') && pdfWithPod.includes('data:image/jpeg;base64,BBB'));
-  console.log('   ✓ Kompresi foto POD, resolver URL media & PDF opsional foto/tanda tangan akurat.');
+
+  // Verifikasi pure-TS PNG encoder tanda tangan & non-throwing optional native check
+  assert.equal(hasExpoNativeModule('ExpoApplication'), false);
+  const sigDataUri = encodeStrokesToPngDataUri(
+    [
+      [
+        { x: 20, y: 40 },
+        { x: 140, y: 90 },
+        { x: 210, y: 50 },
+      ],
+    ],
+    300,
+    180
+  );
+  assert.ok(sigDataUri.startsWith('data:image/png;base64,'));
+  const sigPngBuf = Buffer.from(sigDataUri.slice('data:image/png;base64,'.length), 'base64');
+  assert.deepEqual(
+    Array.from(sigPngBuf.subarray(0, 8)),
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'Encoder tanda tangan wajib menghasilkan magic bytes PNG valid'
+  );
+  console.log('   ✓ Kompresi foto POD, resolver URL media, encoder PNG murni & PDF opsional akurat.');
 
   console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #17, #18 & #19) LULUS 100%!');
 }

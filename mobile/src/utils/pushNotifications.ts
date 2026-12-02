@@ -1,4 +1,5 @@
 import { parseWarehouseDeepLink } from './deepLink';
+import { hasExpoNativeModule } from './optionalNative';
 import { mobileApi } from '../services/apiClient';
 
 export type PushRegistrationState =
@@ -54,9 +55,18 @@ function safeRequire(moduleName: string): any {
   try {
     if (moduleName === 'react-native') return require('react-native');
     if (moduleName === 'expo') return require('expo');
-    if (moduleName === 'expo-notifications') return require('expo-notifications');
-    if (moduleName === 'expo-device') return require('expo-device');
     if (moduleName === 'expo-constants') return require('expo-constants');
+    if (moduleName === 'expo-device') {
+      if (!hasExpoNativeModule('ExpoDevice')) return null;
+      return require('expo-device');
+    }
+    if (moduleName === 'expo-notifications') {
+      // `expo-notifications` mengimpor `expo-application` secara top-level yang memanggil
+      // `requireNativeModule('ExpoApplication')`. Cek via `requireOptionalNativeModule` terlebih dahulu
+      // agar Metro `guardedLoadModule` tidak memunculkan RedBox Uncaught Error pada APK Dev Build lama.
+      if (!hasExpoNativeModule('ExpoApplication')) return null;
+      return require('expo-notifications');
+    }
     return null;
   } catch {
     return null;
@@ -180,9 +190,10 @@ export async function registerDeviceForPushNotifications(): Promise<PushRegistra
   const Notifications = safeRequire('expo-notifications');
   if (!Notifications?.getPermissionsAsync) {
     return {
-      status: 'unsupported',
+      status: 'expo-go-fallback',
       token: null,
-      message: 'Modul expo-notifications belum tersedia pada build ini.',
+      message:
+        'Build aplikasi saat ini belum menyertakan modul push native terbaru (jalankan rebuild Dev Build untuk remote push). Kotak Masuk Notifikasi (In-App Alerts) tetap aktif.',
     };
   }
 
