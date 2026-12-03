@@ -2,9 +2,10 @@
 
 Proyek aplikasi terintegrasi untuk pengelolaan data produk, varian, satuan harga bertingkat, kategori hierarkis, dan audit log mutasi stok berbasis waktu (UUIDv7) pada toko bahan bangunan.
 
-Proyek ini terpisah secara modular menjadi dua sub-proyek independen:
+Proyek ini terpisah secara modular menjadi tiga sub-proyek terintegrasi:
 1. **`backend/`**: RESTful API berbasis **Node.js**, **Express.js**, **TypeScript**, dan **PostgreSQL**.
-2. **`frontend/`**: Antarmuka web responsif berbasis **React 18**, **TypeScript**, **Vite**, dan **Tailwind CSS** dengan dukungan penuh **Dark Mode & Light Mode**.
+2. **`frontend/`**: Antarmuka web kasir/admin responsif berbasis **React 18**, **TypeScript**, **Vite**, dan **Tailwind CSS** dengan dukungan penuh **Dark Mode & Light Mode**.
+3. **`mobile/`**: Aplikasi operasional gudang berbasis **Expo (React Native)** untuk pemindaian barcode/QR rak, penerimaan barang supplier, opname terstruktur, dan bukti serah terima (POD).
 
 ---
 
@@ -30,6 +31,9 @@ Proyek ini terpisah secara modular menjadi dua sub-proyek independen:
 ### 2. Jalankan Backend
 ```bash
 cd backend
+cp .env.example .env
+# Pastikan JWT_ACCESS_SECRET di backend/.env diisi minimal 32 karakter (mis. `openssl rand -hex 32`)
+# agar sesi perangkat mobile tetap aktif saat server restart.
 npm install
 # Inisialisasi database & seed data sampel bahan bangunan
 npm run db:init
@@ -38,7 +42,7 @@ npm run db:seed
 npm run dev
 ```
 
-### 3. Jalankan Frontend
+### 3. Jalankan Frontend Web
 Buka terminal baru:
 ```bash
 cd frontend
@@ -48,6 +52,17 @@ npm run dev
 ```
 
 Buka peramban di: **`http://localhost:3000`**
+
+### 4. Jalankan Aplikasi Mobile Gudang (Expo & Akses LAN)
+```bash
+cd mobile
+cp .env.example .env
+npm install
+npm run start
+```
+- **Persistensi Sesi Mobile**: Pastikan `JWT_ACCESS_SECRET` (>= 32 karakter) diset tetap pada `backend/.env`.
+- **Akses HTTP LAN Android (API 28+)**: Pada pengembangan/jaringan LAN lokal (`http://192.168.x.x:5000`), biarkan `EXPO_PUBLIC_ALLOW_CLEARTEXT=true` di `mobile/.env` (mengaktifkan `android.usesCleartextTraffic: true` melalui `expo-build-properties`). Untuk build produksi berbasis HTTPS, set `EXPO_PUBLIC_ALLOW_CLEARTEXT=false`.
+- **Bypass Firewall Dev**: Saat menjalankan `expo start`, `mobile/metro.config.js` juga meneruskan trafik `/api/*` melalui port Metro (`:8081` -> `127.0.0.1:5000`) secara otomatis.
 
 ---
 

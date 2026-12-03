@@ -52,6 +52,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       infoPlist: {
         NSFaceIDUsageDescription:
           'Digunakan untuk membuka kunci cepat aplikasi UD Sahabat Gudang tanpa mengetik ulang kata sandi.',
+        NSAppTransportSecurity: {
+          NSAllowsLocalNetworking: allowCleartext,
+        },
       },
     },
     android: {
