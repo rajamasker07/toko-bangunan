@@ -1289,6 +1289,70 @@ export async function initializeDatabase() {
         ON media_uploads(uploaded_by_user_id);
     `);
 
+    // 8k. Catalog Tombstones & Delta Sync Indexes (Mode Offline-First — Issue #20, kompatibel PostgreSQL 9.5+)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS catalog_tombstones (
+        id BIGSERIAL PRIMARY KEY,
+        entity_type VARCHAR(20) NOT NULL CHECK (entity_type IN ('product', 'variant')),
+        entity_id UUID NOT NULL,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_catalog_tombstones_deleted_at
+        ON catalog_tombstones (deleted_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_catalog_tombstones_entity
+        ON catalog_tombstones (entity_type, entity_id);
+
+      CREATE INDEX IF NOT EXISTS idx_products_updated_at
+        ON products (updated_at DESC, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_product_variants_updated_at
+        ON product_variants (updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_variant_units_updated_at
+        ON variant_units (updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_updated_at
+        ON variant_locations (updated_at DESC);
+
+      CREATE OR REPLACE FUNCTION record_catalog_tombstone()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        INSERT INTO catalog_tombstones (entity_type, entity_id, deleted_at)
+        VALUES (TG_ARGV[0], OLD.id, CURRENT_TIMESTAMP);
+        RETURN OLD;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS trg_products_catalog_tombstone ON products;
+      CREATE TRIGGER trg_products_catalog_tombstone
+        AFTER DELETE ON products
+        FOR EACH ROW
+        EXECUTE PROCEDURE record_catalog_tombstone('product');
+
+      DROP TRIGGER IF EXISTS trg_product_variants_catalog_tombstone ON product_variants;
+      CREATE TRIGGER trg_product_variants_catalog_tombstone
+        AFTER DELETE ON product_variants
+        FOR EACH ROW
+        EXECUTE PROCEDURE record_catalog_tombstone('variant');
+
+      CREATE OR REPLACE FUNCTION touch_parent_variant_updated_at()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        UPDATE product_variants SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.variant_id;
+        RETURN OLD;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS trg_variant_units_delete_touch ON variant_units;
+      CREATE TRIGGER trg_variant_units_delete_touch
+        AFTER DELETE ON variant_units
+        FOR EACH ROW
+        EXECUTE PROCEDURE touch_parent_variant_updated_at();
+
+      DROP TRIGGER IF EXISTS trg_variant_locations_delete_touch ON variant_locations;
+      CREATE TRIGGER trg_variant_locations_delete_touch
+        AFTER DELETE ON variant_locations
+        FOR EACH ROW
+        EXECUTE PROCEDURE touch_parent_variant_updated_at();
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

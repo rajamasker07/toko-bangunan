@@ -14,8 +14,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useOfflineSync } from '../../context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../hooks/useWarehouseKeepAwake';
-import { mobileApi } from '../../services/apiClient';
+import { isNetworkOfflineError, mobileApi } from '../../services/apiClient';
+import { extractConflictDetails } from '../../offline/syncEngine';
+import { ConflictResolutionModal } from '../offline/ConflictResolutionModal';
 import { QuantityStepper } from '../ui/QuantityStepper';
 import { FieldButton } from '../ui/FieldButton';
 import { formatQty, parseDecimal, roundQty } from '../../utils/decimal';
@@ -24,9 +27,11 @@ import { generateIdempotencyKey } from '../../utils/idempotency';
 import { triggerFieldFeedback } from '../../utils/feedback';
 import { MIN_TOUCH_SIZE, RADII } from '../../theme/tokens';
 import type {
+  AdjustStockRequest,
   AdjustStockResponse,
   ManualStockActionType,
   StockAdjustmentMode,
+  SyncOutboxItem,
   VariantDetailPayload,
 } from '../../types';
 
@@ -38,6 +43,7 @@ interface StockOperationModalProps {
   variant: VariantDetailPayload;
   onClose: () => void;
   onSuccess?: (result: AdjustStockResponse) => void;
+  onQueuedOffline?: (outboxItem: SyncOutboxItem) => void;
 }
 
 type IssueSubAction = 'DAMAGED_EXPIRED' | 'RETURN_OUT' | 'RETURN_IN';
@@ -80,9 +86,12 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   variant,
   onClose,
   onSuccess,
+  onQueuedOffline,
 }) => {
   const { colors } = useAppTheme();
+  const { isOffline, enqueueStockAdjust, resolveConflict } = useOfflineSync();
   const queryClient = useQueryClient();
+  const [conflictOutboxItem, setConflictOutboxItem] = useState<SyncOutboxItem | null>(null);
 
   useWarehouseKeepAwake('stock-operation-modal', visible);
 
@@ -266,13 +275,33 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       return;
     }
 
-    const payload = {
+    const payload: AdjustStockRequest = {
       variant_id: variant.id,
       adjustment_mode: adjustmentMode,
       amount: baseAmount,
       movement_type: movementType,
       reference_no: referenceNo.trim() || undefined,
       notes: finalNotes,
+      // Issue #20: sertakan expected_previous_stock pada mode opname (SET) agar
+      // tidak menimpa transaksi kasir secara diam-diam jika stok server berubah
+      ...(adjustmentMode === 'SET' ? { expected_previous_stock: currentStock } : {}),
+    };
+
+    const entityLabel = `${variant.product.name} — ${variant.variant_name}`;
+    const summaryText =
+      adjustmentMode === 'SET'
+        ? `Opname: ${formatQty(currentStock)} → ${formatQty(baseAmount)} ${baseUnitName}`
+        : adjustmentMode === 'ADD'
+          ? `+${formatQty(baseAmount)} ${baseUnitName} (${movementType})`
+          : `-${formatQty(baseAmount)} ${baseUnitName} (${movementType})`;
+
+    const localSnapshot = {
+      current_stock: currentStock,
+      reserved_stock: reservedStock,
+      base_unit_name: baseUnitName,
+      product_name: variant.product.name,
+      variant_name: variant.variant_name,
+      sku: variant.sku,
     };
 
     // Jika payload berubah dibanding percobaan sebelumnya, rotasi Idempotency-Key baru;
@@ -285,8 +314,30 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
     }
     lastFingerprintRef.current = fingerprint;
 
+    const queueToOutbox = async () => {
+      const queued = await enqueueStockAdjust({
+        payload,
+        idempotencyKey: idempotencyKeyRef.current,
+        entityLabel,
+        summaryText,
+        localSnapshot,
+      });
+      await triggerFieldFeedback('success');
+      idempotencyKeyRef.current = generateIdempotencyKey(
+        activeTab === 'inbound' ? 'restock' : activeTab === 'opname' ? 'opname' : 'adjust'
+      );
+      lastFingerprintRef.current = '';
+      onQueuedOffline?.(queued);
+      onClose();
+    };
+
     setSubmitting(true);
     try {
+      if (isOffline) {
+        await queueToOutbox();
+        return;
+      }
+
       const res = await mobileApi.adjustStock(payload, idempotencyKeyRef.current);
       await triggerFieldFeedback('success');
 
@@ -307,6 +358,28 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       onSuccess?.(res);
       onClose();
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        await queueToOutbox();
+        return;
+      }
+
+      const conflictDetails = extractConflictDetails(err);
+      if (conflictDetails) {
+        const conflictItem = await enqueueStockAdjust({
+          payload,
+          idempotencyKey: idempotencyKeyRef.current,
+          entityLabel,
+          summaryText,
+          localSnapshot,
+          conflict: conflictDetails,
+          lastError: err?.message || 'Konflik stok opname terdeteksi.',
+          lastErrorCode: 'STOCK_OPNAME_CONFLICT',
+        });
+        await triggerFieldFeedback('warning');
+        setConflictOutboxItem(conflictItem);
+        return;
+      }
+
       await triggerFieldFeedback('error');
       setErrorMsg(err?.message || 'Gagal menyimpan penyesuaian stok. Anda dapat mencoba kirim ulang.');
     } finally {
@@ -791,6 +864,20 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
+
+      <ConflictResolutionModal
+        visible={Boolean(conflictOutboxItem)}
+        item={conflictOutboxItem}
+        onClose={() => {
+          setConflictOutboxItem(null);
+          onClose();
+        }}
+        onResolve={async (outboxId, strategy, opts) => {
+          await resolveConflict(outboxId, strategy, opts);
+          setConflictOutboxItem(null);
+          onClose();
+        }}
+      />
     </Modal>
   );
 };

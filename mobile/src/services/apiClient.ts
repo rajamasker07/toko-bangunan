@@ -10,6 +10,7 @@ import type {
   AuthSessionPayload,
   BarcodeLookupPayload,
   BrandItem,
+  CatalogDeltaSyncPayload,
   CatalogProductItem,
   CategoryTreeNode,
   CreateGoodsReceiptRequest,
@@ -93,6 +94,26 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function isNetworkOfflineError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return (
+      err.status === 0 ||
+      err.code === 'NETWORK_ERROR' ||
+      err.code === 'NETWORK_TIMEOUT'
+    );
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('network request failed') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('tidak dapat menjangkau server') ||
+      msg.includes('timeout')
+    );
+  }
+  return false;
 }
 
 let inFlightRefreshPromise: Promise<AuthSessionPayload> | null = null;
@@ -1135,4 +1156,23 @@ export const mobileApi = {
       method: 'POST',
       body: JSON.stringify({ username, pin }),
     }),
+
+  syncCatalogDelta: (params?: {
+    updatedSince?: string;
+    cursor?: string;
+    limit?: number;
+    includeMasters?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.updatedSince) qs.set('updated_since', params.updatedSince);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.includeMasters !== undefined) {
+      qs.set('include_masters', params.includeMasters ? 'true' : 'false');
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<CatalogDeltaSyncPayload>(`/catalog/sync${suffix}`, {
+      timeoutMs: 30_000,
+    });
+  },
 };

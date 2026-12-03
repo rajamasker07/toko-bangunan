@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
@@ -33,6 +34,7 @@ export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
   const { colors, mode, setThemeMode } = useAppTheme();
+  const { isOffline, mirrorStats, pendingCount, conflictCount, failedCount } = useOfflineSync();
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
 
   useWarehouseKeepAwake('gudang-home-screen', true);
@@ -292,6 +294,74 @@ export default function HomeDashboardScreen() {
           })}
         </View>
       </View>
+
+      {/* 1b. Status Mode Offline, Cermin Lokal & Antrean Sync (Issue #20) */}
+      <Pressable
+        onPress={() => {
+          triggerFieldFeedback('tap');
+          router.push('/sync-queue' as any);
+        }}
+        style={[
+          styles.card,
+          {
+            backgroundColor:
+              conflictCount > 0
+                ? colors.dangerSoft
+                : isOffline || pendingCount > 0 || failedCount > 0
+                  ? colors.warningSoft
+                  : colors.surface,
+            borderColor:
+              conflictCount > 0
+                ? colors.dangerBorder
+                : isOffline || pendingCount > 0 || failedCount > 0
+                  ? colors.warningBorder
+                  : colors.border,
+            borderWidth: colors.borderWidth,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          },
+        ]}
+      >
+        <Ionicons
+          name={
+            conflictCount > 0
+              ? 'warning'
+              : isOffline
+                ? 'cloud-offline-outline'
+                : 'cloud-done-outline'
+          }
+          size={22}
+          color={
+            conflictCount > 0
+              ? colors.danger
+              : isOffline || pendingCount > 0
+                ? colors.warning
+                : colors.success
+          }
+        />
+        <View style={{ flex: 1 }}>
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '800',
+              color: conflictCount > 0 ? colors.danger : colors.text,
+            }}
+          >
+            {conflictCount > 0
+              ? `${conflictCount} Konflik Opname Perlu Diselesaikan`
+              : isOffline
+                ? `Mode Offline • ${pendingCount} Antrean Menunggu`
+                : pendingCount + failedCount > 0
+                  ? `Antrean Sync: ${pendingCount} menunggu, ${failedCount} gagal`
+                  : `Mode Offline Siap (${mirrorStats.productCount} Produk Lokal)`}
+          </Text>
+          <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+            {mirrorStats.variantCount} varian tersimpan • Ketuk untuk kelola antrean & delta sync
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+      </Pressable>
 
       {/* 2. Daily Warehouse Tasks KPI Grid (Live Summary + Reservation Alerts) */}
       <View style={styles.kpiSection}>

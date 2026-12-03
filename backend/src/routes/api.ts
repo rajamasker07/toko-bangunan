@@ -201,6 +201,7 @@ router.delete(
 );
 
 // Products
+router.get('/catalog/sync', requirePermission('products:read'), ProductController.deltaSync);
 router.get('/products', requirePermission('products:read'), ProductController.list);
 router.get(
   '/products/embedding-status',

@@ -89,6 +89,7 @@ export interface ValidatedAdjustStockInput {
   notes: string;
   price_update?: PriceUpdateOnRestock;
   idempotency_key?: string;
+  expected_previous_stock?: number;
 }
 
 /**
@@ -287,6 +288,24 @@ export function validateAdjustStockInput(raw: unknown): ValidatedAdjustStockInpu
   // 8. Validasi idempotency_key (opsional)
   const idempotencyKey = validateOptionalIdempotencyKey(body.idempotency_key);
 
+  // 9. Validasi expected_previous_stock (opsional — validasi optimistik untuk sync opname offline Issue #20)
+  let expectedPreviousStock: number | undefined;
+  if (body.expected_previous_stock !== undefined && body.expected_previous_stock !== null) {
+    const parsedExpected = parseFiniteAmount(body.expected_previous_stock);
+    if (
+      parsedExpected === null ||
+      parsedExpected < 0 ||
+      Math.abs(parsedExpected) > MAX_STOCK_NUMERIC_ABS
+    ) {
+      throw new AppHttpError(
+        400,
+        'Nilai expected_previous_stock tidak valid (harus berupa angka >= 0).',
+        'INVALID_EXPECTED_PREVIOUS_STOCK'
+      );
+    }
+    expectedPreviousStock = roundStockQty(parsedExpected);
+  }
+
   return {
     variant_id: variantId,
     adjustment_mode: adjustmentMode,
@@ -296,5 +315,8 @@ export function validateAdjustStockInput(raw: unknown): ValidatedAdjustStockInpu
     notes,
     price_update: priceUpdate,
     idempotency_key: idempotencyKey,
+    ...(expectedPreviousStock !== undefined
+      ? { expected_previous_stock: expectedPreviousStock }
+      : {}),
   };
 }

@@ -15,9 +15,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
-import { mobileApi } from '../../src/services/apiClient';
+import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
+import { catalogRepository } from '../../src/offline/catalogRepository';
 import { parseWarehouseDeepLink } from '../../src/utils/deepLink';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { flattenCategoryTree, type CatalogSegment } from '../../src/utils/unitConversion';
@@ -44,6 +46,8 @@ export default function OmniSearchAndScanScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string; openScanner?: string }>();
   const { colors } = useAppTheme();
+  const { isOffline, mirrorStats } = useOfflineSync();
+  const [usingLocalMirror, setUsingLocalMirror] = useState(false);
 
   useWarehouseKeepAwake('gudang-scan-screen', true);
 
@@ -80,16 +84,36 @@ export default function OmniSearchAndScanScreen() {
     }
   }, [params.openScanner]);
 
-  // Master Kategori (Tree) & Merek (cache lama agar cepat)
+  // Master Kategori (Tree) & Merek (cache lama + fallback cermin lokal saat offline)
   const { data: categories = [] } = useQuery({
     queryKey: ['categories-tree'],
-    queryFn: () => mobileApi.getCategoriesTree(),
+    queryFn: async () => {
+      if (isOffline) return catalogRepository.getCachedCategories();
+      try {
+        return await mobileApi.getCategoriesTree();
+      } catch (err) {
+        if (isNetworkOfflineError(err)) {
+          return catalogRepository.getCachedCategories();
+        }
+        throw err;
+      }
+    },
     staleTime: 5 * 60_000,
   });
 
   const { data: brands = [] } = useQuery({
     queryKey: ['brands-list'],
-    queryFn: () => mobileApi.getBrands(),
+    queryFn: async () => {
+      if (isOffline) return catalogRepository.getCachedBrands();
+      try {
+        return await mobileApi.getBrands();
+      } catch (err) {
+        if (isNetworkOfflineError(err)) {
+          return catalogRepository.getCachedBrands();
+        }
+        throw err;
+      }
+    },
     staleTime: 5 * 60_000,
   });
 
@@ -135,8 +159,24 @@ export default function OmniSearchAndScanScreen() {
     error: productsError,
     refetch,
   } = useQuery({
-    queryKey: ['catalog-products', queryFilters],
-    queryFn: () => mobileApi.getProducts(queryFilters),
+    queryKey: ['catalog-products', queryFilters, isOffline ? 'offline' : 'online'],
+    queryFn: async () => {
+      if (isOffline) {
+        setUsingLocalMirror(true);
+        return catalogRepository.searchLocalProducts(queryFilters);
+      }
+      try {
+        const res = await mobileApi.getProducts(queryFilters);
+        setUsingLocalMirror(false);
+        return res;
+      } catch (err) {
+        if (isNetworkOfflineError(err)) {
+          setUsingLocalMirror(true);
+          return catalogRepository.searchLocalProducts(queryFilters);
+        }
+        throw err;
+      }
+    },
   });
 
   const handleInstantCodeLookup = useCallback(
@@ -155,11 +195,35 @@ export default function OmniSearchAndScanScreen() {
         return;
       }
 
-      // 2. Lookup barcode kemasan langsung ke endpoint instan Issue #11,
-      //    dengan fallback otomatis ke kode lokasi rak/zona (Issue #18) bila teks polos adalah kode rak.
+      // 2. Lookup barcode kemasan: online -> server API (fallback ke cermin lokal bila jaringan putus),
+      //    offline -> langsung query indeks barcode/SKU cermin SQLite lokal!
       setBarcodeLoading(true);
       try {
-        const res = await mobileApi.getProductByBarcode(trimmed);
+        let res: BarcodeLookupPayload | null = null;
+        if (isOffline) {
+          res = await catalogRepository.lookupBarcodeLocal(trimmed);
+          if (!res) {
+            throw new Error(
+              `Barcode "${trimmed}" tidak ditemukan di cermin lokal (${mirrorStats.variantCount} varian tersimpan).`
+            );
+          }
+        } else {
+          try {
+            res = await mobileApi.getProductByBarcode(trimmed);
+          } catch (netErr: any) {
+            if (isNetworkOfflineError(netErr)) {
+              res = await catalogRepository.lookupBarcodeLocal(trimmed);
+              if (!res) {
+                throw new Error(
+                  `Server tidak terjangkau & barcode "${trimmed}" tidak ditemukan di cermin lokal.`
+                );
+              }
+            } else {
+              throw netErr;
+            }
+          }
+        }
+
         await triggerFieldFeedback('success');
 
         if (!res.is_ambiguous && res.matched_variant_id) {
@@ -168,7 +232,7 @@ export default function OmniSearchAndScanScreen() {
         }
         setAmbiguousResult(res);
       } catch (err: any) {
-        if (err?.status === 404 && /^[A-Za-z0-9][A-Za-z0-9_-]{1,59}$/.test(trimmed)) {
+        if (!isOffline && err?.status === 404 && /^[A-Za-z0-9][A-Za-z0-9_-]{1,59}$/.test(trimmed)) {
           try {
             const loc = await mobileApi.getWarehouseLocationById(trimmed.toUpperCase());
             if (loc?.id) {
@@ -192,7 +256,7 @@ export default function OmniSearchAndScanScreen() {
         setBarcodeLoading(false);
       }
     },
-    [router]
+    [router, isOffline, mirrorStats.variantCount]
   );
 
   const handleCameraScanned = useCallback(
@@ -398,6 +462,29 @@ export default function OmniSearchAndScanScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {/* Offline Local Mirror Indicator */}
+        {usingLocalMirror || isOffline ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: RADII.md,
+              backgroundColor: colors.infoSoft,
+              borderColor: colors.infoBorder,
+              borderWidth: colors.borderWidth,
+            }}
+          >
+            <Ionicons name="server-outline" size={14} color={colors.info} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.info, flex: 1 }}>
+              Menampilkan cermin katalog lokal ({mirrorStats.productCount} produk •{' '}
+              {mirrorStats.variantCount} varian)
+            </Text>
+          </View>
+        ) : null}
 
         {/* Active Removable Filter Chips */}
         {activeFilterCount > 0 ? (

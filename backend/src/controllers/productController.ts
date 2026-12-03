@@ -25,6 +25,7 @@ export class ProductController {
       const limit = req.query.limit ? Number(req.query.limit) : undefined;
       const offset = req.query.offset ? Number(req.query.offset) : undefined;
       const minScore = req.query.minScore ? Number(req.query.minScore) : undefined;
+      const updatedSince = (req.query.updated_since || req.query.updatedSince) as string | undefined;
 
       const includeBuyPrice = hasPermission(req.user!.role, 'products:view_buy_price');
       const products = await ProductService.getProducts(
@@ -36,6 +37,7 @@ export class ProductController {
           stockStatus,
           saleStatus,
           hasBarcode,
+          updatedSince,
           limit,
           offset,
           minScore,
@@ -43,8 +45,37 @@ export class ProductController {
         { includeBuyPrice }
       );
       res.json({ success: true, data: products });
-    } catch (error: any) {
-      res.status(500).json({ success: false, message: error.message });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
+
+  static async deltaSync(req: Request, res: Response) {
+    try {
+      const updatedSince = (req.query.updated_since || req.query.updatedSince) as string | undefined;
+      const cursor = req.query.cursor as string | undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+      const rawIncludeMasters = req.query.include_masters ?? req.query.includeMasters;
+      const includeMasters =
+        rawIncludeMasters === 'true'
+          ? true
+          : rawIncludeMasters === 'false'
+            ? false
+            : undefined;
+
+      const includeBuyPrice = hasPermission(req.user!.role, 'products:view_buy_price');
+      const result = await ProductService.getCatalogDeltaSync(
+        {
+          updatedSince,
+          cursor,
+          limit,
+          includeMasters,
+        },
+        { includeBuyPrice }
+      );
+      res.json({ success: true, data: result });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
     }
   }
 

@@ -14,12 +14,13 @@ import {
   clearAuthTokens,
   getAccessToken,
   getRefreshToken,
+  isNetworkOfflineError,
   mobileApi,
   setAuthTokens,
   setTokensRefreshedHandler,
   setUnauthorizedHandler,
 } from '../services/apiClient';
-import { preferencesStore } from '../storage/preferences';
+import { getNamedKVStore, preferencesStore } from '../storage/preferences';
 import { MAX_PIN_ATTEMPTS, quickPinManager } from '../utils/quickPin';
 import {
   registerDeviceForPushNotifications,
@@ -27,7 +28,42 @@ import {
   type PushRegistrationState,
 } from '../utils/pushNotifications';
 import { hasAnyPermission, hasPermission } from '../utils/rbac';
-import type { AuthSessionPayload, AuthUser, Permission } from '../types';
+import type { AuthMePayload, AuthSessionPayload, AuthUser, Permission } from '../types';
+
+const SESSION_CACHE_KEY = 'cached_auth_me_v1';
+
+function readCachedAuthMe(): AuthMePayload | null {
+  try {
+    const raw = getNamedKVStore('udsahabat-gudang-session-cache').store.getString(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthMePayload;
+    if (parsed?.user?.id && Array.isArray(parsed?.permissions)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAuthMe(payload: AuthMePayload): void {
+  try {
+    getNamedKVStore('udsahabat-gudang-session-cache').store.set(
+      SESSION_CACHE_KEY,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function clearCachedAuthMe(): void {
+  try {
+    getNamedKVStore('udsahabat-gudang-session-cache').store.delete(SESSION_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -88,6 +124,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const resetLocalSession = useCallback(async () => {
     await clearAuthTokens();
+    clearCachedAuthMe();
     setUser(null);
     setPermissions([]);
     setIsLocked(false);
@@ -97,6 +134,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const applySession = useCallback(async (session: AuthSessionPayload) => {
     await setAuthTokens(session.access_token, session.refresh_token);
+    writeCachedAuthMe({ user: session.user, permissions: session.permissions || [] });
     setUser(session.user);
     setPermissions(session.permissions || []);
     setHydrationError(null);
@@ -108,6 +146,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsHydrating(true);
     setHydrationError(null);
 
+    const prefs = preferencesStore.getAll();
+    let effectivePin = false;
+
     try {
       await checkBiometricSupport();
       const [accessToken, refreshToken, hasPin] = await Promise.all([
@@ -116,8 +157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         quickPinManager.hasConfiguredPin(),
       ]);
 
-      const prefs = preferencesStore.getAll();
-      const effectivePin = prefs.pinEnabled && hasPin;
+      effectivePin = prefs.pinEnabled && hasPin;
       setPinEnabled(effectivePin);
       setBiometricEnabled(prefs.biometricEnabled);
 
@@ -128,6 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (accessToken) {
         const me = await mobileApi.getMe();
+        writeCachedAuthMe({ user: me.user, permissions: me.permissions || [] });
         setUser(me.user);
         setPermissions(me.permissions || []);
       } else if (refreshToken) {
@@ -142,6 +183,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err: unknown) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         await resetLocalSession();
+      } else if (isNetworkOfflineError(err)) {
+        // Issue #20: Offline Session Hydration — izinkan masuk memakai snapshot profil lokal
+        // bila perangkat memiliki token tersimpan dan berada di area blank-spot sinyal.
+        const cached = readCachedAuthMe();
+        if (cached) {
+          setUser(cached.user);
+          setPermissions(cached.permissions || []);
+          setHydrationError(null);
+          if (effectivePin || prefs.biometricEnabled) {
+            setIsLocked(true);
+          }
+        } else {
+          setHydrationError(
+            err instanceof Error
+              ? err.message
+              : 'Gagal menghubungi server gudang saat memverifikasi sesi.'
+          );
+        }
       } else {
         setHydrationError(
           err instanceof Error
@@ -156,11 +215,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     setTokensRefreshedHandler((session) => {
+      writeCachedAuthMe({ user: session.user, permissions: session.permissions || [] });
       setUser(session.user);
       setPermissions(session.permissions || []);
     });
 
     setUnauthorizedHandler(() => {
+      clearCachedAuthMe();
       setUser(null);
       setPermissions([]);
       setIsLocked(false);

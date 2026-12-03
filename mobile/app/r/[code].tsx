@@ -18,8 +18,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
-import { mobileApi, resolveServerAssetUrl } from '../../src/services/apiClient';
+import { isNetworkOfflineError, mobileApi, resolveServerAssetUrl } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
 import {
@@ -51,6 +52,7 @@ export default function ReservationDetailAndPickupScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const { can } = useAuth();
   const { colors } = useAppTheme();
+  const { isOffline, enqueueReservationPickup } = useOfflineSync();
   const queryClient = useQueryClient();
 
   useWarehouseKeepAwake('reservation-detail-screen', true);
@@ -195,6 +197,74 @@ export default function ReservationDetailAndPickupScreen() {
 
     setSubmitting(true);
     try {
+      const basePayload = {
+        receiver_name: cleanReceiver,
+        vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
+        notes: pickupNotes.trim() || undefined,
+        items: selectedPickupPayloadItems,
+      };
+
+      const fingerprint = JSON.stringify({ reservationId: data.id, ...basePayload });
+      if (lastFingerprintRef.current && lastFingerprintRef.current !== fingerprint) {
+        idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+      }
+      lastFingerprintRef.current = fingerprint;
+
+      const queuePickupOffline = async () => {
+        const queued = await enqueueReservationPickup({
+          reservationId: data.id,
+          reservationCode: data.reservation_code,
+          payload: {
+            ...basePayload,
+            photo_url: uploadedPhotoUrl ?? undefined,
+            signature_url: uploadedSignatureUrl ?? undefined,
+          },
+          idempotencyKey: idempotencyKeyRef.current,
+          entityLabel: `${data.reservation_code} — ${data.customer_name}`,
+          summaryText: `Pickup ${selectedPickupPayloadItems.length} item oleh ${cleanReceiver}`,
+          pendingMedia: {
+            photo: podPhoto
+              ? {
+                  purpose: 'PICKUP_PHOTO',
+                  uri: podPhoto.uri,
+                  fileName: podPhoto.fileName,
+                  mimeType: podPhoto.mimeType,
+                  base64: podPhoto.base64,
+                  uploadedUrl: uploadedPhotoUrl,
+                }
+              : null,
+            signature: podSignature
+              ? {
+                  purpose: 'PICKUP_SIGNATURE',
+                  uri: podSignature.uri,
+                  fileName: podSignature.fileName,
+                  mimeType: podSignature.mimeType,
+                  uploadedUrl: uploadedSignatureUrl,
+                }
+              : null,
+          },
+        });
+        await triggerFieldFeedback('success');
+        idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+        lastFingerprintRef.current = '';
+        setSelectedItems({});
+        setReceiverName('');
+        setVehiclePlate('');
+        setPickupNotes('');
+        setPodPhoto(null);
+        setUploadedPhotoUrl(null);
+        setPodSignature(null);
+        setUploadedSignatureUrl(null);
+        setPdfNotice(
+          `Serah terima disimpan ke antrean offline (#${queued.seq}). Foto/tanda tangan & pickup akan dikirim otomatis saat sinyal kembali.`
+        );
+      };
+
+      if (isOffline) {
+        await queuePickupOffline();
+        return;
+      }
+
       let resolvedPhotoUrl = uploadedPhotoUrl;
       let resolvedSignatureUrl = uploadedSignatureUrl;
 
@@ -227,19 +297,10 @@ export default function ReservationDetailAndPickupScreen() {
 
       setSubmitStage('Menyimpan serah terima...');
       const payload = {
-        receiver_name: cleanReceiver,
-        vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
-        notes: pickupNotes.trim() || undefined,
+        ...basePayload,
         photo_url: resolvedPhotoUrl ?? undefined,
         signature_url: resolvedSignatureUrl ?? undefined,
-        items: selectedPickupPayloadItems,
       };
-
-      const fingerprint = JSON.stringify({ reservationId: data.id, ...payload });
-      if (lastFingerprintRef.current && lastFingerprintRef.current !== fingerprint) {
-        idempotencyKeyRef.current = generateIdempotencyKey('pickup');
-      }
-      lastFingerprintRef.current = fingerprint;
 
       const updated = await mobileApi.pickupReservation(
         data.id,
@@ -272,6 +333,63 @@ export default function ReservationDetailAndPickupScreen() {
         queryClient.invalidateQueries({ queryKey: ['stock-movements'] }),
       ]);
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        try {
+          const queued = await enqueueReservationPickup({
+            reservationId: data.id,
+            reservationCode: data.reservation_code,
+            payload: {
+              receiver_name: cleanReceiver,
+              vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
+              notes: pickupNotes.trim() || undefined,
+              photo_url: uploadedPhotoUrl ?? undefined,
+              signature_url: uploadedSignatureUrl ?? undefined,
+              items: selectedPickupPayloadItems,
+            },
+            idempotencyKey: idempotencyKeyRef.current,
+            entityLabel: `${data.reservation_code} — ${data.customer_name}`,
+            summaryText: `Pickup ${selectedPickupPayloadItems.length} item oleh ${cleanReceiver}`,
+            pendingMedia: {
+              photo: podPhoto
+                ? {
+                    purpose: 'PICKUP_PHOTO',
+                    uri: podPhoto.uri,
+                    fileName: podPhoto.fileName,
+                    mimeType: podPhoto.mimeType,
+                    base64: podPhoto.base64,
+                    uploadedUrl: uploadedPhotoUrl,
+                  }
+                : null,
+              signature: podSignature
+                ? {
+                    purpose: 'PICKUP_SIGNATURE',
+                    uri: podSignature.uri,
+                    fileName: podSignature.fileName,
+                    mimeType: podSignature.mimeType,
+                    uploadedUrl: uploadedSignatureUrl,
+                  }
+                : null,
+            },
+          });
+          await triggerFieldFeedback('success');
+          idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+          lastFingerprintRef.current = '';
+          setSelectedItems({});
+          setReceiverName('');
+          setVehiclePlate('');
+          setPickupNotes('');
+          setPodPhoto(null);
+          setUploadedPhotoUrl(null);
+          setPodSignature(null);
+          setUploadedSignatureUrl(null);
+          setPdfNotice(
+            `Sinyal terputus — serah terima disimpan ke antrean offline (#${queued.seq}) dan akan otomatis tersinkron.`
+          );
+          return;
+        } catch {
+          // fallback ke tampilkan error normal
+        }
+      }
       await triggerFieldFeedback('error');
       setFormError(err?.message || 'Gagal memproses serah terima. Anda bisa mencoba kirim ulang.');
     } finally {

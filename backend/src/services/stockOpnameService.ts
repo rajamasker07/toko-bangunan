@@ -986,6 +986,71 @@ export class StockOpnameService {
 
       const config = normalizeOpnameConfig(session.approval_threshold_snapshot);
 
+      // Issue #20: Validasi optimistik expected_previous_stock saat sync hasil hitung opname offline
+      if (!input.clear_count && input.expected_previous_stock !== undefined) {
+        const liveVarRes = await client.query(
+          `SELECT pv.id, pv.product_id, pv.variant_name, pv.sku, pv.current_stock,
+                  COALESCE(pv.reserved_stock, 0) AS reserved_stock, p.name AS product_name
+           FROM product_variants pv
+           JOIN products p ON p.id = pv.product_id
+           WHERE pv.id = $1
+           FOR UPDATE OF pv`,
+          [variantId.trim()]
+        );
+        if (liveVarRes.rows.length > 0) {
+          const liveVr = liveVarRes.rows[0];
+          const liveCurrent = roundStockQty(Number(liveVr.current_stock || 0));
+          const liveReserved = roundStockQty(Number(liveVr.reserved_stock || 0));
+          if (Math.abs(liveCurrent - input.expected_previous_stock) > 0.001) {
+            const recentRes = await client.query(
+              `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
+                      reference_no, notes, created_by, created_at
+               FROM stock_movements
+               WHERE variant_id = $1
+               ORDER BY created_at DESC
+               LIMIT 5`,
+              [liveVr.id]
+            );
+            const countedQty = input.counted_qty_base!;
+            const offlineDelta = roundStockQty(countedQty - input.expected_previous_stock);
+            throw new AppHttpError(
+              409,
+              `Konflik stok opname pada ${liveVr.product_name} (${liveVr.variant_name}): stok server berubah dari ${input.expected_previous_stock} menjadi ${liveCurrent} saat perangkat offline.`,
+              'STOCK_OPNAME_CONFLICT',
+              {
+                conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
+                session_id: session.id,
+                session_code: session.session_code,
+                variant_id: liveVr.id,
+                product_id: liveVr.product_id,
+                product_name: liveVr.product_name,
+                variant_name: liveVr.variant_name,
+                sku: liveVr.sku,
+                expected_previous_stock: input.expected_previous_stock,
+                server_current_stock: liveCurrent,
+                server_reserved_stock: liveReserved,
+                server_available_stock: roundStockQty(liveCurrent - liveReserved),
+                submitted_mode: 'SET',
+                submitted_amount: countedQty,
+                offline_delta: offlineDelta,
+                suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
+                recent_movements: recentRes.rows.map((m: any) => ({
+                  id: m.id,
+                  movement_type: m.movement_type,
+                  previous_stock: roundStockQty(Number(m.previous_stock)),
+                  quantity_change: roundStockQty(Number(m.quantity_change)),
+                  current_stock: roundStockQty(Number(m.current_stock)),
+                  reference_no: m.reference_no ?? null,
+                  notes: m.notes ?? null,
+                  created_by: m.created_by ?? 'System',
+                  created_at: new Date(m.created_at).toISOString(),
+                })),
+              }
+            );
+          }
+        }
+      }
+
       if (input.clear_count) {
         await client.query(
           `UPDATE stock_opname_items
@@ -1082,6 +1147,8 @@ export class StockOpnameService {
             session_id: session.id,
             allow_uncounted: input.allow_uncounted,
             submit_notes: input.submit_notes ?? null,
+            enforce_expected_stock: Boolean(input.enforce_expected_stock),
+            expected_stocks: input.expected_stocks ?? null,
           })
         : null;
 
@@ -1205,6 +1272,8 @@ export class StockOpnameService {
           notePrefix: input.submit_notes
             ? `Opname ${session.session_code} (${session.title}) — ${input.submit_notes}`
             : `Opname ${session.session_code} (${session.title})`,
+          enforceExpectedStock: input.enforce_expected_stock,
+          expectedStocks: input.expected_stocks,
         });
 
         await client.query(
@@ -1507,6 +1576,8 @@ export class StockOpnameService {
       sessionTitle: string;
       actor: StockOpnameActor;
       notePrefix: string;
+      enforceExpectedStock?: boolean;
+      expectedStocks?: Record<string, number>;
     }
   ) {
     const itemsRes = await client.query(
@@ -1514,6 +1585,7 @@ export class StockOpnameService {
          i.id,
          i.product_id,
          i.variant_id,
+         i.system_stock_snapshot,
          i.counted_qty_base,
          i.notes,
          i.location_note
@@ -1581,6 +1653,81 @@ export class StockOpnameService {
         `Gagal commit opname karena stok fisik lebih rendah dari stok titipan aktif: ${reservedViolations.slice(0, 3).join('; ')}${reservedViolations.length > 3 ? ` (+${reservedViolations.length - 3} lainnya)` : ''}.`,
         'STOCK_BELOW_RESERVED'
       );
+    }
+
+    // Issue #20: Validasi optimistik expected_previous_stock saat batch commit sesi opname offline
+    if (params.enforceExpectedStock || params.expectedStocks) {
+      const conflicts: Array<Record<string, unknown>> = [];
+      for (const item of itemsRes.rows) {
+        const vr = variantMap.get(item.variant_id);
+        const liveCurrent = roundStockQty(Number(vr.current_stock || 0));
+        const liveReserved = roundStockQty(Number(vr.reserved_stock || 0));
+        const expectedStock =
+          params.expectedStocks && params.expectedStocks[item.variant_id] !== undefined
+            ? roundStockQty(Number(params.expectedStocks[item.variant_id]))
+            : roundStockQty(Number(item.system_stock_snapshot || 0));
+
+        if (Math.abs(liveCurrent - expectedStock) > 0.001) {
+          const countedQty = roundStockQty(Number(item.counted_qty_base));
+          const offlineDelta = roundStockQty(countedQty - expectedStock);
+          const recentRes = await client.query(
+            `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
+                    reference_no, notes, created_by, created_at
+             FROM stock_movements
+             WHERE variant_id = $1
+             ORDER BY created_at DESC
+             LIMIT 5`,
+            [vr.id]
+          );
+
+          conflicts.push({
+            conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
+            session_id: params.sessionId,
+            session_code: params.sessionCode,
+            variant_id: vr.id,
+            product_id: vr.product_id,
+            product_name: vr.product_name,
+            variant_name: vr.variant_name,
+            sku: vr.sku,
+            expected_previous_stock: expectedStock,
+            server_current_stock: liveCurrent,
+            server_reserved_stock: liveReserved,
+            server_available_stock: roundStockQty(liveCurrent - liveReserved),
+            submitted_mode: 'SET',
+            submitted_amount: countedQty,
+            offline_delta: offlineDelta,
+            suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
+            recent_movements: recentRes.rows.map((m: any) => ({
+              id: m.id,
+              movement_type: m.movement_type,
+              previous_stock: roundStockQty(Number(m.previous_stock)),
+              quantity_change: roundStockQty(Number(m.quantity_change)),
+              current_stock: roundStockQty(Number(m.current_stock)),
+              reference_no: m.reference_no ?? null,
+              notes: m.notes ?? null,
+              created_by: m.created_by ?? 'System',
+              created_at: new Date(m.created_at).toISOString(),
+            })),
+          });
+        }
+      }
+
+      if (conflicts.length > 0) {
+        const first = conflicts[0] as Record<string, any>;
+        throw new AppHttpError(
+          409,
+          `Gagal commit sesi opname ${params.sessionCode}: ditemukan ${conflicts.length} varian yang stoknya sudah berubah di server sebelum sync (contoh: ${first.product_name} ${first.expected_previous_stock} -> ${first.server_current_stock}).`,
+          'STOCK_OPNAME_CONFLICT',
+          {
+            ...(conflicts.length === 1 ? first : {}),
+            conflict_type: 'OPNAME_SESSION_STOCK_CONFLICT',
+            session_id: params.sessionId,
+            session_code: params.sessionCode,
+            conflict_count: conflicts.length,
+            conflicts,
+          }
+        );
+      }
     }
 
     // Terapkan mutasi stok secara atomik

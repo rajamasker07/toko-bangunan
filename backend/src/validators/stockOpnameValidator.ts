@@ -61,12 +61,15 @@ export interface ValidatedRecordOpnameItemInput {
   count_breakdown: OpnameCountBreakdownItem[];
   location_note?: string | null;
   notes?: string | null;
+  expected_previous_stock?: number;
 }
 
 export interface ValidatedSubmitOpnameInput {
   allow_uncounted: boolean;
   submit_notes?: string;
   idempotency_key?: string;
+  enforce_expected_stock?: boolean;
+  expected_stocks?: Record<string, number>;
 }
 
 export interface ValidatedApproveOpnameInput {
@@ -483,22 +486,73 @@ export function validateRecordOpnameItemInput(raw: unknown): ValidatedRecordOpna
     );
   }
 
+  let expectedPreviousStock: number | undefined;
+  if (obj.expected_previous_stock !== undefined && obj.expected_previous_stock !== null) {
+    const parsedExpected = parseFiniteNumber(obj.expected_previous_stock);
+    if (parsedExpected === null || parsedExpected < 0 || parsedExpected > MAX_STOCK_NUMERIC) {
+      throw new AppHttpError(
+        400,
+        'Nilai expected_previous_stock tidak valid (harus angka >= 0).',
+        'INVALID_EXPECTED_PREVIOUS_STOCK'
+      );
+    }
+    expectedPreviousStock = roundStockQty(parsedExpected);
+  }
+
   return {
     clear_count: false,
     counted_qty_base: finalCountedQty,
     count_breakdown: breakdown,
     location_note: locationNote,
     notes,
+    ...(expectedPreviousStock !== undefined
+      ? { expected_previous_stock: expectedPreviousStock }
+      : {}),
   };
 }
 
 export function validateSubmitOpnameInput(raw: unknown): ValidatedSubmitOpnameInput {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const idempotencyKey = validateOptionalIdempotencyKey(obj.idempotency_key);
+  const enforceExpectedStock = Boolean(obj.enforce_expected_stock);
+
+  let expectedStocks: Record<string, number> | undefined;
+  if (obj.expected_stocks !== undefined && obj.expected_stocks !== null) {
+    if (typeof obj.expected_stocks !== 'object' || Array.isArray(obj.expected_stocks)) {
+      throw new AppHttpError(
+        400,
+        'expected_stocks harus berupa objek peta { [variant_id]: angka_stok }.',
+        'INVALID_EXPECTED_PREVIOUS_STOCK'
+      );
+    }
+    expectedStocks = {};
+    for (const [vid, rawVal] of Object.entries(obj.expected_stocks as Record<string, unknown>)) {
+      const trimmedVid = vid.trim();
+      if (!isValidUuid(trimmedVid)) {
+        throw new AppHttpError(
+          400,
+          `Kunci variant_id pada expected_stocks tidak valid: "${vid}".`,
+          'INVALID_VARIANT_ID'
+        );
+      }
+      const parsed = parseFiniteNumber(rawVal);
+      if (parsed === null || parsed < 0 || parsed > MAX_STOCK_NUMERIC) {
+        throw new AppHttpError(
+          400,
+          `Nilai expected_stocks untuk varian ${trimmedVid} harus angka >= 0.`,
+          'INVALID_EXPECTED_PREVIOUS_STOCK'
+        );
+      }
+      expectedStocks[trimmedVid] = roundStockQty(parsed);
+    }
+  }
+
   return {
     allow_uncounted: Boolean(obj.allow_uncounted),
     submit_notes: normalizeOptionalString(obj.submit_notes, 'Catatan submit opname', 1000),
     idempotency_key: idempotencyKey,
+    ...(enforceExpectedStock ? { enforce_expected_stock: true } : {}),
+    ...(expectedStocks ? { expected_stocks: expectedStocks } : {}),
   };
 }
 
