@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { OfflineSyncProvider } from '../src/context/OfflineSyncContext';
 import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
@@ -23,6 +24,11 @@ const queryClient = new QueryClient({
     queries: {
       retry: 1,
       staleTime: 30_000,
+      gcTime: 24 * 60 * 60 * 1000,
+      networkMode: 'offlineFirst',
+    },
+    mutations: {
+      networkMode: 'offlineFirst',
     },
   },
 });
@@ -225,6 +231,15 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="sync-queue"
+          options={{
+            headerShown: true,
+            title: 'Antrean Sync & Resolusi Konflik',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}
@@ -238,7 +253,9 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <AuthProvider>
-            <RootNavigator />
+            <OfflineSyncProvider>
+              <RootNavigator />
+            </OfflineSyncProvider>
           </AuthProvider>
         </ThemeProvider>
       </QueryClientProvider>

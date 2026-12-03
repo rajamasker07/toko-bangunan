@@ -16,13 +16,15 @@ export interface MobilePreferences {
   keepAwakeEnabled: boolean;
 }
 
-interface SyncKVStore {
+export interface SyncKVStore {
   getString(key: string): string | undefined;
   set(key: string, value: string | boolean | number): void;
   getBoolean(key: string): boolean | undefined;
   getNumber(key: string): number | undefined;
   delete(key: string): void;
 }
+
+export type KVEngineKind = 'mmkv' | 'localStorage' | 'memory';
 
 const memStore = new Map<string, string | boolean | number>();
 
@@ -145,6 +147,116 @@ function getKVStore(): SyncKVStore {
 
   kvInstance = createWebLocalStorageKVStore() ?? createMemoryKVStore();
   return kvInstance;
+}
+
+const namedKvInstances = new Map<string, { store: SyncKVStore; engine: KVEngineKind }>();
+
+export function getNamedKVStore(id: string): { store: SyncKVStore; engine: KVEngineKind } {
+  const existing = namedKvInstances.get(id);
+  if (existing) return existing;
+
+  if (isNitroMMKVSupported()) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mmkvModule = require('react-native-mmkv');
+      if (typeof mmkvModule?.createMMKV === 'function') {
+        const mmkv = mmkvModule.createMMKV({ id });
+        const wrapped: { store: SyncKVStore; engine: KVEngineKind } = {
+          engine: 'mmkv',
+          store: {
+            getString: (k) => mmkv.getString(k),
+            set: (k, v) => mmkv.set(k, v),
+            getBoolean: (k) => mmkv.getBoolean(k),
+            getNumber: (k) => mmkv.getNumber(k),
+            delete: (k) => (typeof mmkv.remove === 'function' ? mmkv.remove(k) : mmkv.delete(k)),
+          },
+        };
+        namedKvInstances.set(id, wrapped);
+        return wrapped;
+      }
+      if (typeof mmkvModule?.MMKV === 'function') {
+        const mmkv = new mmkvModule.MMKV({ id });
+        const wrapped: { store: SyncKVStore; engine: KVEngineKind } = {
+          engine: 'mmkv',
+          store: {
+            getString: (k) => mmkv.getString(k),
+            set: (k, v) => mmkv.set(k, v),
+            getBoolean: (k) => mmkv.getBoolean(k),
+            getNumber: (k) => mmkv.getNumber(k),
+            delete: (k) => mmkv.delete(k),
+          },
+        };
+        namedKvInstances.set(id, wrapped);
+        return wrapped;
+      }
+    } catch {
+      // fallback ke localStorage / memory
+    }
+  }
+
+  try {
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && window.localStorage) {
+      const storage = window.localStorage;
+      const prefix = `${id}:`;
+      const wrapped: { store: SyncKVStore; engine: KVEngineKind } = {
+        engine: 'localStorage',
+        store: {
+          getString(key) {
+            const val = storage.getItem(prefix + key);
+            return val !== null ? val : undefined;
+          },
+          set(key, value) {
+            storage.setItem(prefix + key, String(value));
+          },
+          getBoolean(key) {
+            const raw = storage.getItem(prefix + key);
+            if (raw === null) return undefined;
+            return raw === 'true';
+          },
+          getNumber(key) {
+            const raw = storage.getItem(prefix + key);
+            if (raw === null) return undefined;
+            const num = Number(raw);
+            return Number.isFinite(num) ? num : undefined;
+          },
+          delete(key) {
+            storage.removeItem(prefix + key);
+          },
+        },
+      };
+      namedKvInstances.set(id, wrapped);
+      return wrapped;
+    }
+  } catch {
+    // fallback ke memory
+  }
+
+  const localMap = new Map<string, string | boolean | number>();
+  const wrapped: { store: SyncKVStore; engine: KVEngineKind } = {
+    engine: 'memory',
+    store: {
+      getString: (k) => {
+        const v = localMap.get(k);
+        return typeof v === 'string' ? v : undefined;
+      },
+      set: (k, v) => {
+        localMap.set(k, v);
+      },
+      getBoolean: (k) => {
+        const v = localMap.get(k);
+        return typeof v === 'boolean' ? v : undefined;
+      },
+      getNumber: (k) => {
+        const v = localMap.get(k);
+        return typeof v === 'number' ? v : undefined;
+      },
+      delete: (k) => {
+        localMap.delete(k);
+      },
+    },
+  };
+  namedKvInstances.set(id, wrapped);
+  return wrapped;
 }
 
 export const PREF_KEYS = {

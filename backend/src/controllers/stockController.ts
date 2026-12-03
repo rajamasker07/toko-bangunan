@@ -29,6 +29,7 @@ export class StockController {
         price_update: canWritePricing ? validated.price_update : undefined,
         allow_buy_price: allowBuyPrice,
         idempotency_key: validated.idempotency_key,
+        expected_previous_stock: validated.expected_previous_stock,
       });
 
       const isReplayed = Boolean((result as any)?._idempotent_replayed);

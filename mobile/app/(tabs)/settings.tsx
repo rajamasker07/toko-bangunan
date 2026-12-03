@@ -17,6 +17,7 @@ import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { preferencesStore, type ThemeMode } from '../../src/storage/preferences';
 import { getLatestServerVersion, getServerOrigin, mobileApi } from '../../src/services/apiClient';
 import { FieldButton } from '../../src/components/ui/FieldButton';
@@ -51,6 +52,17 @@ export default function SettingsScreen() {
     logout,
   } = useAuth();
   const { colors, mode, setThemeMode } = useAppTheme();
+  const {
+    isOffline,
+    isSyncing,
+    isCatalogSyncing,
+    pendingCount,
+    conflictCount,
+    failedCount,
+    mirrorStats,
+    syncNow,
+    syncCatalog,
+  } = useOfflineSync();
 
   // Issue #19: Preferensi Push Notification & Status Shift PIN Server
   const { data: notifPrefs, refetch: refetchNotifPrefs } = useQuery({
@@ -259,6 +271,94 @@ export default function SettingsScreen() {
       style={[styles.container, { backgroundColor: colors.bg }]}
       contentContainerStyle={styles.content}
     >
+      {/* Mode Offline & Cermin Katalog Lokal (SQLite + FIFO Outbox — Issue #20) */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: colors.surface,
+            borderColor: conflictCount > 0 ? colors.dangerBorder : colors.border,
+            borderWidth: colors.borderWidth,
+          },
+        ]}
+      >
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>
+          Mode Offline & Cermin Katalog Lokal
+        </Text>
+        <Text style={[styles.rowSub, { color: colors.textSecondary }]}>
+          Status: {isOffline ? 'Offline (Cermin Lokal Aktif)' : 'Online'} • Engine:{' '}
+          {mirrorStats.storageEngine === 'sqlite'
+            ? 'SQLite Native (WAL)'
+            : `${mirrorStats.storageEngine.toUpperCase()} Fallback`}
+        </Text>
+        <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+          Cermin Lokal: {mirrorStats.productCount} produk, {mirrorStats.variantCount} varian •
+          Antrean: {pendingCount} menunggu, {conflictCount} konflik, {failedCount} gagal
+        </Text>
+        <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+          Delta Sync Terakhir:{' '}
+          {mirrorStats.lastSyncAt
+            ? new Date(mirrorStats.lastSyncAt).toLocaleString('id-ID')
+            : 'Belum pernah'}
+        </Text>
+
+        <View style={styles.btnRow}>
+          <FieldButton
+            label="Sync Delta"
+            compact
+            style={styles.flex}
+            disabled={isOffline || isCatalogSyncing}
+            loading={isCatalogSyncing}
+            onPress={async () => {
+              const res = await syncCatalog(false);
+              if (res) {
+                triggerFieldFeedback('success');
+                Alert.alert(
+                  'Delta Sync Selesai',
+                  `${res.productsUpserted} produk diperbarui, ${res.deletedProducts + res.deletedVariants} item terhapus.`
+                );
+              }
+            }}
+          />
+          <FieldButton
+            label="Sync Penuh"
+            variant="outline"
+            compact
+            style={styles.flex}
+            disabled={isOffline || isCatalogSyncing}
+            onPress={async () => {
+              const res = await syncCatalog(true);
+              if (res) {
+                triggerFieldFeedback('success');
+                Alert.alert(
+                  'Sinkronisasi Penuh Selesai',
+                  `${res.productsUpserted} produk berhasil dicerminkan ke penyimpanan lokal.`
+                );
+              }
+            }}
+          />
+        </View>
+
+        <FieldButton
+          label={
+            conflictCount > 0
+              ? `Buka Antrean & Selesaikan ${conflictCount} Konflik`
+              : pendingCount + failedCount > 0
+                ? `Buka Antrean Sinkronisasi (${pendingCount + failedCount})`
+                : 'Buka Antrean Sinkronisasi & Status Offline'
+          }
+          variant={conflictCount > 0 ? 'danger' : 'secondary'}
+          compact
+          loading={isSyncing}
+          onPress={() => {
+            if (!isOffline && pendingCount > 0) {
+              void syncNow();
+            }
+            router.push('/sync-queue' as any);
+          }}
+        />
+      </View>
+
       {/* Keamanan Shift (Quick PIN & Biometrik — F1) */}
       <View
         style={[
