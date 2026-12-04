@@ -21,6 +21,7 @@ import {
   TrendingUp,
   Tag,
   PackageMinus,
+  BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AppTab } from '../utils/rbac';
@@ -81,9 +82,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           id: 'products',
           label: 'Katalog Produk',
           icon: Package,
+          badge: null,
+        },
+        {
+          id: 'inventory-analytics',
+          label: 'Stok Kritis & Velocity',
+          icon: BarChart3,
           badge: lowStockCount > 0 ? formatBadgeCount(lowStockCount) : null,
           badgeIcon: AlertTriangle,
-          badgeTitle: `${lowStockCount} varian dengan stok menipis`,
+          badgeTitle: `${lowStockCount} varian dengan stok kosong / menipis`,
           badgeColor: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400',
         },
         {

@@ -1409,6 +1409,17 @@ export async function initializeDatabase() {
         ON goods_issue_items (goods_issue_id);
       CREATE INDEX IF NOT EXISTS idx_goods_issue_items_variant_created
         ON goods_issue_items (variant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_void_movement
+        ON goods_issue_items (void_stock_movement_id)
+        WHERE void_stock_movement_id IS NOT NULL;
+    `);
+
+    // 8m. Composite Index untuk Analisa Stock Velocity, Durasi Stok Kosong & Tren Mutasi (Issue #23)
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_variant_type_created
+        ON stock_movements (variant_id, movement_type, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_created_type
+        ON stock_movements (created_at DESC, movement_type);
     `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong

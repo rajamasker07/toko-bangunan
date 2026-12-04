@@ -1244,4 +1244,133 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity (Issue #23)
+  getStockAlerts: (filters?: {
+    severity?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    targetCoverDays?: number;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StockAlertsResponse>(
+      `/inventory-analytics/stock-alerts${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getStockVelocity: (filters?: {
+    days?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    targetCoverDays?: number;
+    movementClass?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.days) query.set('days', String(filters.days));
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.movementClass && filters.movementClass !== 'ALL') {
+      query.set('movementClass', filters.movementClass);
+    }
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.sortBy) query.set('sortBy', filters.sortBy);
+    if (filters?.sortDir) query.set('sortDir', filters.sortDir);
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').VelocityOverviewResponse>(
+      `/inventory-analytics/velocity${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getVariantVelocityDetail: (variantId: string, params?: { days?: number; targetCoverDays?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.days) query.set('days', String(params.days));
+    if (params?.targetCoverDays) query.set('targetCoverDays', String(params.targetCoverDays));
+    const qStr = query.toString();
+    return fetchJson<import('../types').VariantVelocityDetailResponse>(
+      `/inventory-analytics/variants/${encodeURIComponent(variantId)}${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  downloadRestockExport: async (filters?: {
+    severity?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    targetCoverDays?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    const qStr = query.toString();
+    const { blob, filename } = await fetchBlob(
+      `/inventory-analytics/export/restock${qStr ? `?${qStr}` : ''}`
+    );
+    triggerBrowserBlobDownload(blob, 'daftar-belanja-stok-kritis.xlsx', filename);
+  },
+
+  downloadVelocityExport: async (filters?: {
+    days?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    targetCoverDays?: number;
+    movementClass?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.days) query.set('days', String(filters.days));
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.movementClass && filters.movementClass !== 'ALL') {
+      query.set('movementClass', filters.movementClass);
+    }
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.sortBy) query.set('sortBy', filters.sortBy);
+    if (filters?.sortDir) query.set('sortDir', filters.sortDir);
+    const qStr = query.toString();
+    const { blob, filename } = await fetchBlob(
+      `/inventory-analytics/export/velocity${qStr ? `?${qStr}` : ''}`
+    );
+    triggerBrowserBlobDownload(blob, 'analisa-velocity-deadstock.xlsx', filename);
+  },
 };

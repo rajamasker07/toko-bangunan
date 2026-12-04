@@ -21,6 +21,7 @@ import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { convertFromUnit } from '../../src/utils/unitConversion';
 import { MultiUnitCalculator } from '../../src/components/variant/MultiUnitCalculator';
 import { LogisticsEstimateCard } from '../../src/components/variant/LogisticsEstimateCard';
+import { VariantVelocityCard } from '../../src/components/variant/VariantVelocityCard';
 import {
   StockOperationModal,
   type StockOperationTab,
@@ -356,6 +357,9 @@ export default function VariantDetailScreen() {
             </View>
           ) : null}
         </View>
+
+        {/* 1b. Kecepatan Habis & Estimasi Sisa Hari (Issue #23) */}
+        <VariantVelocityCard variantId={data.id} />
 
         {/* 2b. Lokasi Rak / Zona Gudang (Relasi Many-to-Many — Issue #18) */}
         <View

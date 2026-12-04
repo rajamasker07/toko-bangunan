@@ -30,6 +30,7 @@ interface DashboardViewProps {
   onOpenCreateProduct: () => void;
   onOpenStockAdjust: (variantId?: string) => void;
   onNavigateToProducts: (filterStatus?: string) => void;
+  onNavigateToStockAlerts?: () => void;
   onNavigateToMovements: () => void;
   onNavigateToReservations?: () => void;
   onNavigateToPricing?: () => void;
@@ -42,6 +43,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenCreateProduct,
   onOpenStockAdjust,
   onNavigateToProducts,
+  onNavigateToStockAlerts,
   onNavigateToMovements,
   onNavigateToReservations,
   onNavigateToPricing,
@@ -96,7 +98,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       icon: AlertTriangle,
       color: summary.low_stock_count > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600',
       bg: summary.low_stock_count > 0 ? 'bg-amber-500/15 border-amber-500/30' : 'bg-slate-500/10 border-slate-500/20',
-      action: () => onNavigateToProducts('low'),
+      action: () => (onNavigateToStockAlerts ? onNavigateToStockAlerts() : onNavigateToProducts('low')),
       alert: summary.low_stock_count > 0,
     },
   ];
@@ -268,10 +270,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
             <button
-              onClick={() => onNavigateToProducts('low')}
+              onClick={() => (onNavigateToStockAlerts ? onNavigateToStockAlerts() : onNavigateToProducts('low'))}
               className="text-xs font-semibold text-amber-600 hover:text-amber-700 dark:text-amber-400"
             >
-              Lihat Semua
+              Lihat Semua & Order
             </button>
           </div>
 
