@@ -16,6 +16,7 @@ import { SupplierInvoiceController } from '../controllers/supplierInvoiceControl
 import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
+import { GoodsIssueController } from '../controllers/goodsIssueController.js';
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
 import { NotificationController } from '../controllers/notificationController.js';
@@ -357,6 +358,13 @@ router.post(
   requirePermission('stock:adjust'),
   GoodsReceiptController.cancel
 );
+
+// Goods Issues (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+router.get('/goods-issues/summary', requirePermission('stock:read'), GoodsIssueController.summary);
+router.get('/goods-issues', requirePermission('stock:read'), GoodsIssueController.list);
+router.get('/goods-issues/:id', requirePermission('stock:read'), GoodsIssueController.getById);
+router.post('/goods-issues', requirePermission('stock:adjust'), GoodsIssueController.create);
+router.post('/goods-issues/:id/void', requirePermission('stock:adjust'), GoodsIssueController.voidIssue);
 
 // Stock Opname Sessions (Cycle Count, Blind Count, Batch Commit & Approval — Issue #16)
 router.get(

@@ -545,23 +545,32 @@ export default function VariantDetailScreen() {
               Aksi Operasional Gudang
             </Text>
             {canAdjustStock ? (
-              <View style={styles.opsRow}>
+              <View style={{ gap: 8 }}>
                 <FieldButton
-                  label="Terima Barang"
-                  variant="success"
+                  label="Catat Barang Keluar"
+                  variant="danger"
                   compact
-                  style={styles.flexBtn}
-                  onPress={() => openStockOp('inbound')}
-                  icon={<Ionicons name="arrow-down-circle-outline" size={18} color="#ffffff" />}
+                  onPress={() => openStockOp('outbound')}
+                  icon={<Ionicons name="exit-outline" size={18} color="#ffffff" />}
                 />
-                <FieldButton
-                  label="Opname / Rusak"
-                  variant="primary"
-                  compact
-                  style={styles.flexBtn}
-                  onPress={() => openStockOp('opname')}
-                  icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
-                />
+                <View style={styles.opsRow}>
+                  <FieldButton
+                    label="Terima Barang"
+                    variant="success"
+                    compact
+                    style={styles.flexBtn}
+                    onPress={() => openStockOp('inbound')}
+                    icon={<Ionicons name="arrow-down-circle-outline" size={18} color="#ffffff" />}
+                  />
+                  <FieldButton
+                    label="Opname / Rusak"
+                    variant="primary"
+                    compact
+                    style={styles.flexBtn}
+                    onPress={() => openStockOp('opname')}
+                    icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
+                  />
+                </View>
               </View>
             ) : null}
 
@@ -677,6 +686,12 @@ export default function VariantDetailScreen() {
             setSuccessToast(
               `Mutasi berhasil disimpan! Stok fisik: ${formatQty(res.previous_stock)} → ${formatQty(res.current_stock)} ${baseUnitName}.`
             );
+          }}
+          onOutboundSuccess={(issue) => {
+            setSuccessToast(
+              `Barang keluar ${issue.issue_code} berhasil dicatat (-${formatQty(issue.total_qty_base)} ${baseUnitName}).`
+            );
+            void refetch();
           }}
           onQueuedOffline={(queued) => {
             setSuccessToast(

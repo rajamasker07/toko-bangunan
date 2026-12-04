@@ -20,6 +20,7 @@ import {
   Download,
   TrendingUp,
   Tag,
+  PackageMinus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AppTab } from '../utils/rbac';
@@ -93,6 +94,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badgeIcon: AlertTriangle,
           badgeTitle: `${criticalMarginCount} produk dengan margin kritis`,
           badgeColor: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400',
+        },
+        {
+          id: 'goods-issues',
+          label: 'Barang Keluar',
+          icon: PackageMinus,
+          badge: null,
         },
         {
           id: 'adjust',

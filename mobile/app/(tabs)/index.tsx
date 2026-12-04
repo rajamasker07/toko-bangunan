@@ -75,6 +75,15 @@ export default function HomeDashboardScreen() {
   });
 
   const {
+    data: giSummary,
+    refetch: refetchGiSummary,
+  } = useQuery({
+    queryKey: ['goods-issues-summary'],
+    queryFn: () => mobileApi.getGoodsIssueSummary(),
+    enabled: canReadMovements,
+  });
+
+  const {
     data: opnameSummary,
     isFetching: opnameFetching,
     refetch: refetchOpnameSummary,
@@ -112,6 +121,7 @@ export default function HomeDashboardScreen() {
     if (canReadReservations) void refetchAlerts();
     if (canReadMovements) {
       void refetchGrSummary();
+      void refetchGiSummary();
       void refetchOpnameSummary();
       void refetchLocationSummary();
     }
@@ -570,6 +580,19 @@ export default function HomeDashboardScreen() {
               icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
             />
           </View>
+          {canReadMovements ? (
+            <FieldButton
+              label={
+                (giSummary?.today_count ?? 0) > 0
+                  ? `Barang Keluar / Outbound (${giSummary?.today_count} Hari Ini)`
+                  : 'Catat Barang Keluar (Multi-Item)'
+              }
+              variant="danger"
+              compact
+              onPress={() => router.push('/outbound' as any)}
+              icon={<Ionicons name="exit-outline" size={18} color="#ffffff" />}
+            />
+          ) : null}
           {canReadMovements ? (
             <FieldButton
               label={

@@ -1185,4 +1185,63 @@ export const api = {
     reportServerVersion(data?.version);
     return data;
   },
+
+  // Goods Issues (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+  getGoodsIssueSummary: () =>
+    fetchJson<import('../types').GoodsIssueSummary>('/goods-issues/summary'),
+
+  getGoodsIssues: (filters?: {
+    status?: string;
+    issueType?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.issueType && filters.issueType !== 'ALL') query.set('issueType', filters.issueType);
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<{
+      items: import('../types').GoodsIssueDetail[];
+      total: number;
+      limit: number;
+      offset: number;
+    }>(`/goods-issues${qStr ? `?${qStr}` : ''}`);
+  },
+
+  getGoodsIssueById: (idOrCode: string) =>
+    fetchJson<import('../types').GoodsIssueDetail>(
+      `/goods-issues/${encodeURIComponent(idOrCode)}`
+    ),
+
+  createGoodsIssue: (
+    payload: import('../types').CreateGoodsIssuePayload,
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').GoodsIssueDetail>('/goods-issues', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(payload),
+    }),
+
+  voidGoodsIssue: (
+    idOrCode: string,
+    payload: { void_reason: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').GoodsIssueDetail>(
+      `/goods-issues/${encodeURIComponent(idOrCode)}/void`,
+      {
+        method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
+    ),
 };
