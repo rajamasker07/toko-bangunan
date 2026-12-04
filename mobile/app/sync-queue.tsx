@@ -29,6 +29,8 @@ function getOpBadge(op: OutboxOperationType): { label: string; icon: keyof typeo
       return { label: 'Submit Opname', icon: 'checkmark-done-outline' };
     case 'RESERVATION_PICKUP':
       return { label: 'Pickup Titipan', icon: 'cube-outline' };
+    case 'GOODS_ISSUE_CREATE':
+      return { label: 'Barang Keluar', icon: 'exit-outline' };
     default:
       return { label: op, icon: 'sync-outline' };
   }

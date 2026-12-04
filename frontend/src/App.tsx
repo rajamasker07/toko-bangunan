@@ -31,6 +31,7 @@ import { SimilarProductsDetectorModal } from './components/SimilarProductsDetect
 import { PromoteVariantModal } from './components/PromoteVariantModal';
 import { StockAdjustmentModal } from './components/StockAdjustmentModal';
 import { StockAdjustmentView } from './components/StockAdjustmentView';
+import { GoodsIssueView } from './components/GoodsIssueView';
 import { CategoryManagementView } from './components/CategoryManagementView';
 import { BrandManagementView } from './components/BrandManagementView';
 import { SupplierManagementView } from './components/SupplierManagementView';
@@ -403,6 +404,10 @@ export const App: React.FC = () => {
         fetchProducts();
       }
       fetchAlerts();
+    } else if (activeTab === 'goods-issues') {
+      if (productsRef.current.length === 0) {
+        fetchProducts();
+      }
     }
   }, [activeTab, isAuthenticated]);
 
@@ -870,6 +875,17 @@ export const App: React.FC = () => {
 
           {activeTab === 'price-analytics' && (
             <PriceAnalyticsView />
+          )}
+
+          {activeTab === 'goods-issues' && (
+            <GoodsIssueView
+              products={products}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+              }}
+            />
           )}
 
           {activeTab === 'adjust' && (

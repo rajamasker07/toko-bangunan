@@ -27,6 +27,7 @@ import {
 import type {
   AdjustStockRequest,
   ConflictResolutionStrategy,
+  CreateGoodsIssueRequest,
   OfflineMirrorStats,
   OutboxLocalMediaAttachment,
   PickupReservationRequest,
@@ -122,6 +123,17 @@ interface OfflineSyncContextValue {
     };
   }) => Promise<SyncOutboxItem>;
 
+  enqueueGoodsIssueCreate: (input: {
+    payload: CreateGoodsIssueRequest;
+    idempotencyKey: string;
+    entityLabel: string;
+    summaryText: string;
+    pendingMedia?: {
+      photo?: OutboxLocalMediaAttachment | null;
+      signature?: OutboxLocalMediaAttachment | null;
+    };
+  }) => Promise<SyncOutboxItem>;
+
   resolveConflict: (
     outboxId: string,
     strategy: ConflictResolutionStrategy,
@@ -206,6 +218,8 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       queryClient.invalidateQueries({ queryKey: ['reservations-list'] }),
       queryClient.invalidateQueries({ queryKey: ['reservation-code'] }),
       queryClient.invalidateQueries({ queryKey: ['reservation-alerts'] }),
+      queryClient.invalidateQueries({ queryKey: ['goods-issues-list'] }),
+      queryClient.invalidateQueries({ queryKey: ['goods-issues-summary'] }),
     ]);
   }, [queryClient]);
 
@@ -377,6 +391,17 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [engine, refreshLocalState]
   );
 
+  const enqueueGoodsIssueCreate = useCallback<OfflineSyncContextValue['enqueueGoodsIssueCreate']>(
+    async (input) => {
+      const item = await engine.enqueueGoodsIssueCreate(input);
+      await refreshLocalState();
+      await queryClient.invalidateQueries({ queryKey: ['variant-detail'] });
+      await queryClient.invalidateQueries({ queryKey: ['catalog-products'] });
+      return item;
+    },
+    [engine, refreshLocalState, queryClient]
+  );
+
   const resolveConflict = useCallback<OfflineSyncContextValue['resolveConflict']>(
     async (outboxId, strategy, options) => {
       const res = await engine.resolveConflict(outboxId, strategy, {
@@ -447,6 +472,7 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       enqueueOpnameRecordItem,
       enqueueOpnameSubmit,
       enqueueReservationPickup,
+      enqueueGoodsIssueCreate,
       resolveConflict,
       retryFailedItem,
       discardOutboxItem,
@@ -468,6 +494,7 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       enqueueOpnameRecordItem,
       enqueueOpnameSubmit,
       enqueueReservationPickup,
+      enqueueGoodsIssueCreate,
       resolveConflict,
       retryFailedItem,
       discardOutboxItem,

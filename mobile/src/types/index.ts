@@ -190,7 +190,9 @@ export interface ReservationPickupItemRecord {
 export type MediaUploadPurpose =
   | 'PICKUP_PHOTO'
   | 'PICKUP_SIGNATURE'
-  | 'GOODS_RECEIPT_PHOTO';
+  | 'GOODS_RECEIPT_PHOTO'
+  | 'GOODS_ISSUE_PHOTO'
+  | 'GOODS_ISSUE_SIGNATURE';
 
 export interface UploadedMediaResult {
   id: string;
@@ -327,7 +329,9 @@ export type StockActionType =
   | 'RESERVATION_HOLD'
   | 'RESERVATION_PICKUP'
   | 'RESERVATION_RELEASE'
-  | 'VARIANT_MOVED';
+  | 'VARIANT_MOVED'
+  | 'GOODS_ISSUE_INTERNAL'
+  | 'GOODS_ISSUE_VOID';
 
 export interface AdjustStockRequest {
   variant_id: string;
@@ -1152,7 +1156,8 @@ export type OutboxOperationType =
   | 'STOCK_ADJUST'
   | 'OPNAME_RECORD_ITEM'
   | 'OPNAME_SUBMIT'
-  | 'RESERVATION_PICKUP';
+  | 'RESERVATION_PICKUP'
+  | 'GOODS_ISSUE_CREATE';
 
 export type OutboxStatus = 'PENDING' | 'SYNCING' | 'CONFLICT' | 'FAILED' | 'SYNCED';
 
@@ -1217,4 +1222,107 @@ export interface OfflineMirrorStats {
   lastSyncAt: string | null;
   lastSyncError: string | null;
   serverOrigin: string | null;
+}
+
+// ==========================================
+// Issue #22: Modul Barang Keluar (Goods Issue / Outbound Multi-Item)
+// ==========================================
+
+export type GoodsIssueType =
+  | 'SALE_MANUAL'
+  | 'PROJECT_DELIVERY'
+  | 'INTERNAL_USE'
+  | 'SAMPLE_PROMO';
+
+export type GoodsIssueStatus = 'COMPLETED' | 'VOIDED';
+
+export interface GoodsIssueSummaryStats {
+  today_count: number;
+  today_sale_count: number;
+  today_qty_base: number;
+  week_count: number;
+  total_completed: number;
+  voided_count: number;
+}
+
+export interface GoodsIssueItemRecord {
+  id: string;
+  goods_issue_id?: string;
+  product_id: string;
+  product_name: string;
+  category_name?: string | null;
+  variant_id: string;
+  variant_name: string;
+  sku: string;
+  barcode?: string | null;
+  unit_name: string;
+  base_unit_name?: string;
+  conversion_factor: number;
+  qty_input: number;
+  qty_base: number;
+  stock_before: number;
+  stock_after: number;
+  live_current_stock?: number;
+  live_reserved_stock?: number;
+  notes?: string | null;
+}
+
+export interface GoodsIssueDetailPayload {
+  id: string;
+  issue_code: string;
+  issue_type: GoodsIssueType;
+  status: GoodsIssueStatus;
+  recipient_name: string | null;
+  manual_invoice_no: string | null;
+  vehicle_plate: string | null;
+  driver_name: string | null;
+  notes: string | null;
+  photo_url: string | null;
+  signature_url: string | null;
+  issued_by_user_id: string | null;
+  issued_by_name: string;
+  issued_at: string;
+  voided_by_user_id: string | null;
+  voided_by_name: string | null;
+  voided_at: string | null;
+  void_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count: number;
+  total_qty_base: number;
+  items: GoodsIssueItemRecord[];
+}
+
+export interface GoodsIssueListFilters {
+  status?: 'ALL' | GoodsIssueStatus;
+  issueType?: 'ALL' | GoodsIssueType;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface GoodsIssueListResponse {
+  items: GoodsIssueDetailPayload[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateGoodsIssueRequest {
+  issue_type: GoodsIssueType;
+  recipient_name?: string;
+  manual_invoice_no?: string;
+  vehicle_plate?: string;
+  driver_name?: string;
+  notes?: string;
+  photo_url?: string | null;
+  signature_url?: string | null;
+  items: Array<{
+    variant_id: string;
+    unit_name?: string;
+    conversion_factor?: number;
+    qty_input: number;
+    qty_base?: number;
+    notes?: string;
+  }>;
 }

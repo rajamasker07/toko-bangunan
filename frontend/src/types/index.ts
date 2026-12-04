@@ -925,5 +925,94 @@ export interface PriceUpdateOnRestock {
   reference_no?: string;
 }
 
+// Issue #22: Modul Barang Keluar (Goods Issue / Outbound Multi-Item)
+export type GoodsIssueType =
+  | 'SALE_MANUAL'
+  | 'PROJECT_DELIVERY'
+  | 'INTERNAL_USE'
+  | 'SAMPLE_PROMO';
+
+export type GoodsIssueStatus = 'COMPLETED' | 'VOIDED';
+
+export interface GoodsIssueSummary {
+  today_count: number;
+  today_sale_count: number;
+  today_qty_base: number;
+  week_count: number;
+  total_completed: number;
+  voided_count: number;
+}
+
+export interface GoodsIssueItem {
+  id: string;
+  goods_issue_id?: string;
+  product_id: string;
+  product_name: string;
+  category_name?: string | null;
+  variant_id: string;
+  variant_name: string;
+  sku: string;
+  barcode?: string | null;
+  unit_name: string;
+  base_unit_name?: string;
+  conversion_factor: number;
+  qty_input: number;
+  qty_base: number;
+  stock_before: number;
+  stock_after: number;
+  live_current_stock?: number;
+  live_reserved_stock?: number;
+  notes?: string | null;
+  stock_movement_id?: string | null;
+  void_stock_movement_id?: string | null;
+}
+
+export interface GoodsIssueDetail {
+  id: string;
+  issue_code: string;
+  issue_type: GoodsIssueType;
+  status: GoodsIssueStatus;
+  recipient_name: string | null;
+  manual_invoice_no: string | null;
+  vehicle_plate: string | null;
+  driver_name: string | null;
+  notes: string | null;
+  photo_url: string | null;
+  signature_url: string | null;
+  external_sale_id?: string | null;
+  external_delivery_id?: string | null;
+  issued_by_user_id: string | null;
+  issued_by_name: string;
+  issued_at: string;
+  voided_by_user_id: string | null;
+  voided_by_name: string | null;
+  voided_at: string | null;
+  void_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count: number;
+  total_qty_base: number;
+  items: GoodsIssueItem[];
+}
+
+export interface CreateGoodsIssuePayload {
+  issue_type: GoodsIssueType;
+  recipient_name?: string;
+  manual_invoice_no?: string;
+  vehicle_plate?: string;
+  driver_name?: string;
+  notes?: string;
+  photo_url?: string | null;
+  signature_url?: string | null;
+  items: Array<{
+    variant_id: string;
+    unit_name?: string;
+    conversion_factor?: number;
+    qty_input: number;
+    qty_base?: number;
+    notes?: string;
+  }>;
+}
+
 
 

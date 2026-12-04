@@ -22,6 +22,8 @@ import type {
   AdjustStockResponse,
   CatalogDeltaSyncPayload,
   ConflictResolutionStrategy,
+  CreateGoodsIssueRequest,
+  GoodsIssueDetailPayload,
   MediaUploadPurpose,
   OutboxLocalMediaAttachment,
   PickupReservationRequest,
@@ -65,6 +67,10 @@ export interface SyncApiTransport {
     payload: PickupReservationRequest,
     idempotencyKey: string
   ) => Promise<any>;
+  createGoodsIssue?: (
+    payload: CreateGoodsIssueRequest,
+    idempotencyKey: string
+  ) => Promise<GoodsIssueDetailPayload>;
 }
 
 export interface FlushOutboxSummary {
@@ -135,6 +141,7 @@ export function createSyncEngine(deps?: {
       mobileApi.submitOpnameSession(sid, payload, key),
     uploadMedia: (input) => mobileApi.uploadPodMedia(input),
     pickupReservation: (rid, payload, key) => mobileApi.pickupReservation(rid, payload, key),
+    createGoodsIssue: (payload, key) => mobileApi.createGoodsIssue(payload, key),
   };
 
   let inFlightFlush: Promise<FlushOutboxSummary> | null = null;
@@ -348,6 +355,58 @@ export function createSyncEngine(deps?: {
       return item;
     },
 
+    async enqueueGoodsIssueCreate(input: {
+      payload: CreateGoodsIssueRequest;
+      idempotencyKey: string;
+      entityLabel: string;
+      summaryText: string;
+      pendingMedia?: {
+        photo?: OutboxLocalMediaAttachment | null;
+        signature?: OutboxLocalMediaAttachment | null;
+      };
+    }): Promise<SyncOutboxItem> {
+      await db.init();
+      const singleVariantId =
+        input.payload.items.length === 1 ? input.payload.items[0].variant_id : null;
+
+      const item = await db.enqueueOutbox({
+        id: makeOutboxUuid('outbound'),
+        idempotency_key: input.idempotencyKey,
+        operation_type: 'GOODS_ISSUE_CREATE',
+        status: 'PENDING',
+        endpoint: '/goods-issues',
+        method: 'POST',
+        entity_id: singleVariantId,
+        entity_label: input.entityLabel,
+        summary_text: input.summaryText,
+        payload: { ...input.payload },
+        expected_previous_stock: null,
+        local_snapshot: {
+          pending_media: input.pendingMedia,
+        },
+      });
+
+      // Terapkan proyeksi pengurangan stok optimistik di SQLite untuk seluruh item barang keluar
+      for (const line of input.payload.items) {
+        const existing = await db.getVariantById(line.variant_id);
+        if (!existing) continue;
+        const qtyBase =
+          line.qty_base !== undefined
+            ? roundQty(line.qty_base)
+            : roundQty(line.qty_input * (line.conversion_factor ?? 1));
+        const nextStock = Math.max(0, roundQty(existing.current_stock - qtyBase));
+        await db.updateVariantStockLocal(
+          line.variant_id,
+          nextStock,
+          existing.reserved_stock,
+          new Date().toISOString()
+        );
+      }
+
+      notifyChange();
+      return item;
+    },
+
     /**
      * Proses antrean `sync_outbox` secara berurutan ketat FIFO (`ORDER BY seq ASC`).
      */
@@ -473,6 +532,65 @@ export function createSyncEngine(deps?: {
               }
 
               await api.pickupReservation(reservationId, body, item.idempotency_key);
+            } else if (item.operation_type === 'GOODS_ISSUE_CREATE') {
+              const body = { ...(item.payload as unknown as CreateGoodsIssueRequest) };
+              const snapshot = item.local_snapshot ? { ...item.local_snapshot } : {};
+              const pendingMedia = snapshot.pending_media
+                ? { ...snapshot.pending_media }
+                : undefined;
+
+              if (pendingMedia?.photo && !pendingMedia.photo.uploadedUrl) {
+                const up = await api.uploadMedia({
+                  uri: pendingMedia.photo.uri,
+                  purpose: pendingMedia.photo.purpose,
+                  fileName: pendingMedia.photo.fileName,
+                  mimeType: pendingMedia.photo.mimeType,
+                  base64: pendingMedia.photo.base64,
+                });
+                pendingMedia.photo = { ...pendingMedia.photo, uploadedUrl: up.url };
+                snapshot.pending_media = pendingMedia;
+                body.photo_url = up.url;
+                await db.updateOutbox(item.id, {
+                  payload: { ...body },
+                  local_snapshot: snapshot,
+                });
+              } else if (pendingMedia?.photo?.uploadedUrl) {
+                body.photo_url = pendingMedia.photo.uploadedUrl;
+              }
+
+              if (pendingMedia?.signature && !pendingMedia.signature.uploadedUrl) {
+                const upSig = await api.uploadMedia({
+                  uri: pendingMedia.signature.uri,
+                  purpose: pendingMedia.signature.purpose,
+                  fileName: pendingMedia.signature.fileName,
+                  mimeType: pendingMedia.signature.mimeType,
+                  base64: pendingMedia.signature.base64,
+                });
+                pendingMedia.signature = { ...pendingMedia.signature, uploadedUrl: upSig.url };
+                snapshot.pending_media = pendingMedia;
+                body.signature_url = upSig.url;
+                await db.updateOutbox(item.id, {
+                  payload: { ...body },
+                  local_snapshot: snapshot,
+                });
+              } else if (pendingMedia?.signature?.uploadedUrl) {
+                body.signature_url = pendingMedia.signature.uploadedUrl;
+              }
+
+              const createFn = api.createGoodsIssue ?? ((p, k) => mobileApi.createGoodsIssue(p, k));
+              const createdIssue = await createFn(body, item.idempotency_key);
+              // Perbarui stok SQLite dari stok aktual server hasil transaksi
+              for (const line of createdIssue?.items || []) {
+                const existingVar = await db.getVariantById(line.variant_id);
+                await repo.updateVariantStockFromServer(
+                  line.variant_id,
+                  parseDecimal(line.stock_after, existingVar?.current_stock ?? 0),
+                  parseDecimal(
+                    line.live_reserved_stock ?? existingVar?.reserved_stock ?? 0,
+                    0
+                  )
+                );
+              }
             }
 
             await db.updateOutbox(item.id, {

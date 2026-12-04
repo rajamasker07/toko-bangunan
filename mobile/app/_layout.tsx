@@ -240,6 +240,33 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="outbound/index"
+          options={{
+            headerShown: true,
+            title: 'Barang Keluar (Outbound)',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="outbound/create"
+          options={{
+            headerShown: true,
+            title: 'Catat Barang Keluar Baru',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="outbound/[id]"
+          options={{
+            headerShown: true,
+            title: 'Detail Barang Keluar',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}

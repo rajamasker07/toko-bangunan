@@ -17,10 +17,12 @@ export const MANUAL_STOCK_ACTION_TYPES = [
 export type ManualStockActionType = (typeof MANUAL_STOCK_ACTION_TYPES)[number];
 
 export const SYSTEM_ONLY_STOCK_ACTION_TYPES = [
-  'RESERVATION_HOLD',    // Penahanan stok untuk reservasi titip barang
-  'RESERVATION_PICKUP',  // Pengambilan stok barang titipan oleh pelanggan
-  'RESERVATION_RELEASE', // Pelepasan penahanan stok karena reservasi batal
-  'VARIANT_MOVED',       // Jejak audit pemindahan varian antar produk
+  'RESERVATION_HOLD',      // Penahanan stok untuk reservasi titip barang
+  'RESERVATION_PICKUP',    // Pengambilan stok barang titipan oleh pelanggan
+  'RESERVATION_RELEASE',   // Pelepasan penahanan stok karena reservasi batal
+  'VARIANT_MOVED',         // Jejak audit pemindahan varian antar produk
+  'GOODS_ISSUE_INTERNAL',  // Barang keluar pemakaian internal / sampel (non-penjualan)
+  'GOODS_ISSUE_VOID',      // Pengembalian stok otomatis akibat pembatalan dokumen barang keluar
 ] as const;
 export type SystemOnlyStockActionType = (typeof SYSTEM_ONLY_STOCK_ACTION_TYPES)[number];
 

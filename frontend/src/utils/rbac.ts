@@ -4,6 +4,7 @@ export type AppTab =
   | 'dashboard'
   | 'products'
   | 'price-analytics'
+  | 'goods-issues'
   | 'adjust'
   | 'reservations'
   | 'categories'
@@ -363,6 +364,7 @@ export function canAccessTab(
       return hasPermission(permissions, role, 'products:read');
     case 'price-analytics':
       return hasPermission(permissions, role, 'pricing:analytics');
+    case 'goods-issues':
     case 'adjust':
       return hasAnyPermission(permissions, role, ['stock:adjust', 'stock:read']);
     case 'reservations':

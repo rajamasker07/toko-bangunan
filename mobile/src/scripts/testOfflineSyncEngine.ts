@@ -270,6 +270,48 @@ async function runTests() {
       executedCalls.push({ op: 'RESERVATION_PICKUP', idempotencyKey: key, payload: { rid, ...payload } });
       return {};
     },
+    async createGoodsIssue(payload, key) {
+      executedCalls.push({ op: 'GOODS_ISSUE_CREATE', idempotencyKey: key, payload });
+      return {
+        id: 'gi-1',
+        issue_code: 'OUT-20261204-TEST',
+        issue_type: payload.issue_type,
+        status: 'COMPLETED',
+        recipient_name: payload.recipient_name ?? null,
+        manual_invoice_no: payload.manual_invoice_no ?? null,
+        vehicle_plate: payload.vehicle_plate ?? null,
+        driver_name: payload.driver_name ?? null,
+        notes: payload.notes ?? null,
+        photo_url: payload.photo_url ?? null,
+        signature_url: payload.signature_url ?? null,
+        issued_by_user_id: 'u1',
+        issued_by_name: 'Gudang',
+        issued_at: new Date().toISOString(),
+        voided_by_user_id: null,
+        voided_by_name: null,
+        voided_at: null,
+        void_reason: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        item_count: payload.items.length,
+        total_qty_base: payload.items.reduce((s, it) => s + (it.qty_base ?? it.qty_input), 0),
+        items: payload.items.map((it, idx) => ({
+          id: `gii-${idx}`,
+          product_id: 'prod-1',
+          product_name: 'Semen Tiga Roda',
+          variant_id: it.variant_id,
+          variant_name: '40 Kg',
+          sku: 'SMN1-40',
+          unit_name: it.unit_name || 'Sak',
+          conversion_factor: it.conversion_factor || 1,
+          qty_input: it.qty_input,
+          qty_base: it.qty_base ?? it.qty_input,
+          stock_before: 85,
+          stock_after: 80,
+          live_reserved_stock: 10,
+        })),
+      };
+    },
   };
 
   const engine = createSyncEngine({ db, catalogRepo: repo, api: mockTransport });
@@ -426,7 +468,53 @@ async function runTests() {
   assert.equal(pickupCall.payload.photo_url, '/api/v1/media/m-PICKUP_PHOTO/file');
   assert.equal(pickupCall.payload.signature_url, '/api/v1/media/m-PICKUP_SIGNATURE/file');
 
-  console.log('   ✅ FIFO outbox, head-of-line isolation, resolusi konflik, & staged POD pickup lulus.');
+  // 4. Uji GOODS_ISSUE_CREATE offline (proyeksi pengurangan stok SQLite + staged media POD + flush)
+  console.log('4. Menguji antrean GOODS_ISSUE_CREATE offline dengan staged media POD (Issue #22)...');
+  const beforeOutVar = await db.getVariantById('var-prod-1');
+  const qOut = await engine.enqueueGoodsIssueCreate({
+    payload: {
+      issue_type: 'SALE_MANUAL',
+      recipient_name: 'Proyek Uji Offline',
+      items: [
+        { variant_id: 'var-prod-1', unit_name: 'Sak', conversion_factor: 1, qty_input: 5, qty_base: 5 },
+      ],
+    },
+    idempotencyKey: 'idem-outbound-1',
+    entityLabel: 'Proyek Uji Offline',
+    summaryText: 'Keluar 1 item (-5 Sak)',
+    pendingMedia: {
+      photo: {
+        purpose: 'GOODS_ISSUE_PHOTO',
+        uri: 'file:///tmp/out-pod.jpg',
+        fileName: 'out-pod.jpg',
+        mimeType: 'image/jpeg',
+        base64: 'CCCC',
+      },
+      signature: {
+        purpose: 'GOODS_ISSUE_SIGNATURE',
+        uri: 'data:image/png;base64,DDDD',
+        fileName: 'out-sig.png',
+        mimeType: 'image/png',
+        base64: 'DDDD',
+      },
+    },
+  });
+  const afterOptimisticOut = await db.getVariantById('var-prod-1');
+  assert.equal(
+    afterOptimisticOut?.current_stock,
+    Math.max(0, (beforeOutVar?.current_stock ?? 0) - 5),
+    'Proyeksi pengurangan stok lokal SQLite wajib langsung berkurang -5 saat antre offline'
+  );
+
+  const flushOut = await engine.flushOutbox({ ignoreBackoff: true });
+  assert.equal(flushOut.synced, 1);
+  assert.equal((await db.getOutboxById(qOut.id))?.status, 'SYNCED');
+  const outCall = executedCalls.find((c) => c.op === 'GOODS_ISSUE_CREATE');
+  assert.ok(outCall);
+  assert.equal(outCall.payload.photo_url, '/api/v1/media/m-GOODS_ISSUE_PHOTO/file');
+  assert.equal(outCall.payload.signature_url, '/api/v1/media/m-GOODS_ISSUE_SIGNATURE/file');
+
+  console.log('   ✅ FIFO outbox, head-of-line isolation, resolusi konflik, POD pickup & Goods Issue lulus.');
   console.log('\n🎉 SEMUA PENGUJIAN MOBILE OFFLINE-FIRST ENGINE ISSUE #20 LULUS 100%!');
 }
 

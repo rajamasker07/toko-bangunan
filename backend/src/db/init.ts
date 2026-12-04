@@ -1353,6 +1353,64 @@ export async function initializeDatabase() {
         EXECUTE PROCEDURE touch_parent_variant_updated_at();
     `);
 
+    // 8l. Goods Issues & Goods Issue Items (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS goods_issues (
+        id UUID PRIMARY KEY,
+        issue_code VARCHAR(40) UNIQUE NOT NULL,
+        issue_type VARCHAR(30) NOT NULL DEFAULT 'SALE_MANUAL',
+        status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED',
+        recipient_name VARCHAR(150),
+        manual_invoice_no VARCHAR(100),
+        vehicle_plate VARCHAR(40),
+        driver_name VARCHAR(100),
+        notes TEXT,
+        photo_url TEXT,
+        signature_url TEXT,
+        external_sale_id UUID,
+        external_delivery_id UUID,
+        issued_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        issued_by_name VARCHAR(100) NOT NULL DEFAULT 'Admin',
+        issued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        voided_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        voided_by_name VARCHAR(100),
+        voided_at TIMESTAMPTZ,
+        void_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_goods_issues_code_lower
+        ON goods_issues (LOWER(BTRIM(issue_code)));
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_status_issued
+        ON goods_issues (status, issued_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_type_issued
+        ON goods_issues (issue_type, issued_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_invoice_lower
+        ON goods_issues (LOWER(BTRIM(manual_invoice_no)))
+        WHERE manual_invoice_no IS NOT NULL AND BTRIM(manual_invoice_no) <> '';
+
+      CREATE TABLE IF NOT EXISTS goods_issue_items (
+        id UUID PRIMARY KEY,
+        goods_issue_id UUID NOT NULL REFERENCES goods_issues(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(12, 4) NOT NULL DEFAULT 1,
+        qty_input NUMERIC(12, 2) NOT NULL,
+        qty_base NUMERIC(12, 2) NOT NULL,
+        stock_before NUMERIC(12, 2) NOT NULL,
+        stock_after NUMERIC(12, 2) NOT NULL,
+        notes TEXT,
+        stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        void_stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_issue
+        ON goods_issue_items (goods_issue_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_variant_created
+        ON goods_issue_items (variant_id, created_at DESC);
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

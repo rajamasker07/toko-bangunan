@@ -12,12 +12,16 @@ import { generateUUIDv7 } from '../utils/uuid.js';
 export type MediaUploadPurpose =
   | 'PICKUP_PHOTO'
   | 'PICKUP_SIGNATURE'
-  | 'GOODS_RECEIPT_PHOTO';
+  | 'GOODS_RECEIPT_PHOTO'
+  | 'GOODS_ISSUE_PHOTO'
+  | 'GOODS_ISSUE_SIGNATURE';
 
 const ALLOWED_PURPOSES = new Set<MediaUploadPurpose>([
   'PICKUP_PHOTO',
   'PICKUP_SIGNATURE',
   'GOODS_RECEIPT_PHOTO',
+  'GOODS_ISSUE_PHOTO',
+  'GOODS_ISSUE_SIGNATURE',
 ]);
 
 const INTERNAL_MEDIA_PATH_REGEX =

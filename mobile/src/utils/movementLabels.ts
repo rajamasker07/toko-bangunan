@@ -88,6 +88,18 @@ const MOVEMENT_META_MAP: Record<StockActionType, MovementDisplayMeta> = {
     tone: 'info',
     icon: 'swap-horizontal-outline',
   },
+  GOODS_ISSUE_INTERNAL: {
+    label: 'Barang Keluar (Internal / Sampel)',
+    shortLabel: 'Keluar Internal',
+    tone: 'warning',
+    icon: 'bag-check-outline',
+  },
+  GOODS_ISSUE_VOID: {
+    label: 'Batal Barang Keluar (Void)',
+    shortLabel: 'Batal Keluar',
+    tone: 'success',
+    icon: 'return-down-back-outline',
+  },
 };
 
 export function getMovementMeta(type: string): MovementDisplayMeta {

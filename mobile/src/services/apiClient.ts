@@ -14,9 +14,14 @@ import type {
   CatalogProductItem,
   CategoryTreeNode,
   CreateGoodsReceiptRequest,
+  CreateGoodsIssueRequest,
   CreateStockOpnameSessionRequest,
   CreateWarehouseLocationRequest,
   DashboardSummaryPayload,
+  GoodsIssueDetailPayload,
+  GoodsIssueListFilters,
+  GoodsIssueListResponse,
+  GoodsIssueSummaryStats,
   GoodsReceiptDetailPayload,
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
@@ -1175,4 +1180,40 @@ export const mobileApi = {
       timeoutMs: 30_000,
     });
   },
+
+  // Issue #22: Modul Barang Keluar (Goods Issue / Outbound Multi-Item)
+  getGoodsIssueSummary: () =>
+    fetchJson<GoodsIssueSummaryStats>('/goods-issues/summary'),
+
+  getGoodsIssues: (filters?: GoodsIssueListFilters) => {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.issueType && filters.issueType !== 'ALL') qs.set('issueType', filters.issueType);
+    if (filters?.search) qs.set('search', filters.search);
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) qs.set('offset', String(filters.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<GoodsIssueListResponse>(`/goods-issues${suffix}`);
+  },
+
+  getGoodsIssueById: (idOrCode: string) =>
+    fetchJson<GoodsIssueDetailPayload>(`/goods-issues/${encodeURIComponent(idOrCode)}`),
+
+  createGoodsIssue: (payload: CreateGoodsIssueRequest, idempotencyKey?: string) =>
+    fetchJson<GoodsIssueDetailPayload>('/goods-issues', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  voidGoodsIssue: (
+    idOrCode: string,
+    payload: { void_reason: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<GoodsIssueDetailPayload>(`/goods-issues/${encodeURIComponent(idOrCode)}/void`, {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
 };
