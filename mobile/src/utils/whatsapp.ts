@@ -76,6 +76,34 @@ export function buildRestockInquiryMessage(params: {
   );
 }
 
+export function buildSupplierRestockOrderWaMessage(params: {
+  supplierName: string;
+  salesName?: string | null;
+  items: Array<{
+    productName: string;
+    variantName: string;
+    qty: number;
+    baseUnit: string;
+    sku?: string | null;
+  }>;
+}): string {
+  const greeting = params.salesName
+    ? `Halo ${params.salesName}`
+    : `Halo tim ${params.supplierName}`;
+  const lines = params.items
+    .filter((i) => i.qty > 0)
+    .map(
+      (item, idx) =>
+        `${idx + 1}. ${item.productName} — ${item.variantName}${item.sku ? ` (${item.sku})` : ''}: *${item.qty} ${item.baseUnit}*`
+    );
+
+  return (
+    `${greeting}, kami dari UD Sahabat Gudang ingin melakukan pemesanan restock barang untuk *${params.supplierName}*:\n\n` +
+    (lines.length > 0 ? lines.join('\n') : '-') +
+    `\n\nMohon konfirmasi ketersediaan stok, harga terbaru, dan jadwal pengirimannya ya. Terima kasih.`
+  );
+}
+
 export function buildReservationCustomerMessage(params: {
   customerName: string;
   reservationCode: string;

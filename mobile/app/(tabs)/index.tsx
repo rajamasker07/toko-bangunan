@@ -386,7 +386,7 @@ export default function HomeDashboardScreen() {
           <Pressable
             onPress={() => {
               triggerFieldFeedback('tap');
-              router.push({ pathname: '/(tabs)/scan', params: { tab: 'out' } } as any);
+              router.push({ pathname: '/restock', params: { severity: 'OUT_OF_STOCK' } } as any);
             }}
             style={({ pressed }) => [
               styles.kpiTile,
@@ -411,7 +411,7 @@ export default function HomeDashboardScreen() {
           <Pressable
             onPress={() => {
               triggerFieldFeedback('tap');
-              router.push({ pathname: '/(tabs)/scan', params: { tab: 'low' } } as any);
+              router.push({ pathname: '/restock', params: { severity: 'LOW_STOCK' } } as any);
             }}
             style={({ pressed }) => [
               styles.kpiTile,

@@ -3,6 +3,7 @@ import { Permission, RoleDefinition, UserRole } from '../types';
 export type AppTab =
   | 'dashboard'
   | 'products'
+  | 'inventory-analytics'
   | 'price-analytics'
   | 'goods-issues'
   | 'adjust'
@@ -362,6 +363,8 @@ export function canAccessTab(
       return hasPermission(permissions, role, 'dashboard:read');
     case 'products':
       return hasPermission(permissions, role, 'products:read');
+    case 'inventory-analytics':
+      return hasAnyPermission(permissions, role, ['stock:read', 'dashboard:read', 'products:read']);
     case 'price-analytics':
       return hasPermission(permissions, role, 'pricing:analytics');
     case 'goods-issues':

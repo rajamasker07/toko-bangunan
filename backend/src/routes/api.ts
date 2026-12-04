@@ -17,6 +17,7 @@ import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
 import { GoodsIssueController } from '../controllers/goodsIssueController.js';
+import { InventoryAnalyticsController } from '../controllers/inventoryAnalyticsController.js';
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
 import { NotificationController } from '../controllers/notificationController.js';
@@ -110,6 +111,33 @@ router.delete('/roles/:code', requirePermission('roles:manage'), RoleController.
 
 // Dashboard summary
 router.get('/dashboard/summary', requirePermission('dashboard:read'), DashboardController.summary);
+
+// Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity / Dead Stock (Issue #23)
+router.get(
+  '/inventory-analytics/stock-alerts',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getStockAlerts
+);
+router.get(
+  '/inventory-analytics/velocity',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getVelocityOverview
+);
+router.get(
+  '/inventory-analytics/variants/:variantId',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getVariantVelocity
+);
+router.get(
+  '/inventory-analytics/export/restock',
+  requireAnyPermission('data:export', 'stock:read', 'dashboard:read'),
+  InventoryAnalyticsController.exportRestock
+);
+router.get(
+  '/inventory-analytics/export/velocity',
+  requireAnyPermission('data:export', 'stock:read', 'dashboard:read'),
+  InventoryAnalyticsController.exportVelocity
+);
 
 // Master Units (Satuan Barang, anti-duplikat & searchable)
 router.get('/units', requirePermission('master:read'), UnitController.list);

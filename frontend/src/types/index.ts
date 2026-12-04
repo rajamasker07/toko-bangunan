@@ -1014,5 +1014,183 @@ export interface CreateGoodsIssuePayload {
   }>;
 }
 
+// ============================================================
+// Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity (Issue #23)
+// ============================================================
+
+export type StockAlertSeverity = 'OUT_OF_STOCK' | 'RESERVED_DEPLETED' | 'LOW_STOCK';
+
+export type MovementClass =
+  | 'FAST_MOVING'
+  | 'MEDIUM_MOVING'
+  | 'SLOW_MOVING'
+  | 'DEAD_STOCK'
+  | 'NO_STOCK_NO_HISTORY';
+
+export interface RestockSupplierSalesContact {
+  id: string;
+  name: string;
+  email: string | null;
+  is_active: boolean;
+  phones: SalesPhone[];
+}
+
+export interface StockAlertItem {
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  variant_name: string;
+  sku: string | null;
+  barcode: string | null;
+  brand: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  supplier_phone: string | null;
+  base_unit: string;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  severity: StockAlertSeverity;
+  out_of_stock_since: string | null;
+  days_out_of_stock: number | null;
+  avg_daily_outflow_30d: number;
+  days_of_supply: number | null;
+  suggested_reorder_qty: number;
+  base_buy_price: number | null;
+  estimated_restock_cost: number | null;
+  last_outbound_at: string | null;
+}
+
+export interface SupplierRestockGroup {
+  supplier_id: string | null;
+  supplier_name: string;
+  supplier_code: string | null;
+  supplier_phone: string | null;
+  supplier_city: string | null;
+  active_sales: RestockSupplierSalesContact[];
+  out_of_stock_count: number;
+  reserved_depleted_count: number;
+  low_stock_count: number;
+  total_items: number;
+  total_suggested_qty: number;
+  estimated_restock_cost: number | null;
+  items: StockAlertItem[];
+}
+
+export interface StockAlertsResponse {
+  generated_at: string;
+  target_cover_days: number;
+  include_buy_price: boolean;
+  summary: {
+    total_alerts: number;
+    out_of_stock_count: number;
+    reserved_depleted_count: number;
+    low_stock_count: number;
+    affected_suppliers_count: number;
+    unassigned_supplier_items_count: number;
+    total_estimated_restock_cost: number | null;
+  };
+  total: number;
+  limit: number;
+  offset: number;
+  items: StockAlertItem[];
+  supplier_groups: SupplierRestockGroup[];
+}
+
+export interface DailyStockFlowPoint {
+  date: string;
+  inflow_qty: number;
+  demand_outflow_qty: number;
+  non_sale_outflow_qty: number;
+}
+
+export interface VariantVelocityItem {
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  variant_name: string;
+  sku: string | null;
+  barcode: string | null;
+  brand: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  base_unit: string;
+  current_stock: number;
+  reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  gross_demand_qty: number;
+  void_reversal_qty: number;
+  net_demand_qty: number;
+  inflow_qty: number;
+  non_sale_outflow_qty: number;
+  outbound_tx_count: number;
+  effective_period_days: number;
+  stockout_days_in_period: number;
+  in_stock_active_days: number;
+  avg_daily_outflow: number;
+  adjusted_daily_outflow: number;
+  days_of_supply: number | null;
+  movement_class: MovementClass;
+  last_outbound_at: string | null;
+  days_since_last_outbound: number | null;
+  out_of_stock_since: string | null;
+  days_out_of_stock: number | null;
+  suggested_reorder_qty: number;
+  base_buy_price: number | null;
+  tied_up_capital_value: number | null;
+  estimated_restock_cost: number | null;
+}
+
+export interface VelocityOverviewResponse {
+  generated_at: string;
+  period: {
+    days: number;
+    date_from: string;
+    date_to: string;
+  };
+  target_cover_days: number;
+  include_buy_price: boolean;
+  summary: {
+    total_variants_analyzed: number;
+    fast_moving_count: number;
+    medium_moving_count: number;
+    slow_moving_count: number;
+    dead_stock_count: number;
+    no_stock_no_history_count: number;
+    critical_dos_count: number;
+    out_of_stock_count: number;
+    total_net_demand_qty: number;
+    total_inflow_qty: number;
+    dead_stock_capital_value: number | null;
+  };
+  daily_trend: DailyStockFlowPoint[];
+  total: number;
+  limit: number;
+  offset: number;
+  items: VariantVelocityItem[];
+}
+
+export interface VariantVelocityDetailResponse {
+  generated_at: string;
+  period: {
+    days: number;
+    date_from: string;
+    date_to: string;
+  };
+  target_cover_days: number;
+  include_buy_price: boolean;
+  variant: VariantVelocityItem;
+  supplier_phone: string | null;
+  active_sales: RestockSupplierSalesContact[];
+  daily_trend: DailyStockFlowPoint[];
+}
+
+
 
 

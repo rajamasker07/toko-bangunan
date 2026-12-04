@@ -32,6 +32,7 @@ import { PromoteVariantModal } from './components/PromoteVariantModal';
 import { StockAdjustmentModal } from './components/StockAdjustmentModal';
 import { StockAdjustmentView } from './components/StockAdjustmentView';
 import { GoodsIssueView } from './components/GoodsIssueView';
+import { InventoryAnalyticsView } from './components/InventoryAnalyticsView';
 import { CategoryManagementView } from './components/CategoryManagementView';
 import { BrandManagementView } from './components/BrandManagementView';
 import { SupplierManagementView } from './components/SupplierManagementView';
@@ -408,6 +409,10 @@ export const App: React.FC = () => {
       if (productsRef.current.length === 0) {
         fetchProducts();
       }
+    } else if (activeTab === 'inventory-analytics') {
+      if (categoriesRef.current.length === 0) fetchCategories();
+      if (brandsRef.current.length === 0) fetchBrands();
+      if (suppliersRef.current.length === 0) fetchSuppliers();
     }
   }, [activeTab, isAuthenticated]);
 
@@ -757,7 +762,7 @@ export const App: React.FC = () => {
       {/* Top Navbar */}
       <Navbar
         lowStockCount={summary?.low_stock_count || 0}
-        onNavigateToLowStock={() => handleNavigateToProducts('low')}
+        onNavigateToLowStock={() => handleTabChange('inventory-analytics')}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={toggleSidebar}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
@@ -787,6 +792,7 @@ export const App: React.FC = () => {
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
               onNavigateToProducts={handleNavigateToProducts}
+              onNavigateToStockAlerts={() => handleTabChange('inventory-analytics')}
               onNavigateToPricing={() => setActiveTab('price-analytics')}
               onNavigateToMovements={() => {
                 setAdjustInitialTab('history');
@@ -871,6 +877,16 @@ export const App: React.FC = () => {
                 />
               ) : null}
             </>
+          )}
+
+          {activeTab === 'inventory-analytics' && (
+            <InventoryAnalyticsView
+              categories={categories}
+              brands={brands}
+              suppliers={suppliers}
+              onOpenStockAdjust={handleOpenAdjust}
+              showToast={showToast}
+            />
           )}
 
           {activeTab === 'price-analytics' && (

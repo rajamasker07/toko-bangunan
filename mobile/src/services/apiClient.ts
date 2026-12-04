@@ -48,6 +48,7 @@ import type {
   SendTestNotificationResponse,
   ShiftOperatorItem,
   ShiftPinStatusPayload,
+  StockAlertsResponse,
   StockMovementsFilters,
   StockMovementsListResponse,
   StockOpnameDashboardSummary,
@@ -66,6 +67,7 @@ import type {
   UploadedMediaResult,
   VariantDetailPayload,
   VariantLocationsResponse,
+  VariantVelocityDetailResponse,
   WarehouseLocationDetail,
   WarehouseLocationListFilters,
   WarehouseLocationListResponse,
@@ -1216,4 +1218,35 @@ export const mobileApi = {
       idempotencyKey,
       body: JSON.stringify(payload),
     }),
+
+  // Issue #23: Pusat Stok Kosong/Kritis & Analisa Kecepatan Habis Produk
+  getStockAlerts: (filters?: {
+    severity?: string;
+    supplierId?: string;
+    search?: string;
+    targetCoverDays?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') qs.set('severity', filters.severity);
+    if (filters?.supplierId) qs.set('supplierId', filters.supplierId);
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.targetCoverDays) qs.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<StockAlertsResponse>(`/inventory-analytics/stock-alerts${suffix}`);
+  },
+
+  getVariantVelocityDetail: (
+    variantId: string,
+    params?: { days?: number; targetCoverDays?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.days) qs.set('days', String(params.days));
+    if (params?.targetCoverDays) qs.set('targetCoverDays', String(params.targetCoverDays));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<VariantVelocityDetailResponse>(
+      `/inventory-analytics/variants/${encodeURIComponent(variantId.trim())}${suffix}`
+    );
+  },
 };

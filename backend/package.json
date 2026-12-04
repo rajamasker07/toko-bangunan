@@ -22,6 +22,7 @@
     "test:issue19": "tsx src/scripts/testIssue19PushAndShiftPin.ts",
     "test:issue20": "tsx src/scripts/testIssue20OfflineSyncAndConflict.ts",
     "test:issue22": "tsx src/scripts/testIssue22GoodsIssue.ts",
+    "test:issue23": "tsx src/scripts/testIssue23VelocityAndStockAlerts.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",
