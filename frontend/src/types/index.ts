@@ -1191,6 +1191,243 @@ export interface VariantVelocityDetailResponse {
   daily_trend: DailyStockFlowPoint[];
 }
 
+// ============================================================
+// Goods Receipts (Monitoring Barang Masuk per Nota/Truk — Issue #24 / #15)
+// ============================================================
+
+export type GoodsReceiptStatus =
+  | 'PENDING'
+  | 'PARTIAL'
+  | 'COMPLETED'
+  | 'CLOSED_PARTIAL'
+  | 'CANCELLED';
+
+export interface GoodsReceiptSummaryStats {
+  active_count: number;
+  pending_count: number;
+  partial_count: number;
+  completed_today_count: number;
+  with_rejection_count: number;
+}
+
+export interface GoodsReceiptItemRecord {
+  id: string;
+  goods_receipt_id?: string;
+  product_id: string;
+  product_name: string;
+  product_has_variants?: boolean;
+  product_barcode?: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku?: string;
+  barcode: string | null;
+  effective_barcode?: string | null;
+  current_stock?: number | string;
+  unit_name: string;
+  conversion_factor: number | string;
+  base_unit_name: string;
+  qty_expected_unit: number | string;
+  qty_expected_base: number | string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  remaining_base: number | string;
+  rejection_reason: string | null;
+  notes?: string | null;
+  units?: VariantUnit[];
+}
+
+export interface GoodsReceiptEventItemRecord {
+  item_id: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  unit_name: string;
+  base_unit_name: string;
+  qty_received_base: number | string;
+  qty_rejected_base: number | string;
+  rejection_reason?: string | null;
+  remaining_base_after: number | string;
+  stock_movement_id?: string | null;
+}
+
+export interface GoodsReceiptEventRecord {
+  id: string;
+  goods_receipt_id: string;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  delivery_note_no: string | null;
+  notes: string | null;
+  received_by: string;
+  user_id?: string | null;
+  received_by_username?: string | null;
+  items: GoodsReceiptEventItemRecord[];
+  received_at: string;
+}
+
+export interface GoodsReceiptDetail {
+  id: string;
+  receipt_code: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_code?: string | null;
+  supplier_phone?: string | null;
+  supplier_contact_person?: string | null;
+  supplier_invoice_id?: string | null;
+  supplier_invoice_number?: string | null;
+  delivery_note_no: string | null;
+  purchase_order_no: string | null;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  status: GoodsReceiptStatus;
+  notes: string | null;
+  received_at: string | null;
+  completed_at: string | null;
+  closed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  user_id: string | null;
+  created_by: string;
+  created_by_username?: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count?: number;
+  total_expected_base: number | string;
+  total_received_base: number | string;
+  total_rejected_base: number | string;
+  total_remaining_base: number | string;
+  items: GoodsReceiptItemRecord[];
+  events?: GoodsReceiptEventRecord[];
+  active_sales?: SupplierSales[];
+}
+
+export interface GoodsReceiptListResponse {
+  total: number;
+  items: GoodsReceiptDetail[];
+}
+
+// ============================================================
+// Stock Opname & Approval (Issue #24 / #16)
+// ============================================================
+
+export type StockOpnameStatus =
+  | 'IN_PROGRESS'
+  | 'PENDING_APPROVAL'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export type StockOpnameScopeType = 'CATEGORY' | 'ZONE' | 'LOW_STOCK' | 'CUSTOM';
+
+export interface OpnameApprovalConfig {
+  abs_qty_threshold: number;
+  pct_threshold: number;
+  always_require_approval: boolean;
+}
+
+export interface StockOpnameCountBreakdownItem {
+  unit_name: string;
+  conversion_factor: number;
+  qty_unit: number;
+}
+
+export interface StockOpnameDashboardSummary {
+  in_progress_count: number;
+  pending_approval_count: number;
+  completed_today_count: number;
+  flagged_items_pending_count: number;
+  can_approve: boolean;
+  approval_config: OpnameApprovalConfig;
+}
+
+export interface StockOpnameSessionSummary {
+  id: string;
+  session_code: string;
+  title: string;
+  scope_type: StockOpnameScopeType;
+  category_id: string | null;
+  category_name: string | null;
+  zone_name: string | null;
+  is_blind_count: boolean;
+  is_blind_masked: boolean;
+  status: StockOpnameStatus;
+  notes: string | null;
+  approval_threshold_snapshot: OpnameApprovalConfig;
+  created_by_user_id: string | null;
+  created_by_name: string;
+  submitted_by_user_id: string | null;
+  submitted_by_name: string | null;
+  submitted_at: string | null;
+  submit_notes: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+  committed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  total_items: number;
+  counted_items: number;
+  uncounted_items: number;
+  items_with_variance: number | null;
+  items_requiring_approval: number | null;
+  total_variance_abs: number | null;
+}
+
+export interface StockOpnameItem {
+  id: string;
+  session_id: string;
+  product_id: string;
+  product_name: string;
+  product_sku: string;
+  category_name: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku: string;
+  variant_barcode: string | null;
+  base_unit: string;
+  units: VariantUnit[];
+  counted_qty_base: number | null;
+  count_breakdown: StockOpnameCountBreakdownItem[];
+  location_note: string | null;
+  notes: string | null;
+  counted_by_user_id: string | null;
+  counted_by_name: string | null;
+  counted_at: string | null;
+  system_stock_snapshot: number | null;
+  reserved_stock_snapshot: number | null;
+  live_current_stock: number | null;
+  live_reserved_stock: number | null;
+  variance_qty: number | null;
+  variance_pct: number | null;
+  requires_approval: boolean | null;
+  below_live_reserved: boolean | null;
+  base_buy_price: number | null;
+  estimated_variance_buy_value: number | null;
+  committed_previous_stock: number | null;
+  committed_stock_change: number | null;
+  committed_new_stock: number | null;
+  stock_movement_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StockOpnameSessionDetail extends StockOpnameSessionSummary {
+  can_approve: boolean;
+  items_below_reserved: number | null;
+  estimated_net_variance_buy_value: number | null;
+  items: StockOpnameItem[];
+}
+
+export interface StockOpnameListResponse {
+  items: StockOpnameSessionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 
 
 

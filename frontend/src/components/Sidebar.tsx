@@ -20,7 +20,9 @@ import {
   Download,
   TrendingUp,
   Tag,
+  PackagePlus,
   PackageMinus,
+  ClipboardCheck,
   BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -53,6 +55,8 @@ interface SidebarProps {
   lowStockCount?: number;
   alertCount?: number;
   criticalMarginCount?: number;
+  activeReceiptCount?: number;
+  pendingOpnameApprovalCount?: number;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
@@ -63,6 +67,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   lowStockCount = 0,
   alertCount = 0,
   criticalMarginCount = 0,
+  activeReceiptCount = 0,
+  pendingOpnameApprovalCount = 0,
   isCollapsed = false,
   onToggleCollapse,
 }) => {
@@ -103,10 +109,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badgeColor: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400',
         },
         {
+          id: 'goods-receipts',
+          label: 'Barang Masuk',
+          icon: PackagePlus,
+          badge: activeReceiptCount > 0 ? formatBadgeCount(activeReceiptCount) : null,
+          badgeTitle: `${activeReceiptCount} dokumen penerimaan truk aktif`,
+          badgeColor: 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-400',
+        },
+        {
           id: 'goods-issues',
           label: 'Barang Keluar',
           icon: PackageMinus,
           badge: null,
+        },
+        {
+          id: 'stock-opnames',
+          label: 'Stock Opname',
+          icon: ClipboardCheck,
+          badge:
+            pendingOpnameApprovalCount > 0
+              ? formatBadgeCount(pendingOpnameApprovalCount)
+              : null,
+          badgeIcon: AlertTriangle,
+          badgeTitle: `${pendingOpnameApprovalCount} sesi opname menunggu approval`,
+          badgeColor: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400',
         },
         {
           id: 'adjust',

@@ -5,7 +5,9 @@ export type AppTab =
   | 'products'
   | 'inventory-analytics'
   | 'price-analytics'
+  | 'goods-receipts'
   | 'goods-issues'
+  | 'stock-opnames'
   | 'adjust'
   | 'reservations'
   | 'categories'
@@ -367,7 +369,9 @@ export function canAccessTab(
       return hasAnyPermission(permissions, role, ['stock:read', 'dashboard:read', 'products:read']);
     case 'price-analytics':
       return hasPermission(permissions, role, 'pricing:analytics');
+    case 'goods-receipts':
     case 'goods-issues':
+    case 'stock-opnames':
     case 'adjust':
       return hasAnyPermission(permissions, role, ['stock:adjust', 'stock:read']);
     case 'reservations':
