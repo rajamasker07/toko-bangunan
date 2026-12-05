@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { APP_BRAND } from '../config/branding';
 import { ApiError } from '../services/api';
+import { CLIENT_VERSION_INFO } from '../utils/version';
 
 interface LoginErrorState {
   variant: 'error' | 'warning';
@@ -126,14 +128,17 @@ export const LoginView: React.FC = () => {
             <div>
               <div className="flex items-center justify-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-                  BangunJaya POS
+                  {APP_BRAND.name}
                 </h1>
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                  v1.0 Pro
+                <span
+                  title={`Commit: ${CLIENT_VERSION_INFO.commit} • API ${CLIENT_VERSION_INFO.apiVersion}`}
+                  className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+                >
+                  {CLIENT_VERSION_INFO.displayVersion}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                Masuk ke Sistem Manajemen Stok & Inventaris Toko Bangunan
+                {APP_BRAND.loginSubtitle}
               </p>
             </div>
           </div>
@@ -247,7 +252,7 @@ export const LoginView: React.FC = () => {
 
       {/* Subtle Bottom Copyright & Version */}
       <p className="text-center text-xs text-slate-400 dark:text-slate-600">
-        BangunJaya POS <span className="font-mono font-semibold">{`v${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'}`}</span> &bull; Sistem Inventaris Bahan Bangunan
+        {APP_BRAND.name} <span className="font-mono font-semibold">{CLIENT_VERSION_INFO.displayVersion}</span> &bull; {APP_BRAND.tagline}
       </p>
     </div>
   );

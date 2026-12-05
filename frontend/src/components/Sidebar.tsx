@@ -26,6 +26,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { APP_BRAND } from '../config/branding';
 import { AppTab } from '../utils/rbac';
 import { CLIENT_VERSION_INFO } from '../utils/version';
 
@@ -411,7 +412,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex flex-col items-center gap-2">
             <div
               className="p-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 cursor-help text-center"
-              title={`BangunJaya POS ${CLIENT_VERSION_INFO.displayVersion} (${CLIENT_VERSION_INFO.commit}) • API ${CLIENT_VERSION_INFO.apiVersion}`}
+              title={`${APP_BRAND.name} ${CLIENT_VERSION_INFO.displayVersion} (${CLIENT_VERSION_INFO.commit}) • API ${CLIENT_VERSION_INFO.apiVersion}`}
             >
               <Sparkles className="w-4 h-4 mx-auto" />
               <span className="block text-[9px] font-mono font-bold mt-0.5 leading-none">

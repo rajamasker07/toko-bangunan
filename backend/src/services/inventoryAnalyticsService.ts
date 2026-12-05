@@ -1460,7 +1460,7 @@ export class InventoryAnalyticsService {
     );
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'BangunJaya POS';
+    workbook.creator = 'Sahabat Admin';
     workbook.created = new Date();
 
     // Sheet 1: Ringkasan per Supplier
@@ -1589,7 +1589,7 @@ export class InventoryAnalyticsService {
     );
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'BangunJaya POS';
+    workbook.creator = 'Sahabat Admin';
     workbook.created = new Date();
 
     // Sheet 1: Ringkasan KPI

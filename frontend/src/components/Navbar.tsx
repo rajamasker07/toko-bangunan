@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import { APP_BRAND } from '../config/branding';
 import { getRoleMeta } from '../utils/rbac';
+import { CLIENT_VERSION_INFO } from '../utils/version';
 import {
   Bell,
   ChevronDown,
@@ -89,14 +91,17 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-              BangunJaya POS
+              {APP_BRAND.name}
             </h1>
-            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-              v1.0 Pro
+            <span
+              title={`Commit: ${CLIENT_VERSION_INFO.commit} • API ${CLIENT_VERSION_INFO.apiVersion}`}
+              className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+            >
+              {CLIENT_VERSION_INFO.displayVersion}
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
-            Sistem Manajemen Stok & Inventaris Toko Bahan Bangunan
+            {APP_BRAND.tagline}
           </p>
         </div>
       </div>

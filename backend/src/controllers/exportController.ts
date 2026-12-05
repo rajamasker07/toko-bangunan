@@ -65,7 +65,7 @@ export class ExportController {
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="bangunjaya-export-${entity}-${timestamp}.csv"`
+          `attachment; filename="sahabat-admin-export-${entity}-${timestamp}.csv"`
         );
         res.setHeader('Content-Length', String(buffer.length));
         res.status(200).send(buffer);
@@ -78,7 +78,7 @@ export class ExportController {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="bangunjaya-export-${entity}-${timestamp}.json"`
+          `attachment; filename="sahabat-admin-export-${entity}-${timestamp}.json"`
         );
         res.setHeader('Content-Length', String(buffer.length));
         res.status(200).send(buffer);
@@ -93,7 +93,7 @@ export class ExportController {
       );
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="bangunjaya-export-${entity}-${timestamp}.xlsx"`
+        `attachment; filename="sahabat-admin-export-${entity}-${timestamp}.xlsx"`
       );
       res.setHeader('Content-Length', String(buffer.length));
       res.status(200).send(buffer);
@@ -118,7 +118,7 @@ export class ExportController {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="bangunjaya-full-backup-${timestamp}.json"`
+          `attachment; filename="sahabat-admin-full-backup-${timestamp}.json"`
         );
         res.setHeader('Content-Length', String(buffer.length));
         res.status(200).send(buffer);
@@ -133,7 +133,7 @@ export class ExportController {
       );
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="bangunjaya-full-backup-${timestamp}.xlsx"`
+        `attachment; filename="sahabat-admin-full-backup-${timestamp}.xlsx"`
       );
       res.setHeader('Content-Length', String(buffer.length));
       res.status(200).send(buffer);
@@ -155,7 +155,7 @@ export class ExportController {
       res.setHeader('Content-Type', 'application/sql; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="bangunjaya-database-dump-${timestamp}.sql"`
+        `attachment; filename="sahabat-admin-database-dump-${timestamp}.sql"`
       );
       res.setHeader('Content-Length', String(buffer.length));
       res.status(200).send(buffer);
