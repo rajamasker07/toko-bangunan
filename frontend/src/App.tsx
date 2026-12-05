@@ -10,6 +10,8 @@ import {
   Supplier,
   DashboardSummary,
   ReservationAlertSummary,
+  GoodsReceiptSummaryStats,
+  StockOpnameDashboardSummary,
   ImportEntityType,
   ExportEntityType,
 } from './types';
@@ -31,7 +33,9 @@ import { SimilarProductsDetectorModal } from './components/SimilarProductsDetect
 import { PromoteVariantModal } from './components/PromoteVariantModal';
 import { StockAdjustmentModal } from './components/StockAdjustmentModal';
 import { StockAdjustmentView } from './components/StockAdjustmentView';
+import { GoodsReceiptView } from './components/GoodsReceiptView';
 import { GoodsIssueView } from './components/GoodsIssueView';
+import { StockOpnameView } from './components/StockOpnameView';
 import { InventoryAnalyticsView } from './components/InventoryAnalyticsView';
 import { CategoryManagementView } from './components/CategoryManagementView';
 import { BrandManagementView } from './components/BrandManagementView';
@@ -93,6 +97,9 @@ export const App: React.FC = () => {
 
   const [reservationAlerts, setReservationAlerts] = useState<ReservationAlertSummary | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState<boolean>(false);
+  const [goodsReceiptSummary, setGoodsReceiptSummary] = useState<GoodsReceiptSummaryStats | null>(null);
+  const [opnameSummary, setOpnameSummary] = useState<StockOpnameDashboardSummary | null>(null);
+  const [opnameInitialStatusFilter, setOpnameInitialStatusFilter] = useState<string>('ALL');
 
   // Navigation drill-down state for "Data Produk"
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -253,6 +260,20 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const loadWarehouseMonitorSummaries = useCallback(async () => {
+    if (!can('stock:read')) return;
+    try {
+      const [grSum, opSum] = await Promise.all([
+        api.getGoodsReceiptSummary().catch(() => null),
+        api.getOpnameSummary().catch(() => null),
+      ]);
+      if (grSum) setGoodsReceiptSummary(grSum);
+      if (opSum) setOpnameSummary(opSum);
+    } catch {
+      // Non-fatal badge refresh
+    }
+  }, [can]);
+
   // AbortController ref to cancel in-flight product queries on rapid tab switches or unmount
   const loadProductsAbortRef = useRef<AbortController | null>(null);
 
@@ -315,6 +336,9 @@ export const App: React.FC = () => {
       setLoadingSummary(false);
       setReservationAlerts(null);
       setLoadingAlerts(false);
+      setGoodsReceiptSummary(null);
+      setOpnameSummary(null);
+      setOpnameInitialStatusFilter('ALL');
       setProducts([]);
       setCategories([]);
       setCategoriesTree([]);
@@ -341,12 +365,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isAuthenticated) return;
     loadSummary();
-  }, [isAuthenticated, loadSummary]);
+    loadWarehouseMonitorSummaries();
+  }, [isAuthenticated, loadSummary, loadWarehouseMonitorSummaries]);
 
   // Keep latest loader and permission helpers in ref so the tab-switch effect has stable minimal dependencies
   const tabHandlersRef = useRef({
     loadSummary,
     loadReservationAlerts,
+    loadWarehouseMonitorSummaries,
     loadProducts,
     loadCategories,
     loadBrands,
@@ -357,6 +383,7 @@ export const App: React.FC = () => {
   tabHandlersRef.current = {
     loadSummary,
     loadReservationAlerts,
+    loadWarehouseMonitorSummaries,
     loadProducts,
     loadCategories,
     loadBrands,
@@ -374,6 +401,7 @@ export const App: React.FC = () => {
       showToast: notify,
       loadSummary: fetchSummary,
       loadReservationAlerts: fetchAlerts,
+      loadWarehouseMonitorSummaries: fetchWarehouseMonitor,
       loadProducts: fetchProducts,
       loadCategories: fetchCategories,
       loadBrands: fetchBrands,
@@ -389,6 +417,7 @@ export const App: React.FC = () => {
     if (activeTab === 'dashboard') {
       fetchSummary();
       fetchAlerts();
+      fetchWarehouseMonitor();
     } else if (activeTab === 'products') {
       fetchProducts();
     } else if (activeTab === 'categories') {
@@ -405,10 +434,16 @@ export const App: React.FC = () => {
         fetchProducts();
       }
       fetchAlerts();
+    } else if (activeTab === 'goods-receipts') {
+      if (suppliersRef.current.length === 0) fetchSuppliers();
+      fetchWarehouseMonitor();
     } else if (activeTab === 'goods-issues') {
       if (productsRef.current.length === 0) {
         fetchProducts();
       }
+    } else if (activeTab === 'stock-opnames') {
+      if (categoriesRef.current.length === 0) fetchCategories();
+      fetchWarehouseMonitor();
     } else if (activeTab === 'inventory-analytics') {
       if (categoriesRef.current.length === 0) fetchCategories();
       if (brandsRef.current.length === 0) fetchBrands();
@@ -773,10 +808,15 @@ export const App: React.FC = () => {
         {/* Left Sidebar */}
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={handleTabChange}
+          setActiveTab={(tab) => {
+            if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+            handleTabChange(tab);
+          }}
           lowStockCount={summary?.low_stock_count}
           alertCount={(reservationAlerts?.overdue_count || 0) + (reservationAlerts?.due_soon_count || 0)}
           criticalMarginCount={summary?.critical_margin_count || 0}
+          activeReceiptCount={goodsReceiptSummary?.active_count || 0}
+          pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
         />
@@ -788,12 +828,17 @@ export const App: React.FC = () => {
               summary={summary}
               loading={loadingSummary}
               reservationAlerts={reservationAlerts}
+              opnameSummary={opnameSummary}
               onNavigateToReservations={() => setActiveTab('reservations')}
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
               onNavigateToProducts={handleNavigateToProducts}
               onNavigateToStockAlerts={() => handleTabChange('inventory-analytics')}
               onNavigateToPricing={() => setActiveTab('price-analytics')}
+              onNavigateToOpname={(status) => {
+                setOpnameInitialStatusFilter(status || 'ALL');
+                handleTabChange('stock-opnames');
+              }}
               onNavigateToMovements={() => {
                 setAdjustInitialTab('history');
                 setActiveTab('adjust');
@@ -893,6 +938,17 @@ export const App: React.FC = () => {
             <PriceAnalyticsView />
           )}
 
+          {activeTab === 'goods-receipts' && (
+            <GoodsReceiptView
+              suppliers={suppliers}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadSummary();
+                loadWarehouseMonitorSummaries();
+              }}
+            />
+          )}
+
           {activeTab === 'goods-issues' && (
             <GoodsIssueView
               products={products}
@@ -900,6 +956,19 @@ export const App: React.FC = () => {
               onRefreshGlobal={() => {
                 loadProducts();
                 loadSummary();
+              }}
+            />
+          )}
+
+          {activeTab === 'stock-opnames' && (
+            <StockOpnameView
+              categories={categories}
+              initialStatusFilter={opnameInitialStatusFilter}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+                loadWarehouseMonitorSummaries();
               }}
             />
           )}

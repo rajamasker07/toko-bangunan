@@ -17,7 +17,7 @@ export function normalizeIndonesianPhoneToWa(rawPhone: string | null | undefined
   return digits;
 }
 
-export function pickBestSalesPhone(sales: RestockSupplierSalesContact): SalesPhone | null {
+export function pickBestSalesPhone(sales: { phones?: SalesPhone[] | null }): SalesPhone | null {
   const phones = Array.isArray(sales?.phones) ? sales.phones : [];
   if (phones.length === 0) return null;
 
@@ -64,5 +64,43 @@ export function buildSupplierRestockOrderMessage(params: {
     `${greeting}, kami dari toko ingin melakukan pemesanan restock barang untuk *${params.supplierName}*:\n\n` +
     (lines.length > 0 ? lines.join('\n') : '-') +
     `\n\nMohon konfirmasi ketersediaan stok, harga terbaru, dan jadwal pengirimannya ya. Terima kasih.`
+  );
+}
+
+export function buildGoodsReceiptRejectionWaMessage(params: {
+  supplierName: string;
+  salesName?: string | null;
+  receiptCode: string;
+  deliveryNoteNo?: string | null;
+  vehiclePlate?: string | null;
+  rejectedItems: Array<{
+    productName: string;
+    variantName: string;
+    qtyRejected: string;
+    unitName: string;
+    reason?: string | null;
+  }>;
+}): string {
+  const greeting = params.salesName
+    ? `Halo ${params.salesName}, `
+    : `Halo tim ${params.supplierName}, `;
+  const refParts = [
+    `Dokumen Gudang: *${params.receiptCode}*`,
+    ...(params.deliveryNoteNo ? [`No. Surat Jalan: *${params.deliveryNoteNo}*`] : []),
+    ...(params.vehiclePlate ? [`Kendaraan: ${params.vehiclePlate}`] : []),
+  ];
+
+  const lines = params.rejectedItems.map(
+    (it, idx) =>
+      `${idx + 1}. ${it.productName} — ${it.variantName}: *${it.qtyRejected} ${it.unitName}*` +
+      (it.reason ? ` (${it.reason})` : '')
+  );
+
+  return (
+    `${greeting}kami dari gudang melaporkan adanya barang rusak/cacat yang ditolak di dok saat bongkar muatan:\n` +
+    refParts.map((p) => `• ${p}`).join('\n') +
+    `\n\n*Rincian Barang Ditolak di Truk:*\n` +
+    (lines.length > 0 ? lines.join('\n') : '-') +
+    `\n\nMohon dibantu tindak lanjut penggantian / penyesuaian nota ya, terima kasih.`
   );
 }

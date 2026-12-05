@@ -1373,4 +1373,126 @@ export const api = {
     );
     triggerBrowserBlobDownload(blob, 'analisa-velocity-deadstock.xlsx', filename);
   },
+
+  // Goods Receipts (Monitoring Barang Masuk per Nota/Truk — Issue #24 / #15)
+  getGoodsReceiptSummary: () =>
+    fetchJson<import('../types').GoodsReceiptSummaryStats>('/goods-receipts/summary'),
+
+  getGoodsReceipts: (filters?: {
+    status?: string;
+    supplierId?: string;
+    hasRejection?: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.hasRejection === true) query.set('hasRejection', 'true');
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').GoodsReceiptListResponse>(
+      `/goods-receipts${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getGoodsReceiptById: (idOrCode: string) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(idOrCode)}`
+    ),
+
+  closePartialGoodsReceipt: (id: string, payload: { notes: string }) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(id)}/close-partial`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelGoodsReceipt: (id: string, payload: { reason: string }) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(id)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Stock Opname & Approval (Issue #24 / #16)
+  getOpnameSummary: () =>
+    fetchJson<import('../types').StockOpnameDashboardSummary>('/stock-opnames/summary'),
+
+  getOpnameConfig: () =>
+    fetchJson<import('../types').OpnameApprovalConfig>('/stock-opnames/config'),
+
+  updateOpnameConfig: (payload: import('../types').OpnameApprovalConfig) =>
+    fetchJson<import('../types').OpnameApprovalConfig>('/stock-opnames/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getOpnameSessions: (filters?: {
+    status?: string;
+    scopeType?: string;
+    categoryId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.scopeType && filters.scopeType !== 'ALL') query.set('scopeType', filters.scopeType);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StockOpnameListResponse>(
+      `/stock-opnames${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getOpnameSessionById: (idOrCode: string) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}`
+    ),
+
+  approveOpnameSession: (
+    idOrCode: string,
+    payload: { review_notes?: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/approve`,
+      {
+        method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  rejectOpnameSession: (
+    idOrCode: string,
+    payload: { review_notes: string; reopen?: boolean }
+  ) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelOpnameSession: (idOrCode: string, payload: { cancel_reason: string }) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };
