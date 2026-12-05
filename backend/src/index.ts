@@ -7,6 +7,7 @@ import { initializeDatabase } from './db/init.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { logger } from './utils/logger.js';
 import { EmbeddingService } from './services/embeddingService.js';
+import { NotificationScheduler } from './services/notificationScheduler.js';
 import { getAppVersionInfo } from './utils/version.js';
 
 const app = express();
@@ -61,7 +62,7 @@ app.use(
     ],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '6mb' }));
 
 // Sisipkan metadata versi aplikasi & kontrak API pada setiap respons HTTP
 app.use((_req, res, next) => {
@@ -120,11 +121,15 @@ app.use((_req, res) => {
 app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof multer.MulterError || err?.name === 'MulterError') {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      logger.warn('HTTP', 'Upload rejected: file size exceeds 5 MB limit', { ip: req.ip });
+      const isMediaRoute = req.originalUrl.includes('/media/upload');
+      const maxLabel = isMediaRoute
+        ? `${Math.round(env.uploads.maxImageSizeBytes / (1024 * 1024))} MB`
+        : '5 MB';
+      logger.warn('HTTP', `Upload rejected: file size exceeds ${maxLabel} limit`, { ip: req.ip });
       res.status(413).json({
         success: false,
         code: 'FILE_TOO_LARGE',
-        message: 'Ukuran file melebihi batas maksimal 5 MB.',
+        message: `Ukuran file melebihi batas maksimal ${maxLabel}.`,
       });
       return;
     }
@@ -201,11 +206,20 @@ async function startServer() {
       EmbeddingService.initializeInBackground().catch((err) => {
         logger.warn('AI_EMBEDDING', `Inisialisasi embedding background gagal: ${err.message}`);
       });
+      // Mulai scheduler Expo Push Notification berkala (stok kritis, titipan overdue, approval opname)
+      NotificationScheduler.start();
     });
   } catch (err) {
     logger.fatal('SYSTEM', 'Failed to start server during initialization', {}, err);
     process.exit(1);
   }
 }
+
+process.on('SIGTERM', () => {
+  NotificationScheduler.stop();
+});
+process.on('SIGINT', () => {
+  NotificationScheduler.stop();
+});
 
 startServer();

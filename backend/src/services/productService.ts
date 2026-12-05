@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { pool, query } from '../config/db.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 import { BrandService } from './brandService.js';
+import { CategoryService } from './categoryService.js';
 import { PriceHistoryService } from './priceHistoryService.js';
 import { EmbeddingService, type SemanticSearchResult } from './embeddingService.js';
 import { RerankerService } from './rerankerService.js';
@@ -100,6 +101,91 @@ export function sanitizeAndRedactProduct<
 
 export class ProductService {
   /**
+   * Lookup instan berbasis index B-Tree PostgreSQL untuk UUID (`variant.id` / `product.id`),
+   * `barcode`, dan `sku` tanpa melakukan full-table scan pada tabel `products` (Issue #6).
+   */
+  private static async findExactCodeOrUuidMatches(rawSearch: string): Promise<{
+    mode: 'uuid' | 'code' | 'none';
+    productIds: string[];
+    matchedVariantByProduct: Map<string, string>;
+  }> {
+    const cleaned = rawSearch.trim();
+    const matchedVariantByProduct = new Map<string, string>();
+    if (!cleaned) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const isUuidQuery: boolean = isValidUuid(cleaned as unknown);
+    if (isUuidQuery) {
+      const uuidRes = await query(
+        `SELECT product_id, matched_variant_id FROM (
+           SELECT pv.product_id, pv.id AS matched_variant_id, 1 AS prio
+           FROM product_variants pv
+           WHERE pv.id = $1::uuid
+           UNION ALL
+           SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 2 AS prio
+           FROM products p
+           WHERE p.id = $1::uuid
+         ) u
+         ORDER BY prio ASC`,
+        [cleaned.toLowerCase()]
+      );
+      const productIds: string[] = [];
+      for (const row of uuidRes.rows) {
+        if (!productIds.includes(row.product_id)) {
+          productIds.push(row.product_id);
+        }
+        if (row.matched_variant_id && !matchedVariantByProduct.has(row.product_id)) {
+          matchedVariantByProduct.set(row.product_id, row.matched_variant_id);
+        }
+      }
+      return { mode: 'uuid', productIds, matchedVariantByProduct };
+    }
+
+    // Hanya jalankan fast-path kode untuk token tunggal tanpa spasi (kandidat barcode / SKU)
+    if (cleaned.length < 2 || /\s/.test(cleaned)) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const codeRes = await query(
+      `SELECT product_id, matched_variant_id FROM (
+         SELECT pv.product_id, pv.id AS matched_variant_id, 1 AS prio
+         FROM product_variants pv
+         WHERE pv.barcode IS NOT NULL AND BTRIM(pv.barcode) <> '' AND LOWER(BTRIM(pv.barcode)) = LOWER($1)
+         UNION ALL
+         SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 2 AS prio
+         FROM products p
+         WHERE p.barcode IS NOT NULL AND BTRIM(p.barcode) <> '' AND LOWER(BTRIM(p.barcode)) = LOWER($1)
+         UNION ALL
+         SELECT pv.product_id, pv.id AS matched_variant_id, 3 AS prio
+         FROM product_variants pv
+         WHERE pv.sku IS NOT NULL AND BTRIM(pv.sku) <> '' AND LOWER(BTRIM(pv.sku)) = LOWER($1)
+         UNION ALL
+         SELECT p.id AS product_id, NULL::uuid AS matched_variant_id, 4 AS prio
+         FROM products p
+         WHERE p.sku IS NOT NULL AND BTRIM(p.sku) <> '' AND LOWER(BTRIM(p.sku)) = LOWER($1)
+       ) c
+       ORDER BY prio ASC`,
+      [cleaned]
+    );
+
+    if (codeRes.rows.length === 0) {
+      return { mode: 'none', productIds: [], matchedVariantByProduct };
+    }
+
+    const productIds: string[] = [];
+    for (const row of codeRes.rows) {
+      if (!productIds.includes(row.product_id)) {
+        productIds.push(row.product_id);
+      }
+      if (row.matched_variant_id && !matchedVariantByProduct.has(row.product_id)) {
+        matchedVariantByProduct.set(row.product_id, row.matched_variant_id);
+      }
+    }
+    return { mode: 'code', productIds, matchedVariantByProduct };
+  }
+
+  /**
    * List all products with variant counts, total stock, category info, and low stock status
    * Mendukung Hybrid Semantic Search (BM25 Keyword + Xenova/multilingual-e5-small + RRF)
    */
@@ -113,6 +199,7 @@ export class ProductService {
       stockStatus?: 'all' | 'low' | 'out' | 'normal';
       saleStatus?: 'all' | 'active' | 'inactive';
       hasBarcode?: boolean;
+      updatedSince?: string;
       limit?: number;
       offset?: number;
       minScore?: number;
@@ -122,9 +209,50 @@ export class ProductService {
     const searchMode = filters?.searchMode || filters?.mode || 'keyword';
     const rawSearch = (filters?.search || '').trim();
     const isSearching = rawSearch.length > 0;
+    const preAnalyzed = isSearching ? analyzeSearchQuery(rawSearch) : null;
+
+    let parsedUpdatedSince: Date | null = null;
+    if (filters?.updatedSince !== undefined && String(filters.updatedSince).trim() !== '') {
+      const candidate = new Date(String(filters.updatedSince).trim());
+      if (Number.isNaN(candidate.getTime())) {
+        throw new AppHttpError(
+          400,
+          'Format parameter updated_since tidak valid. Gunakan timestamp ISO-8601 (mis. 2026-01-01T00:00:00.000Z).',
+          'INVALID_UPDATED_SINCE'
+        );
+      }
+      parsedUpdatedSince = candidate;
+    }
+
+    // Issue #6: Jalankan lookup index B-Tree sebelum query utama agar scan barcode, SKU,
+    // maupun `variant.id` / `product.id` tidak melakukan full-table scan di PostgreSQL/Node.js.
+    let exactMatchLookup: {
+      mode: 'uuid' | 'code' | 'none';
+      productIds: string[];
+      matchedVariantByProduct: Map<string, string>;
+    } = { mode: 'none', productIds: [], matchedVariantByProduct: new Map() };
+
+    if (isSearching) {
+      exactMatchLookup = await this.findExactCodeOrUuidMatches(rawSearch);
+      // Jika input valid UUID namun tidak ditemukan di DB, langsung kembalikan kosong tanpa full scan
+      if (exactMatchLookup.mode === 'uuid' && exactMatchLookup.productIds.length === 0) {
+        return [];
+      }
+    }
 
     const params: any[] = [];
     const conditions: string[] = [];
+
+    const canRestrictToExactSqlIds =
+      exactMatchLookup.productIds.length > 0 &&
+      (exactMatchLookup.mode === 'uuid' ||
+        preAnalyzed?.intentType === 'code_or_sku' ||
+        !preAnalyzed?.headNoun);
+
+    if (canRestrictToExactSqlIds) {
+      params.push(exactMatchLookup.productIds);
+      conditions.push(`p.id = ANY($${params.length}::uuid[])`);
+    }
 
     if (filters?.categoryId) {
       params.push(filters.categoryId);
@@ -150,6 +278,28 @@ export class ProductService {
       } else if (filters.saleStatus === 'inactive') {
         conditions.push(`p.is_active = FALSE`);
       }
+    }
+
+    if (parsedUpdatedSince) {
+      params.push(parsedUpdatedSince.toISOString());
+      const tsParam = `$${params.length}::timestamptz`;
+      conditions.push(`(
+        p.updated_at >= ${tsParam}
+        OR EXISTS (
+          SELECT 1 FROM product_variants pv_ts
+          WHERE pv_ts.product_id = p.id AND pv_ts.updated_at >= ${tsParam}
+        )
+        OR EXISTS (
+          SELECT 1 FROM variant_units vu_ts
+          JOIN product_variants pv_vu ON pv_vu.id = vu_ts.variant_id
+          WHERE pv_vu.product_id = p.id AND vu_ts.updated_at >= ${tsParam}
+        )
+        OR EXISTS (
+          SELECT 1 FROM variant_locations vl_ts
+          JOIN product_variants pv_vl ON pv_vl.id = vl_ts.variant_id
+          WHERE pv_vl.product_id = p.id AND vl_ts.updated_at >= ${tsParam}
+        )
+      )`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -248,7 +398,7 @@ export class ProductService {
     if (isSearching) {
       const qLower = rawSearch.toLowerCase();
       const productIds = rows.map((r) => r.id);
-      const analyzed = analyzeSearchQuery(rawSearch);
+      const analyzed = preAnalyzed || analyzeSearchQuery(rawSearch);
 
       // 1. Keyword scoring (Word-Boundary + Exact Synonyms + Fuzzy Typo; Intent Synonyms hanya untuk hybrid/semantic)
       const kwMap = new Map<
@@ -269,30 +419,37 @@ export class ProductService {
             searchMode !== 'keyword' && analyzed.intentType === 'descriptive_intent',
           includeFuzzy: true,
         });
-        const pSku = (p.sku || '').toLowerCase();
-        const pBarcode = (p.barcode || '').toLowerCase();
-        const pName = (p.name || '').toLowerCase();
+        const pId = String(p.id || '').toLowerCase();
+        const pSku = (p.sku || '').trim().toLowerCase();
+        const pBarcode = (p.barcode || '').trim().toLowerCase();
+        const pName = (p.name || '').trim().toLowerCase();
         const variantExact =
           Array.isArray(p.variants) &&
           p.variants.some(
             (v: any) =>
-              (v.sku && String(v.sku).toLowerCase() === qLower) ||
-              (v.barcode && String(v.barcode).toLowerCase() === qLower)
+              (v.id && String(v.id).toLowerCase() === qLower) ||
+              (v.sku && String(v.sku).trim().toLowerCase() === qLower) ||
+              (v.barcode && String(v.barcode).trim().toLowerCase() === qLower)
           );
-        const isExact = pSku === qLower || pBarcode === qLower || pName === qLower || variantExact;
+        const isExact =
+          pId === qLower ||
+          pSku === qLower ||
+          pBarcode === qLower ||
+          pName === qLower ||
+          variantExact;
         if (isExact) hasExactMatch = true;
         if (isExact || kw.directScore >= 140) strongKwCount++;
 
         kwMap.set(p.id, {
-          score: kw.score,
-          directScore: kw.directScore,
+          score: isExact ? Math.max(kw.score, 500) : kw.score,
+          directScore: isExact ? Math.max(kw.directScore, 500) : kw.directScore,
           matchedTerms: kw.matchedTerms,
           isExact,
         });
       }
 
       // 2. Hybrid Gating: Tentukan bobot dinamis, topK, dan Z-score multiplier berdasarkan intentType
-      let shouldRunSemantic = searchMode !== 'keyword';
+      let shouldRunSemantic = searchMode !== 'keyword' && !canRestrictToExactSqlIds;
       let wKw = 1.0;
       let wSem = 0.0;
       let semTopK = 12;
@@ -496,6 +653,7 @@ export class ProductService {
 
         scoredProducts.push({
           ...p,
+          matched_variant_id: exactMatchLookup.matchedVariantByProduct.get(p.id) ?? null,
           match_type: matchType,
           similarity_score: displayScore,
           rrf_score: Math.round(rawRrfScore * 10000) / 10000,
@@ -651,6 +809,309 @@ export class ProductService {
 
     const includeBuyPrice = options?.includeBuyPrice ?? true;
     return rows.map((row) => sanitizeAndRedactProduct(row, includeBuyPrice));
+  }
+
+  /**
+   * Delta Sync Katalog Efisien untuk Cermin SQLite Mobile (Issue #20):
+   * - Mengambil `server_time` langsung dari PostgreSQL agar bebas clock skew perangkat.
+   * - Mendukung full bootstrap sync (tanpa `updated_since`) maupun delta sync (`?updated_since=`).
+   * - Keyset cursor pagination `(effective_updated_at, p.id)` agar stabil dan cepat.
+   * - Mengembalikan `deleted_product_ids` & `deleted_variant_ids` dari `catalog_tombstones`.
+   */
+  static async getCatalogDeltaSync(
+    params?: {
+      updatedSince?: string;
+      cursor?: string;
+      limit?: number;
+      includeMasters?: boolean;
+    },
+    options?: { includeBuyPrice?: boolean }
+  ) {
+    const includeBuyPrice = options?.includeBuyPrice ?? true;
+
+    let parsedUpdatedSince: Date | null = null;
+    if (params?.updatedSince !== undefined && String(params.updatedSince).trim() !== '') {
+      const candidate = new Date(String(params.updatedSince).trim());
+      if (Number.isNaN(candidate.getTime())) {
+        throw new AppHttpError(
+          400,
+          'Format parameter updated_since tidak valid. Gunakan timestamp ISO-8601.',
+          'INVALID_UPDATED_SINCE'
+        );
+      }
+      parsedUpdatedSince = candidate;
+    }
+
+    let parsedCursor: { updated_at: string; id: string } | null = null;
+    if (params?.cursor !== undefined && String(params.cursor).trim() !== '') {
+      try {
+        const decoded = JSON.parse(
+          Buffer.from(String(params.cursor).trim(), 'base64url').toString('utf8')
+        );
+        const cursorDate = new Date(String(decoded?.updated_at ?? ''));
+        const cursorId = String(decoded?.id ?? '').trim();
+        if (Number.isNaN(cursorDate.getTime()) || !isValidUuid(cursorId)) {
+          throw new Error('Invalid cursor structure');
+        }
+        parsedCursor = { updated_at: cursorDate.toISOString(), id: cursorId };
+      } catch {
+        throw new AppHttpError(400, 'Format parameter cursor tidak valid.', 'INVALID_SYNC_CURSOR');
+      }
+    }
+
+    const rawLimit = params?.limit;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(Math.floor(rawLimit), 500)
+        : 250;
+
+    const syncMode: 'full' | 'delta' = parsedUpdatedSince ? 'delta' : 'full';
+    const shouldIncludeMasters =
+      params?.includeMasters !== undefined
+        ? params.includeMasters
+        : !parsedCursor && syncMode === 'full';
+
+    // Ambil server_time DB terlebih dahulu agar perubahan paralel tidak terlewat
+    const timeRes = await query('SELECT CURRENT_TIMESTAMP AS server_time');
+    const serverTime = new Date(timeRes.rows[0].server_time).toISOString();
+
+    const queryParams: any[] = [];
+    const whereParts: string[] = [];
+
+    if (parsedUpdatedSince) {
+      queryParams.push(parsedUpdatedSince.toISOString());
+      whereParts.push(`effective_updated_at >= $${queryParams.length}::timestamptz`);
+    }
+
+    if (parsedCursor) {
+      queryParams.push(parsedCursor.updated_at);
+      const tsIdx = queryParams.length;
+      queryParams.push(parsedCursor.id);
+      const idIdx = queryParams.length;
+      whereParts.push(`(effective_updated_at, id) > ($${tsIdx}::timestamptz, $${idIdx}::uuid)`);
+    }
+
+    const filterClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const limitPlusOne = limit + 1;
+
+    // CTE menghitung effective_updated_at per produk (mencakup produk, varian, satuan, & lokasi rak)
+    const baseCte = `
+      WITH product_changes AS (
+        SELECT
+          p.id,
+          GREATEST(
+            p.updated_at,
+            COALESCE(
+              (SELECT MAX(pv_t.updated_at) FROM product_variants pv_t WHERE pv_t.product_id = p.id),
+              p.updated_at
+            ),
+            COALESCE(
+              (
+                SELECT MAX(vu_t.updated_at)
+                FROM variant_units vu_t
+                JOIN product_variants pv_u ON pv_u.id = vu_t.variant_id
+                WHERE pv_u.product_id = p.id
+              ),
+              p.updated_at
+            ),
+            COALESCE(
+              (
+                SELECT MAX(vl_t.updated_at)
+                FROM variant_locations vl_t
+                JOIN product_variants pv_l ON pv_l.id = vl_t.variant_id
+                WHERE pv_l.product_id = p.id
+              ),
+              p.updated_at
+            )
+          ) AS effective_updated_at
+        FROM products p
+      )
+    `;
+
+    // Hitung total berubah (hanya berdasarkan updated_since, bukan cursor) untuk progress UI
+    const countParams: any[] = [];
+    const countWhere = parsedUpdatedSince
+      ? (() => {
+          countParams.push(parsedUpdatedSince.toISOString());
+          return `WHERE effective_updated_at >= $1::timestamptz`;
+        })()
+      : '';
+
+    const countRes = await query(
+      `${baseCte} SELECT COUNT(*)::int AS total FROM product_changes ${countWhere}`,
+      countParams
+    );
+    const totalChangedProducts = Number(countRes.rows[0]?.total || 0);
+
+    queryParams.push(limitPlusOne);
+    const limitIdx = queryParams.length;
+
+    const pageRes = await query(
+      `
+      ${baseCte},
+      selected_page AS (
+        SELECT id, effective_updated_at
+        FROM product_changes
+        ${filterClause}
+        ORDER BY effective_updated_at ASC, id ASC
+        LIMIT $${limitIdx}
+      )
+      SELECT
+        p.*,
+        sp.effective_updated_at,
+        c.name AS category_name,
+        b.name AS brand,
+        s.name AS supplier_name,
+        s.code AS supplier_code,
+        COALESCE(SUM(pv.current_stock), 0)::numeric AS total_stock,
+        COALESCE(SUM(COALESCE(pv.reserved_stock, 0)), 0)::numeric AS total_reserved_stock,
+        COALESCE(SUM(pv.current_stock - COALESCE(pv.reserved_stock, 0)), 0)::numeric AS total_available_stock,
+        COUNT(pv.id)::int AS variant_count,
+        COALESCE(BOOL_OR(pv.current_stock <= pv.min_stock), FALSE) AS has_low_stock,
+        COALESCE(BOOL_OR(pv.current_stock <= 0), FALSE) AS has_out_of_stock,
+        COALESCE(
+          BOOL_OR(NULLIF(BTRIM(pv.barcode), '') IS NULL AND NULLIF(BTRIM(p.barcode), '') IS NULL),
+          NULLIF(BTRIM(p.barcode), '') IS NULL
+        ) AS has_unbarcoded_variant,
+        (
+          NULLIF(BTRIM(p.barcode), '') IS NOT NULL
+          OR COALESCE(BOOL_OR(NULLIF(BTRIM(pv.barcode), '') IS NOT NULL), FALSE)
+        ) AS has_any_barcode,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'id', pv2.id,
+                'product_id', pv2.product_id,
+                'variant_name', pv2.variant_name,
+                'sku', pv2.sku,
+                'barcode', pv2.barcode,
+                'current_stock', pv2.current_stock,
+                'reserved_stock', COALESCE(pv2.reserved_stock, 0),
+                'available_stock', (pv2.current_stock - COALESCE(pv2.reserved_stock, 0)),
+                'min_stock', pv2.min_stock,
+                'is_active', pv2.is_active,
+                'attributes', COALESCE(pv2.attributes, '{}'::jsonb),
+                'created_at', pv2.created_at,
+                'updated_at', pv2.updated_at,
+                'units', COALESCE(
+                  (
+                    SELECT json_agg(
+                      json_build_object(
+                        'id', vu.id,
+                        'variant_id', vu.variant_id,
+                        'unit_name', vu.unit_name,
+                        'conversion_factor', vu.conversion_factor,
+                        'is_base_unit', vu.is_base_unit,
+                        'buy_price', vu.buy_price,
+                        'sell_price', vu.sell_price,
+                        'wholesale_price', vu.wholesale_price
+                      ) ORDER BY vu.is_base_unit DESC, vu.conversion_factor ASC
+                    )
+                    FROM variant_units vu
+                    WHERE vu.variant_id = pv2.id
+                  ),
+                  '[]'::json
+                ),
+                'locations', COALESCE(
+                  (
+                    SELECT json_agg(
+                      json_build_object(
+                        'assignment_id', vl.id,
+                        'location_id', wl.id,
+                        'code', wl.code,
+                        'name', wl.name,
+                        'location_type', wl.location_type,
+                        'zone_group', wl.zone_group,
+                        'is_active', wl.is_active,
+                        'is_primary', vl.is_primary,
+                        'placement_note', vl.placement_note
+                      ) ORDER BY vl.is_primary DESC, wl.is_active DESC, wl.code ASC
+                    )
+                    FROM variant_locations vl
+                    JOIN warehouse_locations wl ON wl.id = vl.location_id
+                    WHERE vl.variant_id = pv2.id
+                  ),
+                  '[]'::json
+                )
+              ) ORDER BY pv2.created_at ASC
+            )
+            FROM product_variants pv2
+            WHERE pv2.product_id = p.id
+          ),
+          '[]'::json
+        ) AS variants
+      FROM selected_page sp
+      JOIN products p ON p.id = sp.id
+      LEFT JOIN categories c ON p.category_id = c.id
+      LEFT JOIN brands b ON p.brand_id = b.id
+      LEFT JOIN suppliers s ON p.supplier_id = s.id
+      LEFT JOIN product_variants pv ON p.id = pv.product_id
+      GROUP BY p.id, sp.effective_updated_at, c.name, b.name, s.name, s.code
+      ORDER BY sp.effective_updated_at ASC, p.id ASC
+      `,
+      queryParams
+    );
+
+    const hasMore = pageRes.rows.length > limit;
+    const slicedRows = hasMore ? pageRes.rows.slice(0, limit) : pageRes.rows;
+
+    let nextCursor: string | null = null;
+    if (hasMore && slicedRows.length > 0) {
+      const last = slicedRows[slicedRows.length - 1];
+      nextCursor = Buffer.from(
+        JSON.stringify({
+          updated_at: new Date(last.effective_updated_at).toISOString(),
+          id: last.id,
+        }),
+        'utf8'
+      ).toString('base64url');
+    }
+
+    const products = slicedRows.map((row) => {
+      const sanitized = sanitizeAndRedactProduct(row, includeBuyPrice);
+      return {
+        ...sanitized,
+        effective_updated_at: new Date(row.effective_updated_at).toISOString(),
+      };
+    });
+
+    // Ambil tombstones untuk mode delta pada halaman pertama (tanpa cursor)
+    let deletedProductIds: string[] = [];
+    let deletedVariantIds: string[] = [];
+    if (parsedUpdatedSince && !parsedCursor) {
+      const tombRes = await query(
+        `SELECT DISTINCT entity_type, entity_id
+         FROM catalog_tombstones
+         WHERE deleted_at >= $1::timestamptz`,
+        [parsedUpdatedSince.toISOString()]
+      );
+      for (const t of tombRes.rows as Array<{ entity_type: string; entity_id: string }>) {
+        if (t.entity_type === 'product') {
+          deletedProductIds.push(t.entity_id);
+        } else if (t.entity_type === 'variant') {
+          deletedVariantIds.push(t.entity_id);
+        }
+      }
+    }
+
+    const [categories, brands] = shouldIncludeMasters
+      ? await Promise.all([CategoryService.getAllCategories(true), BrandService.getAll()])
+      : [undefined, undefined];
+
+    return {
+      server_time: serverTime,
+      sync_mode: syncMode,
+      updated_since: parsedUpdatedSince ? parsedUpdatedSince.toISOString() : null,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+      total_changed_products: totalChangedProducts,
+      products,
+      deleted_product_ids: deletedProductIds,
+      deleted_variant_ids: deletedVariantIds,
+      ...(categories !== undefined ? { categories } : {}),
+      ...(brands !== undefined ? { brands } : {}),
+    };
   }
 
   /**

@@ -16,6 +16,7 @@ import {
   TrendingUp,
   TrendingDown,
   ArrowRight,
+  ClipboardCheck,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -27,24 +28,35 @@ interface DashboardViewProps {
     due_soon_count?: number;
     total_items_held?: number;
   } | null;
+  opnameSummary?: {
+    in_progress_count: number;
+    pending_approval_count: number;
+    flagged_items_pending_count: number;
+    can_approve: boolean;
+  } | null;
   onOpenCreateProduct: () => void;
   onOpenStockAdjust: (variantId?: string) => void;
   onNavigateToProducts: (filterStatus?: string) => void;
+  onNavigateToStockAlerts?: () => void;
   onNavigateToMovements: () => void;
   onNavigateToReservations?: () => void;
   onNavigateToPricing?: () => void;
+  onNavigateToOpname?: (statusFilter?: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   summary,
   loading,
   reservationAlerts,
+  opnameSummary,
   onOpenCreateProduct,
   onOpenStockAdjust,
   onNavigateToProducts,
+  onNavigateToStockAlerts,
   onNavigateToMovements,
   onNavigateToReservations,
   onNavigateToPricing,
+  onNavigateToOpname,
 }) => {
   const { can } = useAuth();
   const canCreateProduct = can('products:create');
@@ -96,7 +108,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       icon: AlertTriangle,
       color: summary.low_stock_count > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600',
       bg: summary.low_stock_count > 0 ? 'bg-amber-500/15 border-amber-500/30' : 'bg-slate-500/10 border-slate-500/20',
-      action: () => onNavigateToProducts('low'),
+      action: () => (onNavigateToStockAlerts ? onNavigateToStockAlerts() : onNavigateToProducts('low')),
       alert: summary.low_stock_count > 0,
     },
   ];
@@ -132,6 +144,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Prominent Banner for Pending Stock Opname Approvals (Issue #24) */}
+      {Boolean(opnameSummary && opnameSummary.pending_approval_count > 0) && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-500/15 via-rose-500/10 to-amber-500/15 border-2 border-rose-500/30 dark:border-rose-500/40 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-300">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-rose-600 text-white shadow-md shadow-rose-600/30 shrink-0">
+              <ClipboardCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-slate-900 dark:text-white text-sm sm:text-base">
+                  Sesi Stock Opname Menunggu Persetujuan
+                </h3>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-sm">
+                  {opnameSummary!.pending_approval_count} Sesi Pending Approval
+                </span>
+                {opnameSummary!.flagged_items_pending_count > 0 && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-slate-950">
+                    {opnameSummary!.flagged_items_pending_count} Item Lewat Ambang
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                Staf gudang telah mengirimkan hasil hitung fisik dengan selisih melewati batas toleransi. Tinjau rincian selisih untuk menyetujui atau meminta hitung ulang.
+              </p>
+            </div>
+          </div>
+          {onNavigateToOpname && (
+            <button
+              type="button"
+              onClick={() => onNavigateToOpname('PENDING_APPROVAL')}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-600/25 transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>Tinjau Opname</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Prominent Warning Widget for Overdue or Due Soon Reservations */}
       {Boolean(
@@ -268,10 +319,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
             <button
-              onClick={() => onNavigateToProducts('low')}
+              onClick={() => (onNavigateToStockAlerts ? onNavigateToStockAlerts() : onNavigateToProducts('low'))}
               className="text-xs font-semibold text-amber-600 hover:text-amber-700 dark:text-amber-400"
             >
-              Lihat Semua
+              Lihat Semua & Order
             </button>
           </div>
 

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -16,18 +18,29 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
-import { mobileApi } from '../../src/services/apiClient';
+import { isNetworkOfflineError, mobileApi, resolveServerAssetUrl } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
 import {
   sharePickupReceiptPdf,
   sharePickupReceiptTextWa,
 } from '../../src/utils/pickupReceiptPdf';
+import {
+  formatBytesCompact,
+  pickAndCompressPodPhotoFromGallery,
+  type CompressedPodPhoto,
+} from '../../src/utils/podImageCompressor';
 import { buildReservationCustomerMessage, openWhatsApp } from '../../src/utils/whatsapp';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
 import { FieldButton } from '../../src/components/ui/FieldButton';
+import { PodCameraModal } from '../../src/components/operations/PodCameraModal';
+import {
+  SignaturePadModal,
+  type CapturedSignatureResult,
+} from '../../src/components/operations/SignaturePadModal';
 import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
 import type { ReservationPickupRecord } from '../../src/types';
 
@@ -39,6 +52,7 @@ export default function ReservationDetailAndPickupScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const { can } = useAuth();
   const { colors } = useAppTheme();
+  const { isOffline, enqueueReservationPickup } = useOfflineSync();
   const queryClient = useQueryClient();
 
   useWarehouseKeepAwake('reservation-detail-screen', true);
@@ -57,7 +71,18 @@ export default function ReservationDetailAndPickupScreen() {
   const [receiverName, setReceiverName] = useState('');
   const [vehiclePlate, setVehiclePlate] = useState('');
   const [pickupNotes, setPickupNotes] = useState('');
+  // Issue #17: Foto Bukti Muatan & Tanda Tangan Digital (keduanya OPSIONAL)
+  const [podPhoto, setPodPhoto] = useState<CompressedPodPhoto | null>(null);
+  const [uploadedPhotoUrl, setUploadedPhotoUrl] = useState<string | null>(null);
+  const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [podSignature, setPodSignature] = useState<CapturedSignatureResult | null>(null);
+  const [uploadedSignatureUrl, setUploadedSignatureUrl] = useState<string | null>(null);
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [previewMedia, setPreviewMedia] = useState<{ title: string; uri: string } | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
+  const [submitStage, setSubmitStage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [latestCompletedPickup, setLatestCompletedPickup] =
     useState<ReservationPickupRecord | null>(null);
@@ -125,6 +150,33 @@ export default function ReservationDetailAndPickupScreen() {
       .filter((it) => it.qty_picked_up_base > 0);
   }, [pickableItems, selectedItems, pickupQtyMap]);
 
+  const handleOpenPodCamera = () => {
+    if (pickingPhoto || submitting) return;
+    setFormError(null);
+    triggerFieldFeedback('tap');
+    setCameraModalOpen(true);
+  };
+
+  const handlePickPodGallery = async () => {
+    if (pickingPhoto || submitting) return;
+    setFormError(null);
+    setPickingPhoto(true);
+    try {
+      await triggerFieldFeedback('tap');
+      const outcome = await pickAndCompressPodPhotoFromGallery();
+      if (outcome.status === 'ok' && outcome.photo) {
+        setPodPhoto(outcome.photo);
+        setUploadedPhotoUrl(null);
+        await triggerFieldFeedback('success');
+      } else if (outcome.status === 'permission-denied' || outcome.status === 'error') {
+        await triggerFieldFeedback('warning');
+        setFormError(outcome.message || 'Tidak dapat memilih foto dari galeri.');
+      }
+    } finally {
+      setPickingPhoto(false);
+    }
+  };
+
   const handleSubmitPickup = async () => {
     if (!data) return;
     setFormError(null);
@@ -143,21 +195,113 @@ export default function ReservationDetailAndPickupScreen() {
       return;
     }
 
-    const payload = {
-      receiver_name: cleanReceiver,
-      vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
-      notes: pickupNotes.trim() || undefined,
-      items: selectedPickupPayloadItems,
-    };
-
-    const fingerprint = JSON.stringify({ reservationId: data.id, ...payload });
-    if (lastFingerprintRef.current && lastFingerprintRef.current !== fingerprint) {
-      idempotencyKeyRef.current = generateIdempotencyKey('pickup');
-    }
-    lastFingerprintRef.current = fingerprint;
-
     setSubmitting(true);
     try {
+      const basePayload = {
+        receiver_name: cleanReceiver,
+        vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
+        notes: pickupNotes.trim() || undefined,
+        items: selectedPickupPayloadItems,
+      };
+
+      const fingerprint = JSON.stringify({ reservationId: data.id, ...basePayload });
+      if (lastFingerprintRef.current && lastFingerprintRef.current !== fingerprint) {
+        idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+      }
+      lastFingerprintRef.current = fingerprint;
+
+      const queuePickupOffline = async () => {
+        const queued = await enqueueReservationPickup({
+          reservationId: data.id,
+          reservationCode: data.reservation_code,
+          payload: {
+            ...basePayload,
+            photo_url: uploadedPhotoUrl ?? undefined,
+            signature_url: uploadedSignatureUrl ?? undefined,
+          },
+          idempotencyKey: idempotencyKeyRef.current,
+          entityLabel: `${data.reservation_code} — ${data.customer_name}`,
+          summaryText: `Pickup ${selectedPickupPayloadItems.length} item oleh ${cleanReceiver}`,
+          pendingMedia: {
+            photo: podPhoto
+              ? {
+                  purpose: 'PICKUP_PHOTO',
+                  uri: podPhoto.uri,
+                  fileName: podPhoto.fileName,
+                  mimeType: podPhoto.mimeType,
+                  base64: podPhoto.base64,
+                  uploadedUrl: uploadedPhotoUrl,
+                }
+              : null,
+            signature: podSignature
+              ? {
+                  purpose: 'PICKUP_SIGNATURE',
+                  uri: podSignature.uri,
+                  fileName: podSignature.fileName,
+                  mimeType: podSignature.mimeType,
+                  uploadedUrl: uploadedSignatureUrl,
+                }
+              : null,
+          },
+        });
+        await triggerFieldFeedback('success');
+        idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+        lastFingerprintRef.current = '';
+        setSelectedItems({});
+        setReceiverName('');
+        setVehiclePlate('');
+        setPickupNotes('');
+        setPodPhoto(null);
+        setUploadedPhotoUrl(null);
+        setPodSignature(null);
+        setUploadedSignatureUrl(null);
+        setPdfNotice(
+          `Serah terima disimpan ke antrean offline (#${queued.seq}). Foto/tanda tangan & pickup akan dikirim otomatis saat sinyal kembali.`
+        );
+      };
+
+      if (isOffline) {
+        await queuePickupOffline();
+        return;
+      }
+
+      let resolvedPhotoUrl = uploadedPhotoUrl;
+      let resolvedSignatureUrl = uploadedSignatureUrl;
+
+      // Upload foto bukti muatan hanya jika pengguna memilih untuk melampirkannya (opsional)
+      if (podPhoto && !resolvedPhotoUrl) {
+        setSubmitStage('Mengunggah foto bukti muatan...');
+        const uploaded = await mobileApi.uploadPodMedia({
+          uri: podPhoto.uri,
+          base64: podPhoto.base64,
+          fileName: podPhoto.fileName,
+          mimeType: podPhoto.mimeType,
+          purpose: 'PICKUP_PHOTO',
+        });
+        resolvedPhotoUrl = uploaded.url;
+        setUploadedPhotoUrl(uploaded.url);
+      }
+
+      // Upload tanda tangan digital hanya jika pengguna memilih untuk melampirkannya (opsional)
+      if (podSignature && !resolvedSignatureUrl) {
+        setSubmitStage('Mengunggah tanda tangan penerima...');
+        const uploaded = await mobileApi.uploadPodMedia({
+          uri: podSignature.uri,
+          fileName: podSignature.fileName,
+          mimeType: podSignature.mimeType,
+          purpose: 'PICKUP_SIGNATURE',
+        });
+        resolvedSignatureUrl = uploaded.url;
+        setUploadedSignatureUrl(uploaded.url);
+      }
+
+      setSubmitStage('Menyimpan serah terima...');
+      const payload = {
+        ...basePayload,
+        photo_url: resolvedPhotoUrl ?? undefined,
+        signature_url: resolvedSignatureUrl ?? undefined,
+      };
+
       const updated = await mobileApi.pickupReservation(
         data.id,
         payload,
@@ -169,11 +313,15 @@ export default function ReservationDetailAndPickupScreen() {
       idempotencyKeyRef.current = generateIdempotencyKey('pickup');
       lastFingerprintRef.current = '';
 
-      // Reset form checklist & ambil record pickup terbaru untuk tombol 1-tap Share PDF WA
+      // Reset form checklist & lampiran POD opsional
       setSelectedItems({});
       setReceiverName('');
       setVehiclePlate('');
       setPickupNotes('');
+      setPodPhoto(null);
+      setUploadedPhotoUrl(null);
+      setPodSignature(null);
+      setUploadedSignatureUrl(null);
       const newestPickup = Array.isArray(updated?.pickups) ? updated.pickups[0] || null : null;
       setLatestCompletedPickup(newestPickup);
 
@@ -185,10 +333,68 @@ export default function ReservationDetailAndPickupScreen() {
         queryClient.invalidateQueries({ queryKey: ['stock-movements'] }),
       ]);
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        try {
+          const queued = await enqueueReservationPickup({
+            reservationId: data.id,
+            reservationCode: data.reservation_code,
+            payload: {
+              receiver_name: cleanReceiver,
+              vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
+              notes: pickupNotes.trim() || undefined,
+              photo_url: uploadedPhotoUrl ?? undefined,
+              signature_url: uploadedSignatureUrl ?? undefined,
+              items: selectedPickupPayloadItems,
+            },
+            idempotencyKey: idempotencyKeyRef.current,
+            entityLabel: `${data.reservation_code} — ${data.customer_name}`,
+            summaryText: `Pickup ${selectedPickupPayloadItems.length} item oleh ${cleanReceiver}`,
+            pendingMedia: {
+              photo: podPhoto
+                ? {
+                    purpose: 'PICKUP_PHOTO',
+                    uri: podPhoto.uri,
+                    fileName: podPhoto.fileName,
+                    mimeType: podPhoto.mimeType,
+                    base64: podPhoto.base64,
+                    uploadedUrl: uploadedPhotoUrl,
+                  }
+                : null,
+              signature: podSignature
+                ? {
+                    purpose: 'PICKUP_SIGNATURE',
+                    uri: podSignature.uri,
+                    fileName: podSignature.fileName,
+                    mimeType: podSignature.mimeType,
+                    uploadedUrl: uploadedSignatureUrl,
+                  }
+                : null,
+            },
+          });
+          await triggerFieldFeedback('success');
+          idempotencyKeyRef.current = generateIdempotencyKey('pickup');
+          lastFingerprintRef.current = '';
+          setSelectedItems({});
+          setReceiverName('');
+          setVehiclePlate('');
+          setPickupNotes('');
+          setPodPhoto(null);
+          setUploadedPhotoUrl(null);
+          setPodSignature(null);
+          setUploadedSignatureUrl(null);
+          setPdfNotice(
+            `Sinyal terputus — serah terima disimpan ke antrean offline (#${queued.seq}) dan akan otomatis tersinkron.`
+          );
+          return;
+        } catch {
+          // fallback ke tampilkan error normal
+        }
+      }
       await triggerFieldFeedback('error');
       setFormError(err?.message || 'Gagal memproses serah terima. Anda bisa mencoba kirim ulang.');
     } finally {
       setSubmitting(false);
+      setSubmitStage(null);
     }
   };
 
@@ -591,6 +797,155 @@ export default function ReservationDetailAndPickupScreen() {
                   },
                 ]}
               />
+
+              {/* Issue #17: Lampiran Bukti Muatan & Tanda Tangan Digital (Keduanya Opsional) */}
+              <View style={[styles.podSection, { borderTopColor: colors.border }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                  Foto Bukti Muatan (Opsional — Kompresi Otomatis)
+                </Text>
+                {podPhoto ? (
+                  <View
+                    style={[
+                      styles.podPreviewCard,
+                      {
+                        backgroundColor: colors.surfaceAlt,
+                        borderColor: colors.borderStrong,
+                        borderWidth: colors.borderWidth,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      onPress={() =>
+                        setPreviewMedia({
+                          title: 'Foto Bukti Muatan',
+                          uri: podPhoto.uri,
+                        })
+                      }
+                    >
+                      <Image source={{ uri: podPhoto.uri }} style={styles.podPhotoThumb} />
+                    </Pressable>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={[styles.podPreviewTitle, { color: colors.text }]}>
+                        Foto Muatan Siap
+                      </Text>
+                      <Text style={[styles.muted, { color: colors.textMuted }]}>
+                        Ukuran terkompresi: {formatBytesCompact(podPhoto.sizeBytes)}
+                      </Text>
+                      <View style={styles.podMiniActions}>
+                        <FieldButton
+                          label="Foto Ulang"
+                          variant="outline"
+                          compact
+                          disabled={pickingPhoto || submitting}
+                          onPress={handleOpenPodCamera}
+                        />
+                        <FieldButton
+                          label="Hapus"
+                          variant="outline"
+                          compact
+                          disabled={submitting}
+                          onPress={() => {
+                            triggerFieldFeedback('tap');
+                            setPodPhoto(null);
+                            setUploadedPhotoUrl(null);
+                          }}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.shareActionsRow}>
+                    <FieldButton
+                      label="Foto Kamera"
+                      variant="secondary"
+                      compact
+                      style={{ flex: 1 }}
+                      disabled={pickingPhoto || submitting}
+                      onPress={handleOpenPodCamera}
+                      icon={<Ionicons name="camera-outline" size={18} color={colors.text} />}
+                    />
+                    <FieldButton
+                      label={pickingPhoto ? 'Memproses...' : 'Pilih Galeri'}
+                      variant="outline"
+                      compact
+                      style={{ flex: 1 }}
+                      loading={pickingPhoto}
+                      disabled={pickingPhoto || submitting}
+                      onPress={() => void handlePickPodGallery()}
+                      icon={<Ionicons name="images-outline" size={18} color={colors.text} />}
+                    />
+                  </View>
+                )}
+
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 6 }]}>
+                  Tanda Tangan Penerima / Supir (Opsional)
+                </Text>
+                {podSignature ? (
+                  <View
+                    style={[
+                      styles.podPreviewCard,
+                      {
+                        backgroundColor: colors.surfaceAlt,
+                        borderColor: colors.borderStrong,
+                        borderWidth: colors.borderWidth,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      onPress={() =>
+                        setPreviewMedia({
+                          title: 'Tanda Tangan Penerima',
+                          uri: podSignature.uri,
+                        })
+                      }
+                      style={styles.signatureThumbWrap}
+                    >
+                      <Image
+                        source={{ uri: podSignature.uri }}
+                        style={styles.signatureThumb}
+                        resizeMode="contain"
+                      />
+                    </Pressable>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={[styles.podPreviewTitle, { color: colors.text }]}>
+                        Tanda Tangan Dilampirkan
+                      </Text>
+                      <View style={styles.podMiniActions}>
+                        <FieldButton
+                          label="Ulangi"
+                          variant="outline"
+                          compact
+                          disabled={submitting}
+                          onPress={() => setSignatureModalOpen(true)}
+                        />
+                        <FieldButton
+                          label="Hapus"
+                          variant="outline"
+                          compact
+                          disabled={submitting}
+                          onPress={() => {
+                            triggerFieldFeedback('tap');
+                            setPodSignature(null);
+                            setUploadedSignatureUrl(null);
+                          }}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                ) : (
+                  <FieldButton
+                    label="Tambah Tanda Tangan Penerima (Opsional)"
+                    variant="outline"
+                    compact
+                    disabled={submitting}
+                    onPress={() => {
+                      triggerFieldFeedback('tap');
+                      setSignatureModalOpen(true);
+                    }}
+                    icon={<Ionicons name="create-outline" size={18} color={colors.text} />}
+                  />
+                )}
+              </View>
             </View>
 
             {formError ? (
@@ -610,7 +965,10 @@ export default function ReservationDetailAndPickupScreen() {
             ) : null}
 
             <FieldButton
-              label={`Proses Serah Terima (${selectedPickupPayloadItems.length} Item)`}
+              label={
+                submitStage ||
+                `Proses Serah Terima (${selectedPickupPayloadItems.length} Item)`
+              }
               variant="primary"
               loading={submitting}
               onPress={handleSubmitPickup}
@@ -725,6 +1083,83 @@ export default function ReservationDetailAndPickupScreen() {
                     </Text>
                   ) : null}
 
+                  {pickup.photo_url || pickup.signature_url ? (
+                    <View style={styles.historyMediaRow}>
+                      {pickup.photo_url ? (
+                        <Pressable
+                          onPress={() => {
+                            const fullUri = resolveServerAssetUrl(pickup.photo_url);
+                            if (fullUri) {
+                              setPreviewMedia({
+                                title: `Foto Muatan — ${pickup.receiver_name}`,
+                                uri: fullUri,
+                              });
+                            }
+                          }}
+                          style={[
+                            styles.historyMediaChip,
+                            {
+                              backgroundColor: colors.surface,
+                              borderColor: colors.borderStrong,
+                            },
+                          ]}
+                        >
+                          <Image
+                            source={{ uri: resolveServerAssetUrl(pickup.photo_url) || undefined }}
+                            style={styles.historyMediaThumb}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.historyMediaLabel, { color: colors.text }]}>
+                              Foto Muatan
+                            </Text>
+                            <Text style={[styles.muted, { color: colors.primary }]}>
+                              Ketuk untuk perbesar
+                            </Text>
+                          </View>
+                        </Pressable>
+                      ) : null}
+
+                      {pickup.signature_url ? (
+                        <Pressable
+                          onPress={() => {
+                            const fullUri = resolveServerAssetUrl(pickup.signature_url);
+                            if (fullUri) {
+                              setPreviewMedia({
+                                title: `Tanda Tangan — ${pickup.receiver_name}`,
+                                uri: fullUri,
+                              });
+                            }
+                          }}
+                          style={[
+                            styles.historyMediaChip,
+                            {
+                              backgroundColor: colors.surface,
+                              borderColor: colors.borderStrong,
+                            },
+                          ]}
+                        >
+                          <View style={styles.historySignThumbWrap}>
+                            <Image
+                              source={{
+                                uri: resolveServerAssetUrl(pickup.signature_url) || undefined,
+                              }}
+                              style={styles.historySignThumb}
+                              resizeMode="contain"
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.historyMediaLabel, { color: colors.text }]}>
+                              Tanda Tangan
+                            </Text>
+                            <Text style={[styles.muted, { color: colors.primary }]}>
+                              Ketuk untuk lihat
+                            </Text>
+                          </View>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+
                   <View style={styles.shareActionsRow}>
                     <FieldButton
                       label="Bagikan PDF"
@@ -752,6 +1187,65 @@ export default function ReservationDetailAndPickupScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Modal Kamera In-App Foto Bukti Muatan (Opsional, bebas crash Expo Go) */}
+      <PodCameraModal
+        visible={cameraModalOpen}
+        onClose={() => setCameraModalOpen(false)}
+        onCaptured={(capturedPhoto) => {
+          setPodPhoto(capturedPhoto);
+          setUploadedPhotoUrl(null);
+          setCameraModalOpen(false);
+        }}
+      />
+
+      {/* Modal Kanvas Tanda Tangan Digital Penerima (Opsional) */}
+      <SignaturePadModal
+        visible={signatureModalOpen}
+        receiverName={receiverName}
+        onClose={() => setSignatureModalOpen(false)}
+        onSave={(sig) => {
+          setPodSignature(sig);
+          setUploadedSignatureUrl(null);
+          setSignatureModalOpen(false);
+        }}
+      />
+
+      {/* Modal Pratinjau Penuh Foto Bukti Muatan / Tanda Tangan */}
+      <Modal
+        visible={Boolean(previewMedia)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewMedia(null)}
+      >
+        <View style={styles.lightboxBackdrop}>
+          <View
+            style={[
+              styles.lightboxCard,
+              { backgroundColor: colors.surface, borderColor: colors.borderStrong },
+            ]}
+          >
+            <View style={styles.lightboxHeader}>
+              <Text style={[styles.sectionTitle, { color: colors.text, flex: 1 }]} numberOfLines={1}>
+                {previewMedia?.title}
+              </Text>
+              <Pressable
+                onPress={() => setPreviewMedia(null)}
+                style={[styles.lightboxClose, { backgroundColor: colors.surfaceAlt }]}
+              >
+                <Ionicons name="close" size={20} color={colors.text} />
+              </Pressable>
+            </View>
+            {previewMedia?.uri ? (
+              <Image
+                source={{ uri: previewMedia.uri }}
+                style={styles.lightboxImage}
+                resizeMode="contain"
+              />
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -873,4 +1367,119 @@ const styles = StyleSheet.create({
   errorText: { flex: 1, fontSize: 12, fontWeight: '700' },
   muted: { fontSize: 12, fontWeight: '600' },
   errorTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
+  podSection: {
+    borderTopWidth: 1,
+    paddingTop: 10,
+    marginTop: 6,
+    gap: 8,
+  },
+  podPreviewCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 10,
+    borderRadius: RADII.lg,
+  },
+  podPhotoThumb: {
+    width: 84,
+    height: 84,
+    borderRadius: RADII.md,
+    backgroundColor: '#e2e8f0',
+  },
+  signatureThumbWrap: {
+    width: 112,
+    height: 68,
+    borderRadius: RADII.md,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    padding: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  signatureThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  podPreviewTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  podMiniActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  historyMediaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  historyMediaChip: {
+    flex: 1,
+    minWidth: 140,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 8,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+  },
+  historyMediaThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: 6,
+    backgroundColor: '#e2e8f0',
+  },
+  historySignThumbWrap: {
+    width: 56,
+    height: 40,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    padding: 2,
+  },
+  historySignThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  historyMediaLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  lightboxBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  lightboxCard: {
+    width: '100%',
+    maxWidth: 520,
+    borderRadius: RADII.xl,
+    borderWidth: 1,
+    padding: 14,
+    gap: 12,
+  },
+  lightboxHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  lightboxClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxImage: {
+    width: '100%',
+    height: 340,
+    borderRadius: RADII.lg,
+    backgroundColor: '#ffffff',
+  },
 });

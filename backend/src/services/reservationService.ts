@@ -10,6 +10,7 @@ import {
   validateOptionalIdempotencyKey,
 } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
+import { MediaService } from './mediaService.js';
 
 export interface CreateReservationItemDto {
   product_id?: string;
@@ -46,6 +47,10 @@ export interface PickupReservationDto {
   receiver_name: string;
   vehicle_plate?: string;
   notes?: string;
+  /** Opsional: URL kanonik/ID foto bukti muatan dari /api/v1/media/upload */
+  photo_url?: string | null;
+  /** Opsional: URL kanonik/ID tanda tangan digital penerima dari /api/v1/media/upload */
+  signature_url?: string | null;
   user_id?: string | null;
   handed_by?: string;
   items: PickupItemDto[];
@@ -68,6 +73,20 @@ export interface ReservationFilterOptions {
 }
 
 export class ReservationService {
+  private static decorateReservationMediaUrls<T extends { pickups?: any } | null>(row: T): T {
+    if (!row || !Array.isArray(row.pickups)) {
+      return row;
+    }
+    return {
+      ...row,
+      pickups: row.pickups.map((p: any) => ({
+        ...p,
+        photo_url: p?.photo_url ? MediaService.signMediaUrl(p.photo_url) : null,
+        signature_url: p?.signature_url ? MediaService.signMediaUrl(p.signature_url) : null,
+      })),
+    };
+  }
+
   /**
    * Helper to generate unique reservation code: TTP-YYYYMMDD-XXXX
    */
@@ -338,6 +357,8 @@ export class ReservationService {
               'handed_by', srp.handed_by,
               'user_id', srp.user_id,
               'handed_by_username', u.username,
+              'photo_url', srp.photo_url,
+              'signature_url', srp.signature_url,
               'items', srp.items,
               'picked_up_at', srp.picked_up_at
             ) ORDER BY srp.picked_up_at DESC
@@ -371,10 +392,12 @@ export class ReservationService {
       query(countSql, params.slice(0, params.length - 2))
     ]);
 
+    const decoratedRows = rowsRes.rows.map((row) => this.decorateReservationMediaUrls(row));
+
     return {
       total: countRes.rows[0]?.total || 0,
-      items: rowsRes.rows,
-      reservations: rowsRes.rows
+      items: decoratedRows,
+      reservations: decoratedRows
     };
   }
 
@@ -444,6 +467,8 @@ export class ReservationService {
               'handed_by', srp.handed_by,
               'user_id', srp.user_id,
               'handed_by_username', u.username,
+              'photo_url', srp.photo_url,
+              'signature_url', srp.signature_url,
               'items', srp.items,
               'picked_up_at', srp.picked_up_at
             ) ORDER BY srp.picked_up_at DESC
@@ -457,14 +482,22 @@ export class ReservationService {
     `;
 
     const res = await db.query(sql, [paramValue]);
-    return res.rows[0] || null;
+    return this.decorateReservationMediaUrls(res.rows[0] || null);
   }
 
   /**
    * Get single reservation by ID with items, products, variants, and pickup history
    */
   static async getReservationById(id: string, db: Pool | PoolClient = pool) {
-    return this.queryReservationSingle('r.id = $1', id, db);
+    const trimmedId = typeof id === 'string' ? id.trim() : '';
+    if (!isValidUuid(trimmedId)) {
+      throw new AppHttpError(
+        400,
+        'Format ID reservasi tidak valid. Gunakan UUID yang valid atau endpoint /api/reservations/by-code/:code untuk kode TTP-....',
+        'INVALID_RESERVATION_ID'
+      );
+    }
+    return this.queryReservationSingle('r.id = $1', trimmedId, db);
   }
 
   /**
@@ -508,6 +541,15 @@ export class ReservationService {
       }))
       .sort((a, b) => a.item_id.localeCompare(b.item_id));
 
+    const canonicalPhotoPath = await MediaService.resolveOptionalInternalMediaPath(
+      input.photo_url,
+      ['PICKUP_PHOTO']
+    );
+    const canonicalSignaturePath = await MediaService.resolveOptionalInternalMediaPath(
+      input.signature_url,
+      ['PICKUP_SIGNATURE']
+    );
+
     const requestHash =
       idempotencyKey && idempotencyUserId
         ? computeRequestHash({
@@ -515,6 +557,8 @@ export class ReservationService {
             receiver_name: input.receiver_name.trim(),
             vehicle_plate: input.vehicle_plate?.trim() || null,
             notes: input.notes?.trim() || null,
+            photo_url: canonicalPhotoPath,
+            signature_url: canonicalSignaturePath,
             items: normalizedHashItems,
           })
         : null;
@@ -533,7 +577,7 @@ export class ReservationService {
         });
         if (idemCheck.hit && idemCheck.responseBody) {
           await client.query('COMMIT');
-          const replayedBody = { ...idemCheck.responseBody };
+          const replayedBody = this.decorateReservationMediaUrls({ ...idemCheck.responseBody });
           Object.defineProperty(replayedBody, '_idempotent_replayed', {
             value: true,
             enumerable: false,
@@ -675,12 +719,12 @@ export class ReservationService {
         });
       }
 
-      // 4. Record stock_reservation_pickups
+      // 4. Record stock_reservation_pickups (photo_url & signature_url bersifat opsional)
       const pickupLogId = generateUUIDv7();
       await client.query(
         `INSERT INTO stock_reservation_pickups (
-          id, reservation_id, receiver_name, vehicle_plate, notes, handed_by, user_id, items, picked_up_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)`,
+          id, reservation_id, receiver_name, vehicle_plate, notes, handed_by, user_id, photo_url, signature_url, items, picked_up_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)`,
         [
           pickupLogId,
           id,
@@ -689,6 +733,8 @@ export class ReservationService {
           input.notes?.trim() || null,
           handedBy,
           actorUserId,
+          canonicalPhotoPath,
+          canonicalSignaturePath,
           JSON.stringify(pickupDetails)
         ]
       );

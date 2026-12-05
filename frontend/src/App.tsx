@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { HardHat, Loader2, RefreshCw, LogOut, WifiOff, Sparkles, X } from 'lucide-react';
+import { ChevronRight, HardHat, Home, Loader2, RefreshCw, LogOut, WifiOff, Sparkles, X } from 'lucide-react';
 import { api } from './services/api';
+import { getActiveBreadcrumb } from './config/navigation';
 import { CLIENT_VERSION_INFO, subscribeServerVersionMismatch } from './utils/version';
 import {
   Product,
@@ -10,11 +11,14 @@ import {
   Supplier,
   DashboardSummary,
   ReservationAlertSummary,
+  GoodsReceiptSummaryStats,
+  StockOpnameDashboardSummary,
   ImportEntityType,
   ExportEntityType,
 } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
+import { QuickMenuSwitcherModal } from './components/QuickMenuSwitcherModal';
 import { DashboardView } from './components/DashboardView';
 import { StockReservationView } from './components/StockReservationView';
 import { ProductListView } from './components/ProductListView';
@@ -31,6 +35,10 @@ import { SimilarProductsDetectorModal } from './components/SimilarProductsDetect
 import { PromoteVariantModal } from './components/PromoteVariantModal';
 import { StockAdjustmentModal } from './components/StockAdjustmentModal';
 import { StockAdjustmentView } from './components/StockAdjustmentView';
+import { GoodsReceiptView } from './components/GoodsReceiptView';
+import { GoodsIssueView } from './components/GoodsIssueView';
+import { StockOpnameView } from './components/StockOpnameView';
+import { InventoryAnalyticsView } from './components/InventoryAnalyticsView';
 import { CategoryManagementView } from './components/CategoryManagementView';
 import { BrandManagementView } from './components/BrandManagementView';
 import { SupplierManagementView } from './components/SupplierManagementView';
@@ -59,6 +67,7 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
+  const [isQuickSwitcherOpen, setIsQuickSwitcherOpen] = useState<boolean>(false);
   const [detectedServerVersion, setDetectedServerVersion] = useState<string | null>(null);
   const [dismissedServerVersion, setDismissedServerVersion] = useState<string | null>(null);
 
@@ -91,6 +100,9 @@ export const App: React.FC = () => {
 
   const [reservationAlerts, setReservationAlerts] = useState<ReservationAlertSummary | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState<boolean>(false);
+  const [goodsReceiptSummary, setGoodsReceiptSummary] = useState<GoodsReceiptSummaryStats | null>(null);
+  const [opnameSummary, setOpnameSummary] = useState<StockOpnameDashboardSummary | null>(null);
+  const [opnameInitialStatusFilter, setOpnameInitialStatusFilter] = useState<string>('ALL');
 
   // Navigation drill-down state for "Data Produk"
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -152,9 +164,14 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Keyboard shortcut Ctrl+B or Cmd+B to toggle sidebar
+  // Keyboard shortcuts: Ctrl+B (toggle sidebar) & Ctrl+K (quick menu switcher)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickSwitcherOpen((prev) => !prev);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
         if (tag !== 'input' && tag !== 'textarea') {
@@ -251,6 +268,20 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const loadWarehouseMonitorSummaries = useCallback(async () => {
+    if (!can('stock:read')) return;
+    try {
+      const [grSum, opSum] = await Promise.all([
+        api.getGoodsReceiptSummary().catch(() => null),
+        api.getOpnameSummary().catch(() => null),
+      ]);
+      if (grSum) setGoodsReceiptSummary(grSum);
+      if (opSum) setOpnameSummary(opSum);
+    } catch {
+      // Non-fatal badge refresh
+    }
+  }, [can]);
+
   // AbortController ref to cancel in-flight product queries on rapid tab switches or unmount
   const loadProductsAbortRef = useRef<AbortController | null>(null);
 
@@ -313,6 +344,9 @@ export const App: React.FC = () => {
       setLoadingSummary(false);
       setReservationAlerts(null);
       setLoadingAlerts(false);
+      setGoodsReceiptSummary(null);
+      setOpnameSummary(null);
+      setOpnameInitialStatusFilter('ALL');
       setProducts([]);
       setCategories([]);
       setCategoriesTree([]);
@@ -339,12 +373,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isAuthenticated) return;
     loadSummary();
-  }, [isAuthenticated, loadSummary]);
+    loadWarehouseMonitorSummaries();
+  }, [isAuthenticated, loadSummary, loadWarehouseMonitorSummaries]);
 
   // Keep latest loader and permission helpers in ref so the tab-switch effect has stable minimal dependencies
   const tabHandlersRef = useRef({
     loadSummary,
     loadReservationAlerts,
+    loadWarehouseMonitorSummaries,
     loadProducts,
     loadCategories,
     loadBrands,
@@ -355,6 +391,7 @@ export const App: React.FC = () => {
   tabHandlersRef.current = {
     loadSummary,
     loadReservationAlerts,
+    loadWarehouseMonitorSummaries,
     loadProducts,
     loadCategories,
     loadBrands,
@@ -372,6 +409,7 @@ export const App: React.FC = () => {
       showToast: notify,
       loadSummary: fetchSummary,
       loadReservationAlerts: fetchAlerts,
+      loadWarehouseMonitorSummaries: fetchWarehouseMonitor,
       loadProducts: fetchProducts,
       loadCategories: fetchCategories,
       loadBrands: fetchBrands,
@@ -387,6 +425,7 @@ export const App: React.FC = () => {
     if (activeTab === 'dashboard') {
       fetchSummary();
       fetchAlerts();
+      fetchWarehouseMonitor();
     } else if (activeTab === 'products') {
       fetchProducts();
     } else if (activeTab === 'categories') {
@@ -403,6 +442,20 @@ export const App: React.FC = () => {
         fetchProducts();
       }
       fetchAlerts();
+    } else if (activeTab === 'goods-receipts') {
+      if (suppliersRef.current.length === 0) fetchSuppliers();
+      fetchWarehouseMonitor();
+    } else if (activeTab === 'goods-issues') {
+      if (productsRef.current.length === 0) {
+        fetchProducts();
+      }
+    } else if (activeTab === 'stock-opnames') {
+      if (categoriesRef.current.length === 0) fetchCategories();
+      fetchWarehouseMonitor();
+    } else if (activeTab === 'inventory-analytics') {
+      if (categoriesRef.current.length === 0) fetchCategories();
+      if (brandsRef.current.length === 0) fetchBrands();
+      if (suppliersRef.current.length === 0) fetchSuppliers();
     }
   }, [activeTab, isAuthenticated]);
 
@@ -752,9 +805,10 @@ export const App: React.FC = () => {
       {/* Top Navbar */}
       <Navbar
         lowStockCount={summary?.low_stock_count || 0}
-        onNavigateToLowStock={() => handleNavigateToProducts('low')}
+        onNavigateToLowStock={() => handleTabChange('inventory-analytics')}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={toggleSidebar}
+        onOpenQuickSwitcher={() => setIsQuickSwitcherOpen(true)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onNavigateToUsers={() => handleTabChange('users')}
       />
@@ -763,26 +817,69 @@ export const App: React.FC = () => {
         {/* Left Sidebar */}
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={handleTabChange}
+          setActiveTab={(tab) => {
+            if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+            handleTabChange(tab);
+          }}
           lowStockCount={summary?.low_stock_count}
           alertCount={(reservationAlerts?.overdue_count || 0) + (reservationAlerts?.due_soon_count || 0)}
           criticalMarginCount={summary?.critical_margin_count || 0}
+          activeReceiptCount={goodsReceiptSummary?.active_count || 0}
+          pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
         />
 
         {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 min-h-0">
+          {/* Contextual Breadcrumb (Issue #26) */}
+          {activeTab !== 'dashboard' && (() => {
+            const crumb = getActiveBreadcrumb(activeTab, can);
+            return (
+              <nav
+                aria-label="Breadcrumb"
+                className="mb-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('dashboard')}
+                  className="inline-flex items-center gap-1 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors"
+                >
+                  <Home className="w-3.5 h-3.5" />
+                  <span>Dashboard</span>
+                </button>
+                {crumb.groupLabel && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                      {crumb.groupLabel}
+                    </span>
+                  </>
+                )}
+                <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {crumb.itemLabel}
+                </span>
+              </nav>
+            );
+          })()}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               summary={summary}
               loading={loadingSummary}
               reservationAlerts={reservationAlerts}
+              opnameSummary={opnameSummary}
               onNavigateToReservations={() => setActiveTab('reservations')}
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
               onNavigateToProducts={handleNavigateToProducts}
+              onNavigateToStockAlerts={() => handleTabChange('inventory-analytics')}
               onNavigateToPricing={() => setActiveTab('price-analytics')}
+              onNavigateToOpname={(status) => {
+                setOpnameInitialStatusFilter(status || 'ALL');
+                handleTabChange('stock-opnames');
+              }}
               onNavigateToMovements={() => {
                 setAdjustInitialTab('history');
                 setActiveTab('adjust');
@@ -868,8 +965,53 @@ export const App: React.FC = () => {
             </>
           )}
 
+          {activeTab === 'inventory-analytics' && (
+            <InventoryAnalyticsView
+              categories={categories}
+              brands={brands}
+              suppliers={suppliers}
+              onOpenStockAdjust={handleOpenAdjust}
+              showToast={showToast}
+            />
+          )}
+
           {activeTab === 'price-analytics' && (
             <PriceAnalyticsView />
+          )}
+
+          {activeTab === 'goods-receipts' && (
+            <GoodsReceiptView
+              suppliers={suppliers}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadSummary();
+                loadWarehouseMonitorSummaries();
+              }}
+            />
+          )}
+
+          {activeTab === 'goods-issues' && (
+            <GoodsIssueView
+              products={products}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+              }}
+            />
+          )}
+
+          {activeTab === 'stock-opnames' && (
+            <StockOpnameView
+              categories={categories}
+              initialStatusFilter={opnameInitialStatusFilter}
+              showToast={showToast}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+                loadWarehouseMonitorSummaries();
+              }}
+            />
           )}
 
           {activeTab === 'adjust' && (
@@ -1134,6 +1276,25 @@ export const App: React.FC = () => {
           showToast={showToast}
         />
       )}
+
+      {/* Quick Menu Switcher Modal (Ctrl+K — Issue #26) */}
+      <QuickMenuSwitcherModal
+        isOpen={isQuickSwitcherOpen}
+        onClose={() => setIsQuickSwitcherOpen(false)}
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+          handleTabChange(tab);
+        }}
+        counts={{
+          lowStockCount: summary?.low_stock_count || 0,
+          alertCount:
+            (reservationAlerts?.overdue_count || 0) + (reservationAlerts?.due_soon_count || 0),
+          criticalMarginCount: summary?.critical_margin_count || 0,
+          activeReceiptCount: goodsReceiptSummary?.active_count || 0,
+          pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
+        }}
+      />
     </div>
   );
 };

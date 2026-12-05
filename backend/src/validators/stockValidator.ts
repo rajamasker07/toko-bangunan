@@ -17,10 +17,12 @@ export const MANUAL_STOCK_ACTION_TYPES = [
 export type ManualStockActionType = (typeof MANUAL_STOCK_ACTION_TYPES)[number];
 
 export const SYSTEM_ONLY_STOCK_ACTION_TYPES = [
-  'RESERVATION_HOLD',    // Penahanan stok untuk reservasi titip barang
-  'RESERVATION_PICKUP',  // Pengambilan stok barang titipan oleh pelanggan
-  'RESERVATION_RELEASE', // Pelepasan penahanan stok karena reservasi batal
-  'VARIANT_MOVED',       // Jejak audit pemindahan varian antar produk
+  'RESERVATION_HOLD',      // Penahanan stok untuk reservasi titip barang
+  'RESERVATION_PICKUP',    // Pengambilan stok barang titipan oleh pelanggan
+  'RESERVATION_RELEASE',   // Pelepasan penahanan stok karena reservasi batal
+  'VARIANT_MOVED',         // Jejak audit pemindahan varian antar produk
+  'GOODS_ISSUE_INTERNAL',  // Barang keluar pemakaian internal / sampel (non-penjualan)
+  'GOODS_ISSUE_VOID',      // Pengembalian stok otomatis akibat pembatalan dokumen barang keluar
 ] as const;
 export type SystemOnlyStockActionType = (typeof SYSTEM_ONLY_STOCK_ACTION_TYPES)[number];
 
@@ -89,6 +91,7 @@ export interface ValidatedAdjustStockInput {
   notes: string;
   price_update?: PriceUpdateOnRestock;
   idempotency_key?: string;
+  expected_previous_stock?: number;
 }
 
 /**
@@ -287,6 +290,24 @@ export function validateAdjustStockInput(raw: unknown): ValidatedAdjustStockInpu
   // 8. Validasi idempotency_key (opsional)
   const idempotencyKey = validateOptionalIdempotencyKey(body.idempotency_key);
 
+  // 9. Validasi expected_previous_stock (opsional — validasi optimistik untuk sync opname offline Issue #20)
+  let expectedPreviousStock: number | undefined;
+  if (body.expected_previous_stock !== undefined && body.expected_previous_stock !== null) {
+    const parsedExpected = parseFiniteAmount(body.expected_previous_stock);
+    if (
+      parsedExpected === null ||
+      parsedExpected < 0 ||
+      Math.abs(parsedExpected) > MAX_STOCK_NUMERIC_ABS
+    ) {
+      throw new AppHttpError(
+        400,
+        'Nilai expected_previous_stock tidak valid (harus berupa angka >= 0).',
+        'INVALID_EXPECTED_PREVIOUS_STOCK'
+      );
+    }
+    expectedPreviousStock = roundStockQty(parsedExpected);
+  }
+
   return {
     variant_id: variantId,
     adjustment_mode: adjustmentMode,
@@ -296,5 +317,8 @@ export function validateAdjustStockInput(raw: unknown): ValidatedAdjustStockInpu
     notes,
     price_update: priceUpdate,
     idempotency_key: idempotencyKey,
+    ...(expectedPreviousStock !== undefined
+      ? { expected_previous_stock: expectedPreviousStock }
+      : {}),
   };
 }

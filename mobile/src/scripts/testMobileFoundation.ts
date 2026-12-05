@@ -8,14 +8,17 @@ import {
   ApiError,
   buildGoodsReceiptsQueryString,
   buildMovementsQueryString,
+  buildNotificationsQueryString,
   buildOpnameSessionsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
   buildWarehouseLocationsQueryString,
+  extractBase64FromDataUri,
   fetchJson,
   getAccessToken,
   getRefreshToken,
   resetApiClientStateForTest,
+  resolveServerAssetUrl,
   setAuthTokens,
 } from '../services/apiClient';
 import { THEME_PALETTES } from '../theme/tokens';
@@ -45,6 +48,20 @@ import {
   buildSafeLocationPdfFilename,
   getLocationTypeLabel,
 } from '../utils/locationLabelPdf';
+import {
+  buildAndroidAlertChannelConfig,
+  isValidExpoPushTokenFormat,
+  resolveNotificationRoute,
+  sanitizePushRegistrationError,
+} from '../utils/pushNotifications';
+import {
+  buildGalleryPickerOptions,
+  computeResizeDimensions,
+  formatBytesCompact,
+  getPodCompressionPlans,
+} from '../utils/podImageCompressor';
+import { encodeStrokesToPngDataUri } from '../utils/signaturePngEncoder';
+import { hasExpoNativeModule } from '../utils/optionalNative';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -559,7 +576,160 @@ async function runTests() {
   assert.ok(locHtml.includes('Rak Pipa &lt;Utama&gt;'), 'Nama lokasi pada PDF wajib ter-escape HTML');
   console.log('   ✓ Deep link QR lokasi, query builder & template label PDF (HTML-safe) akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16 & #18) LULUS 100%!');
+  // 13. Uji Push Notification Token Validator, Deep-Link Route Resolver & Query Builder (Issue #19)
+  console.log('13. Menguji push token format, deep-link notifikasi & query builder (Issue #19)...');
+  assert.equal(isValidExpoPushTokenFormat('ExponentPushToken[abc123XYZ_-98765]'), true);
+  assert.equal(isValidExpoPushTokenFormat('ExpoPushToken[deviceToken_12345678]'), true);
+  assert.equal(isValidExpoPushTokenFormat('not-a-valid-token'), false);
+
+  assert.equal(
+    resolveNotificationRoute('udsahabat://v/01950f00-1111-7222-8333-444455556666'),
+    '/v/01950f00-1111-7222-8333-444455556666'
+  );
+  assert.equal(
+    resolveNotificationRoute('udsahabat://r/TTP-20261130-ABCD'),
+    '/r/TTP-20261130-ABCD'
+  );
+  assert.equal(resolveNotificationRoute('/opname/01950f00-aaaa'), '/opname/01950f00-aaaa');
+  assert.equal(
+    resolveNotificationRoute(null, { reservation_code: 'ttp-20261130-wxyz' }),
+    '/r/TTP-20261130-WXYZ'
+  );
+
+  const notifQs = buildNotificationsQueryString({
+    category: 'STOCK',
+    unreadOnly: true,
+    limit: 30,
+    offset: 10,
+  });
+  assert.ok(
+    notifQs.includes('category=STOCK') &&
+      notifQs.includes('unreadOnly=true') &&
+      notifQs.includes('limit=30') &&
+      notifQs.includes('offset=10')
+  );
+  assert.equal(buildNotificationsQueryString({ category: 'ALL' }), '');
+
+  const channelCfg = buildAndroidAlertChannelConfig();
+  assert.equal(channelCfg.importance, 6, 'AndroidImportance.HIGH wajib bernilai enum 6');
+  assert.equal('sound' in channelCfg, false, 'Channel Android tidak boleh mengirim sound: default tanpa audioAttributes');
+  assert.equal(channelCfg.lightColor, '#FFD97706');
+
+  const sanitizedNpe = sanitizePushRegistrationError(
+    new Error(
+      "Call to function 'ExpoNotificationChannelManager.setNotificationChannelAsync' has been rejected. Caused by: java.lang.NullPointerException"
+    )
+  );
+  assert.equal(sanitizedNpe.status, 'expo-go-fallback');
+  assert.equal(
+    /NullPointerException|ExpoNotificationChannelManager/.test(sanitizedNpe.message),
+    false,
+    'Pesan error ke pengguna tidak boleh membocorkan stacktrace Java mentah'
+  );
+  console.log('   ✓ Validator Expo Push token, deep-link notifikasi, channel config & sanitasi error akurat.');
+
+  // 14. Uji Kompresi Foto POD, Asset URL Resolver & PDF Bukti Serah Terima (Opsional Foto/TTD — Issue #17)
+  console.log('14. Menguji utilitas foto POD, resolver URL media & PDF dengan/tanpa tanda tangan (Issue #17)...');
+  const landscapeResize = computeResizeDimensions(4000, 3000, 1280);
+  assert.deepEqual(landscapeResize, { width: 1280, height: 960 });
+  const portraitResize = computeResizeDimensions(2000, 4000, 1280);
+  assert.deepEqual(portraitResize, { width: 640, height: 1280 });
+  const smallNoUpscale = computeResizeDimensions(800, 600, 1280);
+  assert.deepEqual(smallNoUpscale, { width: 800, height: 600 });
+  assert.equal(getPodCompressionPlans().length, 3);
+  assert.equal(formatBytesCompact(184320), '180 KB');
+  const galleryOpts = buildGalleryPickerOptions();
+  assert.deepEqual(
+    galleryOpts.mediaTypes,
+    ['images'],
+    'Wajib memakai array MediaType non-deprecated SDK 58'
+  );
+
+  assert.equal(
+    resolveServerAssetUrl('/api/v1/media/abc/file?exp=1&sig=2', 'http://192.168.1.99:5000'),
+    'http://192.168.1.99:5000/api/v1/media/abc/file?exp=1&sig=2'
+  );
+  assert.equal(
+    resolveServerAssetUrl('/api/v1/media/abc/file', 'http://192.168.1.99:5000/api/v1'),
+    'http://192.168.1.99:5000/api/v1/media/abc/file'
+  );
+  assert.equal(
+    resolveServerAssetUrl('https://cdn.example.com/x.jpg', 'http://192.168.1.99:5000'),
+    'https://cdn.example.com/x.jpg'
+  );
+  assert.equal(
+    extractBase64FromDataUri('data:image/png;base64,iVBORw0KGgo='),
+    'iVBORw0KGgo='
+  );
+  assert.equal(extractBase64FromDataUri('file:///tmp/x.jpg'), null);
+
+  const mockResvForPdf: any = {
+    id: 'resv-1',
+    reservation_code: 'TTP-20261202-POD1',
+    invoice_no: 'INV-001',
+    customer_name: 'CV Bangun Maju',
+    customer_phone: '08123456789',
+    customer_address: null,
+    status: 'PARTIAL',
+    pickup_deadline: '2026-12-10T00:00:00.000Z',
+    notes: null,
+    created_by: 'Kasir',
+    is_overdue: false,
+    is_due_soon: false,
+    days_overdue: 0,
+    days_remaining: 8,
+    items: [],
+    pickups: [],
+    created_at: '2026-12-02T00:00:00.000Z',
+  };
+  const mockPickupForPdf: any = {
+    id: 'p-1',
+    receiver_name: 'Pak Joko',
+    vehicle_plate: 'B 1717 POD',
+    notes: 'Muatan aman',
+    handed_by: 'Staf Gudang',
+    picked_up_at: '2026-12-02T10:00:00.000Z',
+    items: [{ product_name: 'Semen', variant_name: '40kg', unit_name: 'Sak', qty_picked_up_base: 5 }],
+  };
+
+  const pdfWithoutPod = buildPickupReceiptHtml(mockResvForPdf, mockPickupForPdf);
+  assert.equal(
+    pdfWithoutPod.includes('<img class="sign-img"'),
+    false,
+    'Tanpa tanda tangan, PDF memakai garis tanda tangan kosong'
+  );
+  assert.equal(pdfWithoutPod.includes('Lampiran Foto Bukti Muatan'), false);
+
+  const pdfWithPod = buildPickupReceiptHtml(mockResvForPdf, mockPickupForPdf, {
+    signatureDataUri: 'data:image/png;base64,AAA',
+    photoDataUri: 'data:image/jpeg;base64,BBB',
+  });
+  assert.ok(pdfWithPod.includes('data:image/png;base64,AAA'), 'PDF wajib menyematkan tanda tangan bila ada');
+  assert.ok(pdfWithPod.includes('Lampiran Foto Bukti Muatan') && pdfWithPod.includes('data:image/jpeg;base64,BBB'));
+
+  // Verifikasi pure-TS PNG encoder tanda tangan & non-throwing optional native check
+  assert.equal(hasExpoNativeModule('ExpoApplication'), false);
+  const sigDataUri = encodeStrokesToPngDataUri(
+    [
+      [
+        { x: 20, y: 40 },
+        { x: 140, y: 90 },
+        { x: 210, y: 50 },
+      ],
+    ],
+    300,
+    180
+  );
+  assert.ok(sigDataUri.startsWith('data:image/png;base64,'));
+  const sigPngBuf = Buffer.from(sigDataUri.slice('data:image/png;base64,'.length), 'base64');
+  assert.deepEqual(
+    Array.from(sigPngBuf.subarray(0, 8)),
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'Encoder tanda tangan wajib menghasilkan magic bytes PNG valid'
+  );
+  console.log('   ✓ Kompresi foto POD, resolver URL media, encoder PNG murni & PDF opsional akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #17, #18 & #19) LULUS 100%!');
 }
 
 runTests().catch((err) => {

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -42,10 +44,34 @@ function resolveJwtAccessSecret(): string {
     );
   }
 
-  console.warn(
-    '⚠️  JWT_ACCESS_SECRET belum diisi (minimal 32 karakter); memakai secret ephemeral dev sementara (token akan reset saat server restart).'
-  );
-  return crypto.randomBytes(32).toString('hex');
+  // Issue #7: Di mode development, bila JWT_ACCESS_SECRET belum diisi di `.env`,
+  // simpan/baca secret dev lokal di `.cache/dev-jwt-secret` (diabaikan .gitignore)
+  // agar sesi aplikasi mobile tidak ter-reset setiap kali `tsx watch` me-restart server.
+  const devCacheDir = path.resolve(process.cwd(), '.cache');
+  const devSecretFile = path.join(devCacheDir, 'dev-jwt-secret');
+  try {
+    if (fs.existsSync(devSecretFile)) {
+      const cached = fs.readFileSync(devSecretFile, 'utf8').trim();
+      if (cached.length >= 32) {
+        console.warn(
+          '⚠️  JWT_ACCESS_SECRET belum diset (>= 32 karakter) di .env; memakai secret dev persisten dari .cache/dev-jwt-secret. Disarankan mengisi JWT_ACCESS_SECRET di backend/.env.'
+        );
+        return cached;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(devCacheDir, { recursive: true });
+    fs.writeFileSync(devSecretFile, generated, { mode: 0o600 });
+    console.warn(
+      '⚠️  JWT_ACCESS_SECRET belum diset (>= 32 karakter) di .env; membuat secret dev persisten di .cache/dev-jwt-secret agar sesi mobile tidak logout saat restart.'
+    );
+    return generated;
+  } catch {
+    console.warn(
+      '⚠️  JWT_ACCESS_SECRET belum diisi (minimal 32 karakter); memakai secret ephemeral dev sementara.'
+    );
+    return crypto.randomBytes(32).toString('hex');
+  }
 }
 
 function resolveCorsOrigins(): string[] {
@@ -60,6 +86,10 @@ function resolveCorsOrigins(): string[] {
 }
 
 const refreshDaysRaw = Number(process.env.JWT_REFRESH_TTL_DAYS || 7);
+const pushIntervalRaw = Number(process.env.PUSH_SCHEDULER_INTERVAL_MINUTES || 15);
+const pushCooldownRaw = Number(process.env.PUSH_ALERT_COOLDOWN_HOURS || 6);
+const maxPodImageBytesRaw = Number(process.env.MAX_POD_IMAGE_BYTES || 2 * 1024 * 1024);
+const mediaSignedTtlRaw = Number(process.env.MEDIA_SIGNED_URL_TTL_SECONDS || 86400);
 
 function resolveRefreshGraceWindowSeconds(): number {
   const raw = process.env.JWT_REFRESH_GRACE_WINDOW_SECONDS?.trim().toLowerCase();
@@ -78,6 +108,31 @@ export const env = {
   jwtRefreshTtlDays: Number.isFinite(refreshDaysRaw) && refreshDaysRaw > 0 ? refreshDaysRaw : 7,
   jwtRefreshGraceWindowSeconds: resolveRefreshGraceWindowSeconds(),
   corsOrigins: resolveCorsOrigins(),
+  pushNotifications: {
+    schedulerEnabled: process.env.PUSH_SCHEDULER_ENABLED !== 'false',
+    intervalMinutes:
+      Number.isFinite(pushIntervalRaw) && pushIntervalRaw >= 1
+        ? Math.min(Math.floor(pushIntervalRaw), 1440)
+        : 15,
+    cooldownHours:
+      Number.isFinite(pushCooldownRaw) && pushCooldownRaw >= 1
+        ? Math.min(Math.floor(pushCooldownRaw), 168)
+        : 6,
+    expoAccessToken: process.env.EXPO_ACCESS_TOKEN?.trim() || null,
+  },
+  uploads: {
+    storageDir: process.env.UPLOAD_STORAGE_DIR?.trim()
+      ? path.resolve(process.env.UPLOAD_STORAGE_DIR.trim())
+      : path.resolve(process.cwd(), 'uploads'),
+    maxImageSizeBytes:
+      Number.isFinite(maxPodImageBytesRaw) && maxPodImageBytesRaw >= 64 * 1024
+        ? Math.min(Math.floor(maxPodImageBytesRaw), 10 * 1024 * 1024)
+        : 2 * 1024 * 1024,
+    signedUrlTtlSeconds:
+      Number.isFinite(mediaSignedTtlRaw) && mediaSignedTtlRaw >= 60
+        ? Math.min(Math.floor(mediaSignedTtlRaw), 7 * 86400)
+        : 86400,
+  },
   bootstrapOwner: {
     username: (process.env.BOOTSTRAP_OWNER_USERNAME || 'owner').trim().toLowerCase(),
     fullName: (process.env.BOOTSTRAP_OWNER_NAME || 'Pemilik Toko').trim(),

@@ -1,3 +1,4 @@
+import { APP_BRAND } from '../config/branding';
 import {
   AuthMePayload,
   AuthSessionPayload,
@@ -1095,17 +1096,17 @@ export const api = {
     format: ExportFileFormat = 'xlsx'
   ) => {
     const { blob, filename } = await fetchBlob(`/export/${entity}?format=${format}`);
-    triggerBrowserBlobDownload(blob, `bangunjaya-export-${entity}.${format}`, filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-export-${entity}.${format}`, filename);
   },
 
   downloadFullWorkbook: async (format: 'xlsx' | 'json' = 'xlsx') => {
     const { blob, filename } = await fetchBlob(`/export/full-workbook?format=${format}`);
-    triggerBrowserBlobDownload(blob, `bangunjaya-full-backup.${format}`, filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-full-backup.${format}`, filename);
   },
 
   downloadDatabaseSql: async () => {
     const { blob, filename } = await fetchBlob('/export/database/sql');
-    triggerBrowserBlobDownload(blob, 'bangunjaya-database-dump.sql', filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-database-dump.sql`, filename);
   },
 
   restoreDatabase: async (file: File) => {
@@ -1185,4 +1186,314 @@ export const api = {
     reportServerVersion(data?.version);
     return data;
   },
+
+  // Goods Issues (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+  getGoodsIssueSummary: () =>
+    fetchJson<import('../types').GoodsIssueSummary>('/goods-issues/summary'),
+
+  getGoodsIssues: (filters?: {
+    status?: string;
+    issueType?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.issueType && filters.issueType !== 'ALL') query.set('issueType', filters.issueType);
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<{
+      items: import('../types').GoodsIssueDetail[];
+      total: number;
+      limit: number;
+      offset: number;
+    }>(`/goods-issues${qStr ? `?${qStr}` : ''}`);
+  },
+
+  getGoodsIssueById: (idOrCode: string) =>
+    fetchJson<import('../types').GoodsIssueDetail>(
+      `/goods-issues/${encodeURIComponent(idOrCode)}`
+    ),
+
+  createGoodsIssue: (
+    payload: import('../types').CreateGoodsIssuePayload,
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').GoodsIssueDetail>('/goods-issues', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(payload),
+    }),
+
+  voidGoodsIssue: (
+    idOrCode: string,
+    payload: { void_reason: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').GoodsIssueDetail>(
+      `/goods-issues/${encodeURIComponent(idOrCode)}/void`,
+      {
+        method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity (Issue #23)
+  getStockAlerts: (filters?: {
+    severity?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    targetCoverDays?: number;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StockAlertsResponse>(
+      `/inventory-analytics/stock-alerts${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getStockVelocity: (filters?: {
+    days?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    targetCoverDays?: number;
+    movementClass?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.days) query.set('days', String(filters.days));
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.movementClass && filters.movementClass !== 'ALL') {
+      query.set('movementClass', filters.movementClass);
+    }
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.sortBy) query.set('sortBy', filters.sortBy);
+    if (filters?.sortDir) query.set('sortDir', filters.sortDir);
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').VelocityOverviewResponse>(
+      `/inventory-analytics/velocity${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getVariantVelocityDetail: (variantId: string, params?: { days?: number; targetCoverDays?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.days) query.set('days', String(params.days));
+    if (params?.targetCoverDays) query.set('targetCoverDays', String(params.targetCoverDays));
+    const qStr = query.toString();
+    return fetchJson<import('../types').VariantVelocityDetailResponse>(
+      `/inventory-analytics/variants/${encodeURIComponent(variantId)}${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  downloadRestockExport: async (filters?: {
+    severity?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    targetCoverDays?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    const qStr = query.toString();
+    const { blob, filename } = await fetchBlob(
+      `/inventory-analytics/export/restock${qStr ? `?${qStr}` : ''}`
+    );
+    triggerBrowserBlobDownload(blob, 'daftar-belanja-stok-kritis.xlsx', filename);
+  },
+
+  downloadVelocityExport: async (filters?: {
+    days?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    targetCoverDays?: number;
+    movementClass?: string;
+    supplierId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.days) query.set('days', String(filters.days));
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.movementClass && filters.movementClass !== 'ALL') {
+      query.set('movementClass', filters.movementClass);
+    }
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search) query.set('search', filters.search);
+    if (filters?.sortBy) query.set('sortBy', filters.sortBy);
+    if (filters?.sortDir) query.set('sortDir', filters.sortDir);
+    const qStr = query.toString();
+    const { blob, filename } = await fetchBlob(
+      `/inventory-analytics/export/velocity${qStr ? `?${qStr}` : ''}`
+    );
+    triggerBrowserBlobDownload(blob, 'analisa-velocity-deadstock.xlsx', filename);
+  },
+
+  // Goods Receipts (Monitoring Barang Masuk per Nota/Truk — Issue #24 / #15)
+  getGoodsReceiptSummary: () =>
+    fetchJson<import('../types').GoodsReceiptSummaryStats>('/goods-receipts/summary'),
+
+  getGoodsReceipts: (filters?: {
+    status?: string;
+    supplierId?: string;
+    hasRejection?: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.supplierId) query.set('supplierId', filters.supplierId);
+    if (filters?.hasRejection === true) query.set('hasRejection', 'true');
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').GoodsReceiptListResponse>(
+      `/goods-receipts${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getGoodsReceiptById: (idOrCode: string) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(idOrCode)}`
+    ),
+
+  closePartialGoodsReceipt: (id: string, payload: { notes: string }) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(id)}/close-partial`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelGoodsReceipt: (id: string, payload: { reason: string }) =>
+    fetchJson<import('../types').GoodsReceiptDetail>(
+      `/goods-receipts/${encodeURIComponent(id)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Stock Opname & Approval (Issue #24 / #16)
+  getOpnameSummary: () =>
+    fetchJson<import('../types').StockOpnameDashboardSummary>('/stock-opnames/summary'),
+
+  getOpnameConfig: () =>
+    fetchJson<import('../types').OpnameApprovalConfig>('/stock-opnames/config'),
+
+  updateOpnameConfig: (payload: import('../types').OpnameApprovalConfig) =>
+    fetchJson<import('../types').OpnameApprovalConfig>('/stock-opnames/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getOpnameSessions: (filters?: {
+    status?: string;
+    scopeType?: string;
+    categoryId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.scopeType && filters.scopeType !== 'ALL') query.set('scopeType', filters.scopeType);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StockOpnameListResponse>(
+      `/stock-opnames${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  getOpnameSessionById: (idOrCode: string) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}`
+    ),
+
+  approveOpnameSession: (
+    idOrCode: string,
+    payload: { review_notes?: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/approve`,
+      {
+        method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  rejectOpnameSession: (
+    idOrCode: string,
+    payload: { review_notes: string; reopen?: boolean }
+  ) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelOpnameSession: (idOrCode: string, payload: { cancel_reason: string }) =>
+    fetchJson<import('../types').StockOpnameSessionDetail>(
+      `/stock-opnames/${encodeURIComponent(idOrCode)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };

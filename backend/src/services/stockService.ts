@@ -49,6 +49,8 @@ export interface AdjustStockInput {
   price_update?: PriceUpdateOnRestock;
   allow_buy_price?: boolean;
   idempotency_key?: string;
+  /** Opsional (Issue #20): validasi optimistik stok sebelumnya agar opname offline tidak menimpa transaksi kasir diam-diam */
+  expected_previous_stock?: number;
 }
 
 export class StockService {
@@ -72,6 +74,7 @@ export class StockService {
             reference_no: validated.reference_no ?? null,
             notes: validated.notes,
             price_update: validated.price_update ?? null,
+            expected_previous_stock: validated.expected_previous_stock ?? null,
           })
         : null;
 
@@ -115,6 +118,69 @@ export class StockService {
       const variant = variantRes.rows[0];
       const previousStock = roundStockQty(Number(variant.current_stock));
       const reservedStock = roundStockQty(Number(variant.reserved_stock || 0));
+
+      // Issue #20: Validasi optimistik expected_previous_stock agar opname/adjust offline
+      // tidak menimpa transaksi kasir atau gudang lain yang terjadi di server secara diam-diam.
+      if (
+        validated.expected_previous_stock !== undefined &&
+        Math.abs(previousStock - validated.expected_previous_stock) > 0.001
+      ) {
+        const recentMovementsRes = await client.query(
+          `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
+                  reference_no, notes, created_by, created_at
+           FROM stock_movements
+           WHERE variant_id = $1
+           ORDER BY created_at DESC
+           LIMIT 5`,
+          [validated.variant_id]
+        );
+
+        const offlineDelta =
+          validated.adjustment_mode === 'SET'
+            ? roundStockQty(validated.amount - validated.expected_previous_stock)
+            : validated.adjustment_mode === 'ADD'
+              ? validated.amount
+              : roundStockQty(-validated.amount);
+
+        const suggestedRebasedStock =
+          validated.adjustment_mode === 'SET'
+            ? roundStockQty(previousStock + offlineDelta)
+            : null;
+
+        throw new AppHttpError(
+          409,
+          `Konflik stok terdeteksi pada ${variant.product_name} (${variant.variant_name}): stok server berubah dari ${validated.expected_previous_stock} menjadi ${previousStock} sebelum data offline disinkronkan.`,
+          'STOCK_OPNAME_CONFLICT',
+          {
+            conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
+            variant_id: validated.variant_id,
+            product_id: variant.product_id,
+            product_name: variant.product_name,
+            variant_name: variant.variant_name,
+            sku: variant.sku,
+            expected_previous_stock: validated.expected_previous_stock,
+            server_current_stock: previousStock,
+            server_reserved_stock: reservedStock,
+            server_available_stock: roundStockQty(previousStock - reservedStock),
+            submitted_mode: validated.adjustment_mode,
+            submitted_amount: validated.amount,
+            offline_delta: offlineDelta,
+            suggested_delta_rebased_stock: suggestedRebasedStock,
+            recent_movements: recentMovementsRes.rows.map((m: any) => ({
+              id: m.id,
+              movement_type: m.movement_type,
+              previous_stock: roundStockQty(Number(m.previous_stock)),
+              quantity_change: roundStockQty(Number(m.quantity_change)),
+              current_stock: roundStockQty(Number(m.current_stock)),
+              reference_no: m.reference_no ?? null,
+              notes: m.notes ?? null,
+              created_by: m.created_by ?? 'System',
+              created_at: new Date(m.created_at).toISOString(),
+            })),
+          }
+        );
+      }
+
       let newStock = previousStock;
       let quantityChange = 0;
 

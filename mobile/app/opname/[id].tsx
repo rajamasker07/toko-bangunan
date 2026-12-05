@@ -17,8 +17,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
-import { mobileApi } from '../../src/services/apiClient';
+import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
+import { extractConflictDetails } from '../../src/offline/syncEngine';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { OpnameCountModal } from '../../src/components/operations/OpnameCountModal';
 import {
@@ -50,6 +52,7 @@ export default function StockOpnameSessionDetailScreen() {
   const queryClient = useQueryClient();
   const { user, permissions, can } = useAuth();
   const { colors } = useAppTheme();
+  const { isOffline, enqueueOpnameSubmit } = useOfflineSync();
 
   useWarehouseKeepAwake('opname-session-detail', true);
 
@@ -242,13 +245,74 @@ export default function StockOpnameSessionDetailScreen() {
   const handleSubmitSession = async (allowUncounted: boolean) => {
     if (!session || submittingSession) return;
     setSubmittingSession(true);
+
+    // Kumpulkan peta expected_stocks untuk validasi optimistik Issue #20
+    const expectedStocks: Record<string, number> = {};
+    for (const it of session.items) {
+      if (it.counted_qty_base === null) continue;
+      const snap =
+        it.live_current_stock !== null && it.live_current_stock !== undefined
+          ? parseDecimal(it.live_current_stock, 0)
+          : it.system_stock_snapshot !== null && it.system_stock_snapshot !== undefined
+            ? parseDecimal(it.system_stock_snapshot, 0)
+            : null;
+      if (snap !== null) {
+        expectedStocks[it.variant_id] = snap;
+      }
+    }
+
+    const submitPayload = {
+      allow_uncounted: allowUncounted,
+      submit_notes: submitNotes.trim() || undefined,
+      enforce_expected_stock: true,
+      ...(Object.keys(expectedStocks).length > 0 ? { expected_stocks: expectedStocks } : {}),
+    };
+
+    const queueOfflineSubmit = async (
+      conflict?: ReturnType<typeof extractConflictDetails>,
+      errMsg?: string
+    ) => {
+      const queued = await enqueueOpnameSubmit({
+        sessionId: session.id,
+        sessionCode: session.session_code,
+        payload: submitPayload,
+        idempotencyKey: submitIdemRef.current,
+        entityLabel: `${session.session_code} — ${session.title}`,
+        summaryText: `Submit Sesi Opname (${session.counted_items}/${session.total_items} varian)`,
+        conflict: conflict ?? null,
+        lastError: errMsg ?? null,
+        lastErrorCode: conflict ? 'STOCK_OPNAME_CONFLICT' : null,
+      });
+      submitIdemRef.current = generateIdempotencyKey('opname-submit');
+      setSubmitModalOpen(false);
+      setSubmitNotes('');
+      triggerFieldFeedback(conflict ? 'warning' : 'success');
+      if (conflict) {
+        Alert.alert(
+          'Konflik Stok Opname Terdeteksi',
+          errMsg || 'Stok server berubah sebelum sesi disubmit. Buka layar Antrean Sync untuk menyelesaikan konflik.',
+          [
+            { text: 'Nanti', style: 'cancel' },
+            { text: 'Buka Resolusi Konflik', onPress: () => router.push('/sync-queue' as any) },
+          ]
+        );
+      } else {
+        Alert.alert(
+          'Tersimpan di Antrean Offline',
+          `Submit sesi ${session.session_code} masuk antrean FIFO (#${queued.seq}) dan akan otomatis dikirim saat sinyal kembali.`
+        );
+      }
+    };
+
     try {
+      if (isOffline) {
+        await queueOfflineSubmit();
+        return;
+      }
+
       const updated = await mobileApi.submitOpnameSession(
         session.id,
-        {
-          allow_uncounted: allowUncounted,
-          submit_notes: submitNotes.trim() || undefined,
-        },
+        submitPayload,
         submitIdemRef.current
       );
       submitIdemRef.current = generateIdempotencyKey('opname-submit');
@@ -269,6 +333,15 @@ export default function StockOpnameSessionDetailScreen() {
         );
       }
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        await queueOfflineSubmit();
+        return;
+      }
+      const conflictDetails = extractConflictDetails(err);
+      if (conflictDetails) {
+        await queueOfflineSubmit(conflictDetails, err?.message);
+        return;
+      }
       triggerFieldFeedback('error');
       Alert.alert('Gagal Submit Sesi', err?.message || 'Tidak dapat menyubmit sesi opname.');
     } finally {
@@ -992,10 +1065,33 @@ export default function StockOpnameSessionDetailScreen() {
       <OpnameCountModal
         visible={Boolean(selectedItem)}
         sessionId={session.id}
+        sessionCode={session.session_code}
         item={selectedItem}
         isBlindMasked={session.is_blind_masked}
         onClose={() => setSelectedItem(null)}
         onSaved={(updated) => void syncSessionCache(updated)}
+        onQueuedOffline={(variantId, countedQtyBase, breakdown, locNote, noteText) => {
+          // Perbarui optimistik cache sesi agar progres hitung tetap terlihat saat offline
+          const nextItems = session.items.map((it) =>
+            it.variant_id === variantId
+              ? {
+                  ...it,
+                  counted_qty_base: countedQtyBase,
+                  count_breakdown: breakdown,
+                  location_note: locNote,
+                  notes: noteText,
+                  counted_at: new Date().toISOString(),
+                }
+              : it
+          );
+          const countedCount = nextItems.filter((it) => it.counted_qty_base !== null).length;
+          queryClient.setQueryData(['stock-opname-detail', sessionId], {
+            ...session,
+            items: nextItems,
+            counted_items: countedCount,
+            uncounted_items: Math.max(0, nextItems.length - countedCount),
+          });
+        }}
       />
 
       {/* Scanner Barcode / QR */}

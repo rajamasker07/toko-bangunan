@@ -756,7 +756,7 @@ export const ExportDataView: React.FC<ExportDataViewProps> = ({
               3. Restore via Command Line
             </h4>
             <p className="leading-relaxed font-mono bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-[11px]">
-              psql -U postgres -d bangunjaya_app -f backup.sql
+              psql -U postgres -d sahabat_admin_db -f backup.sql
             </p>
             <p className="mt-1 leading-relaxed">
               File .sql telah dilengkapi blok <code className="bg-slate-200 dark:bg-slate-700 px-1 py-0.5 rounded">TRUNCATE ... CASCADE</code> dan

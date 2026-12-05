@@ -7,16 +7,28 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { OfflineSyncProvider } from '../src/context/OfflineSyncContext';
 import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
 import { FieldButton } from '../src/components/ui/FieldButton';
+import {
+  configureForegroundNotificationHandler,
+  subscribeNotificationTaps,
+} from '../src/utils/pushNotifications';
+
+configureForegroundNotificationHandler();
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
       staleTime: 30_000,
+      gcTime: 24 * 60 * 60 * 1000,
+      networkMode: 'offlineFirst',
+    },
+    mutations: {
+      networkMode: 'offlineFirst',
     },
   },
 });
@@ -38,6 +50,13 @@ const RootNavigator: React.FC = () => {
       router.replace('/(tabs)');
     }
   }, [isAuthenticated, isHydrating, segments, router]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    return subscribeNotificationTaps((route) => {
+      router.push(route as any);
+    });
+  }, [isAuthenticated, router]);
 
   if (isHydrating) {
     return (
@@ -203,6 +222,60 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="notifications"
+          options={{
+            headerShown: true,
+            title: 'Notifikasi & Alert Gudang',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="sync-queue"
+          options={{
+            headerShown: true,
+            title: 'Antrean Sync & Resolusi Konflik',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="outbound/index"
+          options={{
+            headerShown: true,
+            title: 'Barang Keluar (Outbound)',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="outbound/create"
+          options={{
+            headerShown: true,
+            title: 'Catat Barang Keluar Baru',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="outbound/[id]"
+          options={{
+            headerShown: true,
+            title: 'Detail Barang Keluar',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="restock/index"
+          options={{
+            headerShown: true,
+            title: 'Stok Kosong & Order Supplier',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
       {isAuthenticated && isLocked ? <LockScreen /> : null}
@@ -216,7 +289,9 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <AuthProvider>
-            <RootNavigator />
+            <OfflineSyncProvider>
+              <RootNavigator />
+            </OfflineSyncProvider>
           </AuthProvider>
         </ThemeProvider>
       </QueryClientProvider>

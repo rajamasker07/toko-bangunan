@@ -10,7 +10,7 @@ export interface SystemVersionPayload {
 }
 
 export const CLIENT_VERSION_INFO = {
-  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0',
+  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0',
   commit: typeof __APP_COMMIT__ !== 'undefined' ? __APP_COMMIT__ : 'dev',
   apiVersion: typeof __APP_API_VERSION__ !== 'undefined' ? __APP_API_VERSION__ : 'v1',
   buildTime: typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '',

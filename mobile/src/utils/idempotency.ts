@@ -6,7 +6,9 @@ export type IdempotencyScopeTag =
   | 'adjust'
   | 'pickup'
   | 'gr-create'
-  | 'gr-receive';
+  | 'gr-receive'
+  | 'outbound'
+  | 'outbound-void';
 
 /**
  * Menghasilkan kunci idempotency unik yang aman untuk header `Idempotency-Key` (Issue #11).

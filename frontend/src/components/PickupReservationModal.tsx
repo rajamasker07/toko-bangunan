@@ -460,6 +460,30 @@ export const PickupReservationModal: React.FC<PickupReservationModalProps> = ({
                             .join(', ')}
                         </div>
                       )}
+                      {(p.photo_url || p.signature_url) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {p.photo_url && (
+                            <a
+                              href={p.photo_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 underline"
+                            >
+                              Lihat Foto Muatan
+                            </a>
+                          )}
+                          {p.signature_url && (
+                            <a
+                              href={p.signature_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 underline"
+                            >
+                              Lihat Tanda Tangan POD
+                            </a>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

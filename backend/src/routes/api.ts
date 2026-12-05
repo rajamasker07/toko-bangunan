@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { env } from '../config/env.js';
 import { AuthController } from '../controllers/authController.js';
 import { BrandController } from '../controllers/brandController.js';
 import { CategoryController } from '../controllers/categoryController.js';
@@ -15,8 +16,12 @@ import { SupplierInvoiceController } from '../controllers/supplierInvoiceControl
 import { UserController } from '../controllers/userController.js';
 import { VariantController } from '../controllers/variantController.js';
 import { GoodsReceiptController } from '../controllers/goodsReceiptController.js';
+import { GoodsIssueController } from '../controllers/goodsIssueController.js';
+import { InventoryAnalyticsController } from '../controllers/inventoryAnalyticsController.js';
 import { StockOpnameController } from '../controllers/stockOpnameController.js';
 import { WarehouseLocationController } from '../controllers/warehouseLocationController.js';
+import { NotificationController } from '../controllers/notificationController.js';
+import { MediaController } from '../controllers/mediaController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -25,10 +30,15 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth.js';
-import { loginRateLimiter } from '../middleware/rateLimit.js';
-import { importFileUpload, sqlFileUpload } from '../middleware/upload.js';
+import { createLoginRateLimiter, loginRateLimiter } from '../middleware/rateLimit.js';
+import { importFileUpload, podImageUpload, sqlFileUpload } from '../middleware/upload.js';
 
 const router = Router();
+const shiftPinRateLimiter = createLoginRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxFailedPerAccount: 5,
+  maxFailedPerIp: 25,
+});
 
 // ==========================================
 // PUBLIC SYSTEM METADATA & AUTH ROUTES
@@ -38,6 +48,8 @@ router.get('/version', (_req, res) => {
 });
 router.post('/auth/login', loginRateLimiter, AuthController.login);
 router.post('/auth/refresh', AuthController.refresh);
+// Penyajian file bukti POD (memvalidasi HMAC signed query ?exp=&sig= ATAU Bearer JWT di controller)
+router.get('/media/:id/file', MediaController.serveFile);
 
 // ==========================================
 // FAIL-CLOSED AUTH GATE (All routes below require valid active session)
@@ -50,6 +62,15 @@ router.post('/auth/logout-all', AuthController.logoutAll);
 router.get('/auth/me', AuthController.me);
 router.patch('/auth/profile', AuthController.updateProfile);
 router.post('/auth/change-password', AuthController.changePassword);
+router.get('/auth/pin', AuthController.getShiftPinStatus);
+router.put('/auth/pin', AuthController.setShiftPin);
+router.delete('/auth/pin', AuthController.removeShiftPin);
+router.get('/auth/shift-operators', AuthController.listShiftOperators);
+router.post(
+  '/auth/switch-operator',
+  shiftPinRateLimiter,
+  AuthController.switchOperatorByPin
+);
 
 // User Management (RBAC + hierarchy checks enforced in service)
 router.get('/users', requirePermission('users:read'), UserController.list);
@@ -90,6 +111,33 @@ router.delete('/roles/:code', requirePermission('roles:manage'), RoleController.
 
 // Dashboard summary
 router.get('/dashboard/summary', requirePermission('dashboard:read'), DashboardController.summary);
+
+// Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity / Dead Stock (Issue #23)
+router.get(
+  '/inventory-analytics/stock-alerts',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getStockAlerts
+);
+router.get(
+  '/inventory-analytics/velocity',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getVelocityOverview
+);
+router.get(
+  '/inventory-analytics/variants/:variantId',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getVariantVelocity
+);
+router.get(
+  '/inventory-analytics/export/restock',
+  requireAnyPermission('data:export', 'stock:read', 'dashboard:read'),
+  InventoryAnalyticsController.exportRestock
+);
+router.get(
+  '/inventory-analytics/export/velocity',
+  requireAnyPermission('data:export', 'stock:read', 'dashboard:read'),
+  InventoryAnalyticsController.exportVelocity
+);
 
 // Master Units (Satuan Barang, anti-duplikat & searchable)
 router.get('/units', requirePermission('master:read'), UnitController.list);
@@ -182,6 +230,7 @@ router.delete(
 );
 
 // Products
+router.get('/catalog/sync', requirePermission('products:read'), ProductController.deltaSync);
 router.get('/products', requirePermission('products:read'), ProductController.list);
 router.get(
   '/products/embedding-status',
@@ -338,6 +387,13 @@ router.post(
   GoodsReceiptController.cancel
 );
 
+// Goods Issues (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+router.get('/goods-issues/summary', requirePermission('stock:read'), GoodsIssueController.summary);
+router.get('/goods-issues', requirePermission('stock:read'), GoodsIssueController.list);
+router.get('/goods-issues/:id', requirePermission('stock:read'), GoodsIssueController.getById);
+router.post('/goods-issues', requirePermission('stock:adjust'), GoodsIssueController.create);
+router.post('/goods-issues/:id/void', requirePermission('stock:adjust'), GoodsIssueController.voidIssue);
+
 // Stock Opname Sessions (Cycle Count, Blind Count, Batch Commit & Approval — Issue #16)
 router.get(
   '/stock-opnames/config',
@@ -460,6 +516,37 @@ router.post(
   '/variants/:variantId/locations/move',
   requireAnyPermission('stock:adjust', 'products:update', 'master:write'),
   WarehouseLocationController.moveVariantLocation
+);
+
+// Push Notifications & In-App Alert Inbox (Stok Kritis, Titipan Overdue, Approval Opname — Issue #19)
+router.get('/notifications', NotificationController.list);
+router.get('/notifications/unread-count', NotificationController.unreadCount);
+router.patch('/notifications/:id/read', NotificationController.markAsRead);
+router.post('/notifications/read-all', NotificationController.markAllAsRead);
+router.get('/notifications/tokens', NotificationController.listTokens);
+router.post('/notifications/tokens', NotificationController.registerToken);
+router.delete('/notifications/tokens', NotificationController.revokeToken);
+router.get('/notifications/preferences', NotificationController.getPreferences);
+router.put('/notifications/preferences', NotificationController.updatePreferences);
+if (!env.isProduction) {
+  router.post('/notifications/test', NotificationController.sendTest);
+}
+router.post('/notifications/run-check', NotificationController.runCheck);
+
+// Proof-of-Delivery Media Upload (Foto Bukti Muatan & Tanda Tangan Digital Opsional — Issue #17)
+// Mendukung JSON { purpose, file_name, mime_type, data_base64 } (anti bug FormData %2540 di Android)
+// maupun multipart/form-data field "file".
+router.post(
+  '/media/upload',
+  requireAnyPermission('reservations:pickup', 'stock:adjust'),
+  (req, res, next) => {
+    if (req.is('multipart/form-data')) {
+      podImageUpload.single('file')(req, res, next);
+      return;
+    }
+    next();
+  },
+  MediaController.upload
 );
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)

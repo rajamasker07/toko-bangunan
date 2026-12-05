@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,11 +14,13 @@ import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
+import { SwitchOperatorModal } from '../../src/components/operations/SwitchOperatorModal';
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { getRoleDisplayLabel } from '../../src/utils/rbac';
@@ -31,6 +34,8 @@ export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
   const { colors, mode, setThemeMode } = useAppTheme();
+  const { isOffline, mirrorStats, pendingCount, conflictCount, failedCount } = useOfflineSync();
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
 
   useWarehouseKeepAwake('gudang-home-screen', true);
 
@@ -70,6 +75,15 @@ export default function HomeDashboardScreen() {
   });
 
   const {
+    data: giSummary,
+    refetch: refetchGiSummary,
+  } = useQuery({
+    queryKey: ['goods-issues-summary'],
+    queryFn: () => mobileApi.getGoodsIssueSummary(),
+    enabled: canReadMovements,
+  });
+
+  const {
     data: opnameSummary,
     isFetching: opnameFetching,
     refetch: refetchOpnameSummary,
@@ -89,6 +103,15 @@ export default function HomeDashboardScreen() {
     enabled: canReadMovements,
   });
 
+  const {
+    data: notifUnread,
+    refetch: refetchNotifUnread,
+  } = useQuery({
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => mobileApi.getNotificationUnreadCount(),
+    refetchInterval: 60_000,
+  });
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -98,9 +121,11 @@ export default function HomeDashboardScreen() {
     if (canReadReservations) void refetchAlerts();
     if (canReadMovements) {
       void refetchGrSummary();
+      void refetchGiSummary();
       void refetchOpnameSummary();
       void refetchLocationSummary();
     }
+    void refetchNotifUnread();
   };
 
   const opnameBadgeLabel = (() => {
@@ -165,25 +190,84 @@ export default function HomeDashboardScreen() {
               @{user?.username} • {getRoleDisplayLabel(user?.role)}
             </Text>
           </View>
-          {pinEnabled || biometricEnabled ? (
+          <View style={styles.headerQuickPills}>
             <Pressable
               onPress={() => {
                 triggerFieldFeedback('tap');
-                lockSession();
+                router.push('/notifications' as any);
               }}
+              accessibilityLabel="Kotak masuk notifikasi"
               style={[
-                styles.lockPill,
+                styles.iconPill,
                 {
-                  backgroundColor: colors.primarySoft,
-                  borderColor: colors.primaryBorder,
+                  backgroundColor:
+                    (notifUnread?.unread_count ?? 0) > 0
+                      ? colors.dangerSoft
+                      : colors.surfaceAlt,
+                  borderColor:
+                    (notifUnread?.unread_count ?? 0) > 0
+                      ? colors.dangerBorder
+                      : colors.border,
                   borderWidth: colors.borderWidth,
                 },
               ]}
             >
-              <Ionicons name="lock-closed" size={16} color={colors.primary} />
-              <Text style={[styles.lockPillText, { color: colors.primary }]}>Kunci</Text>
+              <Ionicons
+                name={
+                  (notifUnread?.unread_count ?? 0) > 0
+                    ? 'notifications'
+                    : 'notifications-outline'
+                }
+                size={18}
+                color={
+                  (notifUnread?.unread_count ?? 0) > 0 ? colors.danger : colors.text
+                }
+              />
+              {(notifUnread?.unread_count ?? 0) > 0 ? (
+                <Text style={[styles.badgeCountText, { color: colors.danger }]}>
+                  {notifUnread!.unread_count > 99 ? '99+' : notifUnread!.unread_count}
+                </Text>
+              ) : null}
             </Pressable>
-          ) : null}
+
+            <Pressable
+              onPress={() => {
+                triggerFieldFeedback('tap');
+                setSwitchModalOpen(true);
+              }}
+              accessibilityLabel="Ganti operator shift"
+              style={[
+                styles.iconPill,
+                {
+                  backgroundColor: colors.surfaceAlt,
+                  borderColor: colors.border,
+                  borderWidth: colors.borderWidth,
+                },
+              ]}
+            >
+              <Ionicons name="people-outline" size={18} color={colors.text} />
+            </Pressable>
+
+            {pinEnabled || biometricEnabled ? (
+              <Pressable
+                onPress={() => {
+                  triggerFieldFeedback('tap');
+                  lockSession();
+                }}
+                style={[
+                  styles.lockPill,
+                  {
+                    backgroundColor: colors.primarySoft,
+                    borderColor: colors.primaryBorder,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Ionicons name="lock-closed" size={16} color={colors.primary} />
+                <Text style={[styles.lockPillText, { color: colors.primary }]}>Kunci</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {/* Compact Theme Switcher */}
@@ -221,6 +305,74 @@ export default function HomeDashboardScreen() {
         </View>
       </View>
 
+      {/* 1b. Status Mode Offline, Cermin Lokal & Antrean Sync (Issue #20) */}
+      <Pressable
+        onPress={() => {
+          triggerFieldFeedback('tap');
+          router.push('/sync-queue' as any);
+        }}
+        style={[
+          styles.card,
+          {
+            backgroundColor:
+              conflictCount > 0
+                ? colors.dangerSoft
+                : isOffline || pendingCount > 0 || failedCount > 0
+                  ? colors.warningSoft
+                  : colors.surface,
+            borderColor:
+              conflictCount > 0
+                ? colors.dangerBorder
+                : isOffline || pendingCount > 0 || failedCount > 0
+                  ? colors.warningBorder
+                  : colors.border,
+            borderWidth: colors.borderWidth,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          },
+        ]}
+      >
+        <Ionicons
+          name={
+            conflictCount > 0
+              ? 'warning'
+              : isOffline
+                ? 'cloud-offline-outline'
+                : 'cloud-done-outline'
+          }
+          size={22}
+          color={
+            conflictCount > 0
+              ? colors.danger
+              : isOffline || pendingCount > 0
+                ? colors.warning
+                : colors.success
+          }
+        />
+        <View style={{ flex: 1 }}>
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '800',
+              color: conflictCount > 0 ? colors.danger : colors.text,
+            }}
+          >
+            {conflictCount > 0
+              ? `${conflictCount} Konflik Opname Perlu Diselesaikan`
+              : isOffline
+                ? `Mode Offline • ${pendingCount} Antrean Menunggu`
+                : pendingCount + failedCount > 0
+                  ? `Antrean Sync: ${pendingCount} menunggu, ${failedCount} gagal`
+                  : `Mode Offline Siap (${mirrorStats.productCount} Produk Lokal)`}
+          </Text>
+          <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+            {mirrorStats.variantCount} varian tersimpan • Ketuk untuk kelola antrean & delta sync
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+      </Pressable>
+
       {/* 2. Daily Warehouse Tasks KPI Grid (Live Summary + Reservation Alerts) */}
       <View style={styles.kpiSection}>
         <View style={styles.sectionHeader}>
@@ -234,7 +386,7 @@ export default function HomeDashboardScreen() {
           <Pressable
             onPress={() => {
               triggerFieldFeedback('tap');
-              router.push({ pathname: '/(tabs)/scan', params: { tab: 'out' } } as any);
+              router.push({ pathname: '/restock', params: { severity: 'OUT_OF_STOCK' } } as any);
             }}
             style={({ pressed }) => [
               styles.kpiTile,
@@ -259,7 +411,7 @@ export default function HomeDashboardScreen() {
           <Pressable
             onPress={() => {
               triggerFieldFeedback('tap');
-              router.push({ pathname: '/(tabs)/scan', params: { tab: 'low' } } as any);
+              router.push({ pathname: '/restock', params: { severity: 'LOW_STOCK' } } as any);
             }}
             style={({ pressed }) => [
               styles.kpiTile,
@@ -428,6 +580,19 @@ export default function HomeDashboardScreen() {
               icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
             />
           </View>
+          {canReadMovements ? (
+            <FieldButton
+              label={
+                (giSummary?.today_count ?? 0) > 0
+                  ? `Barang Keluar / Outbound (${giSummary?.today_count} Hari Ini)`
+                  : 'Catat Barang Keluar (Multi-Item)'
+              }
+              variant="danger"
+              compact
+              onPress={() => router.push('/outbound' as any)}
+              icon={<Ionicons name="exit-outline" size={18} color="#ffffff" />}
+            />
+          ) : null}
           {canReadMovements ? (
             <FieldButton
               label={
@@ -600,6 +765,13 @@ export default function HomeDashboardScreen() {
           )}
         </View>
       ) : null}
+      <SwitchOperatorModal
+        visible={switchModalOpen}
+        onClose={() => setSwitchModalOpen(false)}
+        onSwitched={(name) => {
+          Alert.alert('Operator Shift Berganti', `Sekarang Anda bertugas sebagai ${name}.`);
+        }}
+      />
     </ScrollView>
   );
 }
@@ -660,6 +832,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  headerQuickPills: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  iconPill: {
+    minWidth: 42,
+    minHeight: 42,
+    paddingHorizontal: 9,
+    borderRadius: RADII.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  badgeCountText: {
+    fontSize: 11,
+    fontWeight: '900',
   },
   lockPillText: {
     fontSize: 13,

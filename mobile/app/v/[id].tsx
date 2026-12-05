@@ -13,12 +13,15 @@ import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
-import { mobileApi } from '../../src/services/apiClient';
+import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
+import { catalogRepository } from '../../src/offline/catalogRepository';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { convertFromUnit } from '../../src/utils/unitConversion';
 import { MultiUnitCalculator } from '../../src/components/variant/MultiUnitCalculator';
 import { LogisticsEstimateCard } from '../../src/components/variant/LogisticsEstimateCard';
+import { VariantVelocityCard } from '../../src/components/variant/VariantVelocityCard';
 import {
   StockOperationModal,
   type StockOperationTab,
@@ -39,6 +42,8 @@ export default function VariantDetailScreen() {
   const router = useRouter();
   const { can, canAny } = useAuth();
   const { colors } = useAppTheme();
+  const { isOffline, outboxItems } = useOfflineSync();
+  const [fromLocalMirror, setFromLocalMirror] = useState(false);
 
   const [calcBaseQty, setCalcBaseQty] = useState<number>(1);
   const [stockModalOpen, setStockModalOpen] = useState(false);
@@ -52,9 +57,47 @@ export default function VariantDetailScreen() {
 
   const variantId = typeof id === 'string' ? id : '';
 
+  const pendingVariantOutbox = useMemo(
+    () =>
+      outboxItems.filter(
+        (it) =>
+          it.entity_id === variantId &&
+          (it.status === 'PENDING' || it.status === 'SYNCING' || it.status === 'CONFLICT')
+      ),
+    [outboxItems, variantId]
+  );
+
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ['variant-detail', variantId],
-    queryFn: () => mobileApi.getVariantById(variantId),
+    queryKey: ['variant-detail', variantId, isOffline ? 'offline' : 'online'],
+    queryFn: async () => {
+      if (isOffline) {
+        const local = await catalogRepository.getLocalVariantById(variantId);
+        if (local) {
+          setFromLocalMirror(true);
+          return local;
+        }
+        throw new Error('Perangkat offline dan varian ini belum ada di cermin katalog lokal.');
+      }
+      try {
+        const live = await mobileApi.getVariantById(variantId);
+        setFromLocalMirror(false);
+        void catalogRepository.updateVariantStockFromServer(
+          live.id,
+          parseDecimal(live.current_stock, 0),
+          parseDecimal(live.reserved_stock, 0)
+        );
+        return live;
+      } catch (err) {
+        if (isNetworkOfflineError(err)) {
+          const local = await catalogRepository.getLocalVariantById(variantId);
+          if (local) {
+            setFromLocalMirror(true);
+            return local;
+          }
+        }
+        throw err;
+      }
+    },
     enabled: Boolean(variantId),
   });
 
@@ -62,7 +105,7 @@ export default function VariantDetailScreen() {
   const { data: variantMovementsRes, refetch: refetchMovements } = useQuery({
     queryKey: ['variant-movements', variantId],
     queryFn: () => mobileApi.getStockMovements({ variantId, limit: 5, offset: 0 }),
-    enabled: Boolean(variantId) && canReadMovements,
+    enabled: Boolean(variantId) && canReadMovements && !isOffline,
   });
 
   const baseUnit = useMemo(() => {
@@ -158,6 +201,53 @@ export default function VariantDetailScreen() {
           />
         }
       >
+        {/* Indikator Cermin Lokal / Antrean Outbox Tertunda */}
+        {fromLocalMirror || pendingVariantOutbox.length > 0 ? (
+          <Pressable
+            onPress={() => router.push('/sync-queue' as any)}
+            style={[
+              styles.toastBox,
+              {
+                backgroundColor: pendingVariantOutbox.some((x) => x.status === 'CONFLICT')
+                  ? colors.dangerSoft
+                  : colors.warningSoft,
+                borderColor: pendingVariantOutbox.some((x) => x.status === 'CONFLICT')
+                  ? colors.dangerBorder
+                  : colors.warningBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons
+              name={
+                pendingVariantOutbox.some((x) => x.status === 'CONFLICT')
+                  ? 'warning'
+                  : 'cloud-offline-outline'
+              }
+              size={20}
+              color={
+                pendingVariantOutbox.some((x) => x.status === 'CONFLICT')
+                  ? colors.danger
+                  : colors.warning
+              }
+            />
+            <Text
+              style={[
+                styles.toastText,
+                {
+                  color: pendingVariantOutbox.some((x) => x.status === 'CONFLICT')
+                    ? colors.danger
+                    : colors.warning,
+                },
+              ]}
+            >
+              {pendingVariantOutbox.length > 0
+                ? `${pendingVariantOutbox.length} mutasi offline varian ini menunggu sinkronisasi/resolusi — Ketuk untuk tinjau.`
+                : 'Menampilkan data dari cermin katalog lokal (mode offline).'}
+            </Text>
+          </Pressable>
+        ) : null}
+
         {/* Success Feedback Toast */}
         {successToast ? (
           <View
@@ -267,6 +357,9 @@ export default function VariantDetailScreen() {
             </View>
           ) : null}
         </View>
+
+        {/* 1b. Kecepatan Habis & Estimasi Sisa Hari (Issue #23) */}
+        <VariantVelocityCard variantId={data.id} />
 
         {/* 2b. Lokasi Rak / Zona Gudang (Relasi Many-to-Many — Issue #18) */}
         <View
@@ -456,23 +549,32 @@ export default function VariantDetailScreen() {
               Aksi Operasional Gudang
             </Text>
             {canAdjustStock ? (
-              <View style={styles.opsRow}>
+              <View style={{ gap: 8 }}>
                 <FieldButton
-                  label="Terima Barang"
-                  variant="success"
+                  label="Catat Barang Keluar"
+                  variant="danger"
                   compact
-                  style={styles.flexBtn}
-                  onPress={() => openStockOp('inbound')}
-                  icon={<Ionicons name="arrow-down-circle-outline" size={18} color="#ffffff" />}
+                  onPress={() => openStockOp('outbound')}
+                  icon={<Ionicons name="exit-outline" size={18} color="#ffffff" />}
                 />
-                <FieldButton
-                  label="Opname / Rusak"
-                  variant="primary"
-                  compact
-                  style={styles.flexBtn}
-                  onPress={() => openStockOp('opname')}
-                  icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
-                />
+                <View style={styles.opsRow}>
+                  <FieldButton
+                    label="Terima Barang"
+                    variant="success"
+                    compact
+                    style={styles.flexBtn}
+                    onPress={() => openStockOp('inbound')}
+                    icon={<Ionicons name="arrow-down-circle-outline" size={18} color="#ffffff" />}
+                  />
+                  <FieldButton
+                    label="Opname / Rusak"
+                    variant="primary"
+                    compact
+                    style={styles.flexBtn}
+                    onPress={() => openStockOp('opname')}
+                    icon={<Ionicons name="clipboard-outline" size={18} color={colors.primaryText} />}
+                  />
+                </View>
               </View>
             ) : null}
 
@@ -588,6 +690,18 @@ export default function VariantDetailScreen() {
             setSuccessToast(
               `Mutasi berhasil disimpan! Stok fisik: ${formatQty(res.previous_stock)} → ${formatQty(res.current_stock)} ${baseUnitName}.`
             );
+          }}
+          onOutboundSuccess={(issue) => {
+            setSuccessToast(
+              `Barang keluar ${issue.issue_code} berhasil dicatat (-${formatQty(issue.total_qty_base)} ${baseUnitName}).`
+            );
+            void refetch();
+          }}
+          onQueuedOffline={(queued) => {
+            setSuccessToast(
+              `Disimpan ke antrean offline (#${queued.seq}): ${queued.summary_text}. Akan otomatis dikirim saat sinyal kembali.`
+            );
+            void refetch();
           }}
         />
       ) : null}

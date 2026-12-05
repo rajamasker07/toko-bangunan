@@ -811,8 +811,8 @@ export class ExportService {
    */
   static async exportToExcel(dataset: ExportDataset): Promise<Buffer> {
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'BangunJaya POS System';
-    workbook.lastModifiedBy = 'BangunJaya Export Service';
+    workbook.creator = 'Sahabat Admin';
+    workbook.lastModifiedBy = 'Sahabat Admin Export Service';
     workbook.created = new Date();
     workbook.modified = new Date();
 
@@ -961,8 +961,8 @@ export class ExportService {
    */
   static async exportFullWorkbookExcel(canViewBuyPrice: boolean): Promise<Buffer> {
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'BangunJaya POS System';
-    workbook.lastModifiedBy = 'BangunJaya Export Service';
+    workbook.creator = 'Sahabat Admin';
+    workbook.lastModifiedBy = 'Sahabat Admin Export Service';
     workbook.created = new Date();
     workbook.modified = new Date();
 
@@ -984,7 +984,7 @@ export class ExportService {
       c.alignment = { vertical: 'middle', horizontal: 'center' };
     });
 
-    summarySheet.addRow({ param: 'Aplikasi', val: 'BangunJaya POS & Inventory Toko Bangunan' });
+    summarySheet.addRow({ param: 'Aplikasi', val: 'Sahabat Admin — Manajemen Stok & Toko Bangunan' });
     summarySheet.addRow({ param: 'Waktu Backup', val: new Date().toLocaleString('id-ID') });
     summarySheet.addRow({ param: 'Ukuran Database', val: stats.databaseSize });
     summarySheet.addRow({ param: 'PostgreSQL Versi', val: stats.postgresVersion.split(',')[0] });
@@ -1068,7 +1068,7 @@ export class ExportService {
     ]);
 
     const snapshot = {
-      system: 'BangunJaya POS System',
+      system: 'Sahabat Admin',
       version: '1.0.0',
       exported_at: new Date().toISOString(),
       stats,
@@ -1144,7 +1144,7 @@ export class ExportService {
 
     const lines: string[] = [
       '-- ==========================================================================',
-      '-- BANGUNJAYA POS & INVENTORY SYSTEM - FULL POSTGRESQL DATABASE BACKUP',
+      '-- SAHABAT ADMIN - FULL POSTGRESQL DATABASE BACKUP',
       `-- Generated at: ${timestamp}`,
       `-- Database Size: ${stats.databaseSize}`,
       `-- Target Engine: ${stats.postgresVersion.split(',')[0]}`,
@@ -1235,7 +1235,7 @@ export class ExportService {
     if (!normalized.includes('BEGIN') || !normalized.includes('TRUNCATE') || !normalized.includes('COMMIT')) {
       throw new AppHttpError(
         400,
-        'Format file SQL tidak dikenali. File harus merupakan hasil backup dump resmi BangunJaya POS.'
+        'Format file SQL tidak dikenali. File harus merupakan hasil backup dump resmi Sahabat Admin.'
       );
     }
 

@@ -10,27 +10,45 @@ import type {
   AuthSessionPayload,
   BarcodeLookupPayload,
   BrandItem,
+  CatalogDeltaSyncPayload,
   CatalogProductItem,
   CategoryTreeNode,
   CreateGoodsReceiptRequest,
+  CreateGoodsIssueRequest,
   CreateStockOpnameSessionRequest,
   CreateWarehouseLocationRequest,
   DashboardSummaryPayload,
+  GoodsIssueDetailPayload,
+  GoodsIssueListFilters,
+  GoodsIssueListResponse,
+  GoodsIssueSummaryStats,
   GoodsReceiptDetailPayload,
   GoodsReceiptListFilters,
   GoodsReceiptListResponse,
   GoodsReceiptSummaryStats,
+  MediaUploadPurpose,
   MoveVariantLocationRequest,
+  NotificationListFilters,
+  NotificationListResponse,
+  NotificationPreferencesPayload,
+  NotificationUnreadCountPayload,
   OpnameApprovalConfig,
   PickupReservationRequest,
   ProductListFilters,
   ReceiveGoodsReceiptRequest,
   RecordOpnameItemCountRequest,
+  RegisterPushTokenRequest,
+  RegisteredPushTokenItem,
   RejectStockOpnameRequest,
   ReservationAlertStats,
   ReservationDetailPayload,
   ReservationListFilters,
   ReservationListResponse,
+  RunNotificationCheckResponse,
+  SendTestNotificationResponse,
+  ShiftOperatorItem,
+  ShiftPinStatusPayload,
+  StockAlertsResponse,
   StockMovementsFilters,
   StockMovementsListResponse,
   StockOpnameDashboardSummary,
@@ -42,11 +60,14 @@ import type {
   SupplierSalesItem,
   SyncVariantLocationsRequest,
   SystemVersionPayload,
+  UpdateNotificationPreferencesRequest,
   UpdateVariantRequest,
   UpdateVariantResponse,
   UpdateWarehouseLocationRequest,
+  UploadedMediaResult,
   VariantDetailPayload,
   VariantLocationsResponse,
+  VariantVelocityDetailResponse,
   WarehouseLocationDetail,
   WarehouseLocationListFilters,
   WarehouseLocationListResponse,
@@ -80,6 +101,26 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function isNetworkOfflineError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return (
+      err.status === 0 ||
+      err.code === 'NETWORK_ERROR' ||
+      err.code === 'NETWORK_TIMEOUT'
+    );
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('network request failed') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('tidak dapat menjangkau server') ||
+      msg.includes('timeout')
+    );
+  }
+  return false;
 }
 
 let inFlightRefreshPromise: Promise<AuthSessionPayload> | null = null;
@@ -154,6 +195,87 @@ export function getApiBaseUrl(): string {
     return origin;
   }
   return `${origin}/api/v1`;
+}
+
+/**
+ * Mengubah path relatif media dari backend (`/api/v1/media/:id/file?exp=...&sig=...`)
+ * menjadi URL lengkap berbasis server origin aktif (tahan perubahan IP LAN).
+ */
+export function resolveServerAssetUrl(
+  pathOrUrl: string | null | undefined,
+  overrideOrigin?: string
+): string | null {
+  if (typeof pathOrUrl !== 'string') return null;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return null;
+  if (/^(https?:|data:|file:|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const rawOrigin = (overrideOrigin || getServerOrigin()).trim().replace(/\/+$/, '');
+  const hostOrigin = rawOrigin.replace(/\/api(?:\/v1)?$/i, '');
+  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${hostOrigin}${normalizedPath}`;
+}
+
+export function extractBase64FromDataUri(uri: string): string | null {
+  if (typeof uri !== 'string') return null;
+  const trimmed = uri.trim();
+  if (!trimmed.startsWith('data:')) return null;
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx === -1) return null;
+  const raw = trimmed.slice(commaIdx + 1).trim();
+  return raw || null;
+}
+
+async function resolveMediaBase64ForUpload(
+  uri: string,
+  inlineBase64?: string | null
+): Promise<string> {
+  if (typeof inlineBase64 === 'string' && inlineBase64.trim()) {
+    return inlineBase64.trim();
+  }
+
+  const fromDataUri = extractBase64FromDataUri(uri);
+  if (fromDataUri) {
+    return fromDataUri;
+  }
+
+  // Native Android / iOS: baca base64 menggunakan JSI `expo-file-system` File
+  // (tahan path ScopedContext `%2540` di Expo Go Android)
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const FileSystem = require('expo-file-system');
+    const normalizedUri = uri.startsWith('/') ? `file://${uri}` : uri;
+    if (typeof FileSystem?.File === 'function') {
+      const fsFile = new FileSystem.File(normalizedUri);
+      const b64 = await fsFile.base64();
+      if (typeof b64 === 'string' && b64.length > 0) {
+        return b64;
+      }
+    }
+    if (typeof FileSystem?.readAsStringAsync === 'function') {
+      const b64 = await FileSystem.readAsStringAsync(normalizedUri, { encoding: 'base64' });
+      if (typeof b64 === 'string' && b64.length > 0) {
+        return b64;
+      }
+    }
+  } catch {
+    // Lanjut fallback Web fetch -> arrayBuffer
+  }
+
+  const resp = await fetch(uri);
+  const arrayBuffer = await resp.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 export function getLatestServerVersion(): string | null {
@@ -323,10 +445,15 @@ export function refreshSessionSingleFlight(
 async function executeWithAuthRetry(
   path: string,
   buildRequestInit: (token: string | null) => RequestInit,
-  isRetry = false
+  isRetry = false,
+  timeoutMs?: number
 ): Promise<Response> {
   const token = await getAccessToken();
-  const response = await fetchWithTimeout(`${getApiBaseUrl()}${path}`, buildRequestInit(token));
+  const response = await fetchWithTimeout(
+    `${getApiBaseUrl()}${path}`,
+    buildRequestInit(token),
+    timeoutMs
+  );
 
   if (response.status === 401) {
     const json = await safeParseJson(response);
@@ -346,14 +473,14 @@ async function executeWithAuthRetry(
       // Jika request paralel lain baru saja memperbarui access_token, langsung retry tanpa refresh ulang
       const latestToken = await getAccessToken();
       if (latestToken && latestToken !== token) {
-        return executeWithAuthRetry(path, buildRequestInit, true);
+        return executeWithAuthRetry(path, buildRequestInit, true, timeoutMs);
       }
 
       const storedRefresh = await getRefreshToken();
       if (storedRefresh) {
         try {
           await refreshSessionSingleFlight(storedRefresh);
-          return executeWithAuthRetry(path, buildRequestInit, true);
+          return executeWithAuthRetry(path, buildRequestInit, true, timeoutMs);
         } catch (refreshErr) {
           if (
             refreshErr instanceof ApiError &&
@@ -377,28 +504,33 @@ async function executeWithAuthRetry(
 
 export async function fetchJson<T>(
   path: string,
-  options?: RequestInit & { idempotencyKey?: string }
+  options?: RequestInit & { idempotencyKey?: string; timeoutMs?: number }
 ): Promise<T> {
-  const { idempotencyKey, ...restOptions } = options || {};
+  const { idempotencyKey, timeoutMs, ...restOptions } = options || {};
 
-  const response = await executeWithAuthRetry(path, (token) => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(restOptions.headers as Record<string, string> | undefined),
-    };
+  const response = await executeWithAuthRetry(
+    path,
+    (token) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(restOptions.headers as Record<string, string> | undefined),
+      };
 
-    if (token && !headers.Authorization) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    if (idempotencyKey) {
-      headers['Idempotency-Key'] = idempotencyKey;
-    }
+      if (token && !headers.Authorization) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      if (idempotencyKey) {
+        headers['Idempotency-Key'] = idempotencyKey;
+      }
 
-    return {
-      ...restOptions,
-      headers,
-    };
-  });
+      return {
+        ...restOptions,
+        headers,
+      };
+    },
+    false,
+    timeoutMs
+  );
 
   const json = await safeParseJson(response);
   if (!response.ok || json?.success === false) {
@@ -560,6 +692,25 @@ export function buildWarehouseLocationsQueryString(
   return qs ? `?${qs}` : '';
 }
 
+export function buildNotificationsQueryString(filters?: NotificationListFilters): string {
+  if (!filters) return '';
+  const params = new URLSearchParams();
+  if (filters.category && filters.category !== 'ALL') {
+    params.set('category', filters.category);
+  }
+  if (filters.unreadOnly) {
+    params.set('unreadOnly', 'true');
+  }
+  if (typeof filters.limit === 'number' && filters.limit > 0) {
+    params.set('limit', String(filters.limit));
+  }
+  if (typeof filters.offset === 'number' && filters.offset >= 0) {
+    params.set('offset', String(filters.offset));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const mobileApi = {
   // Public version & connectivity test
   getSystemVersion: (customOrigin?: string) => {
@@ -651,6 +802,30 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #17: Upload Foto Bukti Muatan & Tanda Tangan Digital Opsional (POD)
+  // Menggunakan transport JSON `data_base64` melalui pipa `fetchJson` yang sama dengan endpoint API lain,
+  // sehingga bebas dari kegagalan `ContentResolver.openInputStream` (%2540 ScopedContext) dan
+  // inkompatibilitas `FormData` pada Android Expo Go maupun Dev Build.
+  uploadPodMedia: async (params: {
+    uri: string;
+    base64?: string | null;
+    fileName: string;
+    mimeType: string;
+    purpose: MediaUploadPurpose;
+  }): Promise<UploadedMediaResult> => {
+    const dataBase64 = await resolveMediaBase64ForUpload(params.uri, params.base64);
+    return fetchJson<UploadedMediaResult>('/media/upload', {
+      method: 'POST',
+      timeoutMs: 30_000,
+      body: JSON.stringify({
+        purpose: params.purpose,
+        file_name: params.fileName,
+        mime_type: params.mimeType,
+        data_base64: dataBase64,
+      }),
+    });
+  },
 
   // Issue #15 & #10: Goods Receipt & Quick Bind Barcode endpoints
   getSuppliers: (params?: { search?: string; isActive?: boolean }) => {
@@ -909,4 +1084,169 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #19: Push Notifications, In-App Alert Inbox & Multi-Operator Shift PIN
+  getNotifications: (filters?: NotificationListFilters) =>
+    fetchJson<NotificationListResponse>(
+      `/notifications${buildNotificationsQueryString(filters)}`
+    ),
+
+  getNotificationUnreadCount: () =>
+    fetchJson<NotificationUnreadCountPayload>('/notifications/unread-count'),
+
+  markNotificationAsRead: (notificationId: string) =>
+    fetchJson<{ id: string; read_at: string }>(
+      `/notifications/${encodeURIComponent(notificationId.trim())}/read`,
+      { method: 'PATCH' }
+    ),
+
+  markAllNotificationsAsRead: () =>
+    fetchJson<{ marked_count: number }>('/notifications/read-all', {
+      method: 'POST',
+    }),
+
+  getPushTokens: () => fetchJson<RegisteredPushTokenItem[]>('/notifications/tokens'),
+
+  registerPushToken: (payload: RegisterPushTokenRequest) =>
+    fetchJson<RegisteredPushTokenItem>('/notifications/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokePushToken: (expoPushToken: string) =>
+    fetchJson<{ revoked: boolean; expo_push_token: string }>('/notifications/tokens', {
+      method: 'DELETE',
+      body: JSON.stringify({ expo_push_token: expoPushToken }),
+    }),
+
+  getNotificationPreferences: () =>
+    fetchJson<NotificationPreferencesPayload>('/notifications/preferences'),
+
+  updateNotificationPreferences: (payload: UpdateNotificationPreferencesRequest) =>
+    fetchJson<NotificationPreferencesPayload>('/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  sendTestNotification: () =>
+    fetchJson<SendTestNotificationResponse>('/notifications/test', {
+      method: 'POST',
+    }),
+
+  runNotificationAlertCheck: (options?: {
+    ignore_quiet_hours?: boolean;
+    force_cooldown?: boolean;
+  }) =>
+    fetchJson<RunNotificationCheckResponse>('/notifications/run-check', {
+      method: 'POST',
+      body: JSON.stringify(options || { ignore_quiet_hours: true }),
+    }),
+
+  getShiftPinStatus: () => fetchJson<ShiftPinStatusPayload>('/auth/pin'),
+
+  setShiftPin: (currentPassword: string, pin: string) =>
+    fetchJson<ShiftPinStatusPayload>('/auth/pin', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password: currentPassword, pin }),
+    }),
+
+  removeShiftPin: (currentPassword: string) =>
+    fetchJson<ShiftPinStatusPayload>('/auth/pin', {
+      method: 'DELETE',
+      body: JSON.stringify({ current_password: currentPassword }),
+    }),
+
+  listShiftOperators: () => fetchJson<ShiftOperatorItem[]>('/auth/shift-operators'),
+
+  switchOperatorByPin: (username: string, pin: string) =>
+    fetchJson<AuthSessionPayload>('/auth/switch-operator', {
+      method: 'POST',
+      body: JSON.stringify({ username, pin }),
+    }),
+
+  syncCatalogDelta: (params?: {
+    updatedSince?: string;
+    cursor?: string;
+    limit?: number;
+    includeMasters?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.updatedSince) qs.set('updated_since', params.updatedSince);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.includeMasters !== undefined) {
+      qs.set('include_masters', params.includeMasters ? 'true' : 'false');
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<CatalogDeltaSyncPayload>(`/catalog/sync${suffix}`, {
+      timeoutMs: 30_000,
+    });
+  },
+
+  // Issue #22: Modul Barang Keluar (Goods Issue / Outbound Multi-Item)
+  getGoodsIssueSummary: () =>
+    fetchJson<GoodsIssueSummaryStats>('/goods-issues/summary'),
+
+  getGoodsIssues: (filters?: GoodsIssueListFilters) => {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.issueType && filters.issueType !== 'ALL') qs.set('issueType', filters.issueType);
+    if (filters?.search) qs.set('search', filters.search);
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) qs.set('offset', String(filters.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<GoodsIssueListResponse>(`/goods-issues${suffix}`);
+  },
+
+  getGoodsIssueById: (idOrCode: string) =>
+    fetchJson<GoodsIssueDetailPayload>(`/goods-issues/${encodeURIComponent(idOrCode)}`),
+
+  createGoodsIssue: (payload: CreateGoodsIssueRequest, idempotencyKey?: string) =>
+    fetchJson<GoodsIssueDetailPayload>('/goods-issues', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  voidGoodsIssue: (
+    idOrCode: string,
+    payload: { void_reason: string },
+    idempotencyKey?: string
+  ) =>
+    fetchJson<GoodsIssueDetailPayload>(`/goods-issues/${encodeURIComponent(idOrCode)}/void`, {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  // Issue #23: Pusat Stok Kosong/Kritis & Analisa Kecepatan Habis Produk
+  getStockAlerts: (filters?: {
+    severity?: string;
+    supplierId?: string;
+    search?: string;
+    targetCoverDays?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') qs.set('severity', filters.severity);
+    if (filters?.supplierId) qs.set('supplierId', filters.supplierId);
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.targetCoverDays) qs.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<StockAlertsResponse>(`/inventory-analytics/stock-alerts${suffix}`);
+  },
+
+  getVariantVelocityDetail: (
+    variantId: string,
+    params?: { days?: number; targetCoverDays?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.days) qs.set('days', String(params.days));
+    if (params?.targetCoverDays) qs.set('targetCoverDays', String(params.targetCoverDays));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<VariantVelocityDetailResponse>(
+      `/inventory-analytics/variants/${encodeURIComponent(variantId.trim())}${suffix}`
+    );
+  },
 };

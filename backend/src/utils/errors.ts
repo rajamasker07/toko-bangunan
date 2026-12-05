@@ -4,7 +4,8 @@ export class AppHttpError extends Error {
   constructor(
     public readonly statusCode: number,
     message: string,
-    public readonly code?: string
+    public readonly code?: string,
+    public readonly details?: unknown
   ) {
     super(message);
     this.name = 'AppHttpError';
@@ -31,6 +32,7 @@ export function sendErrorResponse(
       success: false,
       ...(error.code ? { code: error.code } : {}),
       message: error.message,
+      ...(error.details !== undefined ? { details: error.details } : {}),
     });
     return;
   }

@@ -71,6 +71,10 @@ export const StockMovementsView: React.FC = () => {
         return <span className="bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-400 px-2 py-0.5 rounded text-[10px] font-bold">Retur Keluar</span>;
       case 'VARIANT_MOVED':
         return <span className="bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-400 px-2 py-0.5 rounded text-[10px] font-bold">Pindah Produk</span>;
+      case 'GOODS_ISSUE_INTERNAL':
+        return <span className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 rounded text-[10px] font-bold">Keluar Internal / Sampel</span>;
+      case 'GOODS_ISSUE_VOID':
+        return <span className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 px-2 py-0.5 rounded text-[10px] font-bold">Batal Barang Keluar</span>;
       default:
         return <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[10px] font-bold">{type}</span>;
     }

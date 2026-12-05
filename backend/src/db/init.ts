@@ -402,6 +402,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_products_barcode_lower
         ON products (LOWER(BTRIM(barcode)))
         WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
+      CREATE INDEX IF NOT EXISTS idx_products_sku_lower
+        ON products (LOWER(BTRIM(sku)))
+        WHERE sku IS NOT NULL AND BTRIM(sku) <> '';
     `);
 
     // 3b. Migrasi skema lama: kolom teks `products.brand` -> relasi `products.brand_id`
@@ -472,6 +475,9 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_product_variants_barcode_lower
         ON product_variants (LOWER(BTRIM(barcode)))
         WHERE barcode IS NOT NULL AND BTRIM(barcode) <> '';
+      CREATE INDEX IF NOT EXISTS idx_product_variants_sku_lower
+        ON product_variants (LOWER(BTRIM(sku)))
+        WHERE sku IS NOT NULL AND BTRIM(sku) <> '';
     `);
 
     // 3e. Kolom reserved_stock jika belum ada
@@ -981,13 +987,23 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_reservation_pickups_date ON stock_reservation_pickups(picked_up_at DESC);
     `);
 
-    // 8d. Tambah kolom stock_reservation_pickups.user_id jika belum ada (kompatibel PostgreSQL 9.5)
+    // 8d. Tambah kolom stock_reservation_pickups.user_id, photo_url & signature_url jika belum ada (kompatibel PostgreSQL 9.5)
     if (!(await columnExists(client, 'stock_reservation_pickups', 'user_id'))) {
       await client.query(
         'ALTER TABLE stock_reservation_pickups ADD COLUMN user_id UUID REFERENCES users(id) ON DELETE SET NULL;'
       );
       await client.query(
         'CREATE INDEX IF NOT EXISTS idx_stock_reservation_pickups_user ON stock_reservation_pickups(user_id);'
+      );
+    }
+    if (!(await columnExists(client, 'stock_reservation_pickups', 'photo_url'))) {
+      await client.query(
+        'ALTER TABLE stock_reservation_pickups ADD COLUMN photo_url TEXT;'
+      );
+    }
+    if (!(await columnExists(client, 'stock_reservation_pickups', 'signature_url'))) {
+      await client.query(
+        'ALTER TABLE stock_reservation_pickups ADD COLUMN signature_url TEXT;'
       );
     }
 
@@ -1193,6 +1209,218 @@ export async function initializeDatabase() {
         'CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_location ON stock_opname_sessions(warehouse_location_id);'
       );
     }
+
+    // 8j. Push Notification Tokens, Preferences, Alert Logs & Multi-Operator Shift PIN (Issue #19)
+    if (!(await columnExists(client, 'users', 'quick_pin_hash'))) {
+      await client.query('ALTER TABLE users ADD COLUMN quick_pin_hash TEXT;');
+    }
+    if (!(await columnExists(client, 'users', 'quick_pin_updated_at'))) {
+      await client.query('ALTER TABLE users ADD COLUMN quick_pin_updated_at TIMESTAMPTZ;');
+    }
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_push_tokens (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expo_push_token VARCHAR(255) UNIQUE NOT NULL,
+        platform VARCHAR(20) NOT NULL,
+        device_name VARCHAR(120),
+        app_version VARCHAR(30),
+        is_active BOOLEAN DEFAULT TRUE NOT NULL,
+        last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        last_error TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_push_tokens_user ON user_push_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_push_tokens_active ON user_push_tokens(is_active);
+
+      CREATE TABLE IF NOT EXISTS user_notification_preferences (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        stock_out_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        stock_low_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        reservation_overdue_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        reservation_due_soon_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        opname_approval_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+        quiet_hours_start VARCHAR(5) DEFAULT '21:00',
+        quiet_hours_end VARCHAR(5) DEFAULT '07:00',
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS notification_logs (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category VARCHAR(40) NOT NULL,
+        dedupe_key VARCHAR(160) NOT NULL,
+        title VARCHAR(180) NOT NULL,
+        body TEXT NOT NULL,
+        deep_link VARCHAR(255),
+        payload JSONB DEFAULT '{}'::jsonb NOT NULL,
+        delivery_status VARCHAR(30) DEFAULT 'PENDING' NOT NULL,
+        expo_ticket_id VARCHAR(120),
+        error_message TEXT,
+        read_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_user_created
+        ON notification_logs(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_user_unread
+        ON notification_logs(user_id, read_at)
+        WHERE read_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_notification_logs_dedupe
+        ON notification_logs(user_id, dedupe_key, created_at DESC);
+    `);
+
+    // 8j. Media Uploads Registry (Penyimpanan Foto Bukti Muatan & Tanda Tangan Digital POD — Issue #17)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS media_uploads (
+        id UUID PRIMARY KEY,
+        purpose VARCHAR(40) NOT NULL,
+        original_filename VARCHAR(255),
+        storage_rel_path TEXT NOT NULL,
+        mime_type VARCHAR(60) NOT NULL,
+        size_bytes INT NOT NULL,
+        uploaded_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_media_uploads_purpose_date
+        ON media_uploads(purpose, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_uploads_uploader
+        ON media_uploads(uploaded_by_user_id);
+    `);
+
+    // 8k. Catalog Tombstones & Delta Sync Indexes (Mode Offline-First — Issue #20, kompatibel PostgreSQL 9.5+)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS catalog_tombstones (
+        id BIGSERIAL PRIMARY KEY,
+        entity_type VARCHAR(20) NOT NULL CHECK (entity_type IN ('product', 'variant')),
+        entity_id UUID NOT NULL,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_catalog_tombstones_deleted_at
+        ON catalog_tombstones (deleted_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_catalog_tombstones_entity
+        ON catalog_tombstones (entity_type, entity_id);
+
+      CREATE INDEX IF NOT EXISTS idx_products_updated_at
+        ON products (updated_at DESC, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_product_variants_updated_at
+        ON product_variants (updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_variant_units_updated_at
+        ON variant_units (updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_variant_locations_updated_at
+        ON variant_locations (updated_at DESC);
+
+      CREATE OR REPLACE FUNCTION record_catalog_tombstone()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        INSERT INTO catalog_tombstones (entity_type, entity_id, deleted_at)
+        VALUES (TG_ARGV[0], OLD.id, CURRENT_TIMESTAMP);
+        RETURN OLD;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS trg_products_catalog_tombstone ON products;
+      CREATE TRIGGER trg_products_catalog_tombstone
+        AFTER DELETE ON products
+        FOR EACH ROW
+        EXECUTE PROCEDURE record_catalog_tombstone('product');
+
+      DROP TRIGGER IF EXISTS trg_product_variants_catalog_tombstone ON product_variants;
+      CREATE TRIGGER trg_product_variants_catalog_tombstone
+        AFTER DELETE ON product_variants
+        FOR EACH ROW
+        EXECUTE PROCEDURE record_catalog_tombstone('variant');
+
+      CREATE OR REPLACE FUNCTION touch_parent_variant_updated_at()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        UPDATE product_variants SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.variant_id;
+        RETURN OLD;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS trg_variant_units_delete_touch ON variant_units;
+      CREATE TRIGGER trg_variant_units_delete_touch
+        AFTER DELETE ON variant_units
+        FOR EACH ROW
+        EXECUTE PROCEDURE touch_parent_variant_updated_at();
+
+      DROP TRIGGER IF EXISTS trg_variant_locations_delete_touch ON variant_locations;
+      CREATE TRIGGER trg_variant_locations_delete_touch
+        AFTER DELETE ON variant_locations
+        FOR EACH ROW
+        EXECUTE PROCEDURE touch_parent_variant_updated_at();
+    `);
+
+    // 8l. Goods Issues & Goods Issue Items (Modul Barang Keluar / Outbound Multi-Item — Issue #22)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS goods_issues (
+        id UUID PRIMARY KEY,
+        issue_code VARCHAR(40) UNIQUE NOT NULL,
+        issue_type VARCHAR(30) NOT NULL DEFAULT 'SALE_MANUAL',
+        status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED',
+        recipient_name VARCHAR(150),
+        manual_invoice_no VARCHAR(100),
+        vehicle_plate VARCHAR(40),
+        driver_name VARCHAR(100),
+        notes TEXT,
+        photo_url TEXT,
+        signature_url TEXT,
+        external_sale_id UUID,
+        external_delivery_id UUID,
+        issued_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        issued_by_name VARCHAR(100) NOT NULL DEFAULT 'Admin',
+        issued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        voided_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        voided_by_name VARCHAR(100),
+        voided_at TIMESTAMPTZ,
+        void_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_goods_issues_code_lower
+        ON goods_issues (LOWER(BTRIM(issue_code)));
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_status_issued
+        ON goods_issues (status, issued_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_type_issued
+        ON goods_issues (issue_type, issued_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issues_invoice_lower
+        ON goods_issues (LOWER(BTRIM(manual_invoice_no)))
+        WHERE manual_invoice_no IS NOT NULL AND BTRIM(manual_invoice_no) <> '';
+
+      CREATE TABLE IF NOT EXISTS goods_issue_items (
+        id UUID PRIMARY KEY,
+        goods_issue_id UUID NOT NULL REFERENCES goods_issues(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(12, 4) NOT NULL DEFAULT 1,
+        qty_input NUMERIC(12, 2) NOT NULL,
+        qty_base NUMERIC(12, 2) NOT NULL,
+        stock_before NUMERIC(12, 2) NOT NULL,
+        stock_after NUMERIC(12, 2) NOT NULL,
+        notes TEXT,
+        stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        void_stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_issue
+        ON goods_issue_items (goods_issue_id);
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_variant_created
+        ON goods_issue_items (variant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_goods_issue_items_void_movement
+        ON goods_issue_items (void_stock_movement_id)
+        WHERE void_stock_movement_id IS NOT NULL;
+    `);
+
+    // 8m. Composite Index untuk Analisa Stock Velocity, Durasi Stok Kosong & Tren Mutasi (Issue #23)
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_variant_type_created
+        ON stock_movements (variant_id, movement_type, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_created_type
+        ON stock_movements (created_at DESC, movement_type);
+    `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);

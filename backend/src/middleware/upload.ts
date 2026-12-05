@@ -1,5 +1,6 @@
 import path from 'node:path';
 import multer from 'multer';
+import { env } from '../config/env.js';
 import type { ImportFileFormat } from '../types/import.js';
 import { AppHttpError } from '../utils/errors.js';
 
@@ -150,5 +151,120 @@ export function detectAndValidateFileFormat(file: Express.Multer.File): ImportFi
     400,
     'Format file tidak didukung. Hanya file .xlsx dan .csv yang diizinkan.',
     'UNSUPPORTED_FILE_TYPE'
+  );
+}
+
+export const MAX_POD_IMAGE_SIZE_BYTES = env.uploads.maxImageSizeBytes;
+
+const ALLOWED_POD_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/octet-stream',
+]);
+
+const ALLOWED_POD_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '']);
+
+export interface DetectedImageFormat {
+  ext: '.jpg' | '.png' | '.webp';
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+export const podImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_POD_IMAGE_SIZE_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase().trim();
+
+    if (ext === '.svg' || mime.includes('svg') || mime.includes('html')) {
+      cb(
+        new AppHttpError(
+          400,
+          'Format SVG/HTML tidak diizinkan untuk bukti gambar. Gunakan foto JPEG, PNG, atau WebP.',
+          'UNSUPPORTED_IMAGE_FORMAT'
+        )
+      );
+      return;
+    }
+
+    if (ALLOWED_POD_IMAGE_EXTS.has(ext) && (!mime || ALLOWED_POD_IMAGE_MIMES.has(mime))) {
+      cb(null, true);
+      return;
+    }
+
+    cb(
+      new AppHttpError(
+        400,
+        'Format gambar tidak didukung. Hanya JPEG (.jpg/.jpeg), PNG (.png), dan WebP (.webp) yang diizinkan.',
+        'UNSUPPORTED_IMAGE_FORMAT'
+      )
+    );
+  },
+});
+
+function isJpegMagicBytes(buffer: Buffer): boolean {
+  return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+}
+
+function isPngMagicBytes(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  );
+}
+
+function isWebpMagicBytes(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  );
+}
+
+/**
+ * Validasi format gambar aktual berdasarkan signature byte (magic bytes) untuk mencegah spoofing file.
+ */
+export function detectAndValidateImageFormat(buffer: Buffer | undefined): DetectedImageFormat {
+  if (!buffer || buffer.length === 0) {
+    throw new AppHttpError(400, 'File gambar kosong (0 byte).', 'EMPTY_IMAGE_FILE');
+  }
+  if (buffer.length > MAX_POD_IMAGE_SIZE_BYTES) {
+    throw new AppHttpError(
+      413,
+      `Ukuran gambar melebihi batas maksimal ${Math.round(MAX_POD_IMAGE_SIZE_BYTES / (1024 * 1024))} MB.`,
+      'FILE_TOO_LARGE'
+    );
+  }
+  if (isJpegMagicBytes(buffer)) {
+    return { ext: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (isPngMagicBytes(buffer)) {
+    return { ext: '.png', mimeType: 'image/png' };
+  }
+  if (isWebpMagicBytes(buffer)) {
+    return { ext: '.webp', mimeType: 'image/webp' };
+  }
+  throw new AppHttpError(
+    400,
+    'Isi file bukan gambar JPEG, PNG, atau WebP yang valid.',
+    'UNSUPPORTED_IMAGE_FORMAT'
   );
 }

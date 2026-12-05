@@ -231,6 +231,34 @@ async function runTests() {
     assert.equal(latestPickup.items[0].qty_picked_up_base, 1.5, 'Alias legacy qty_picked_up tetap disimpan dengan key kanonik qty_picked_up_base');
     console.log('✅ 4. Kompatibilitas mundur alias qty_picked_up tetap normalisasi ke qty_picked_up_base');
 
+    // 6b. Test Issue #5: GET /api/reservations/:id dengan kode TTP-... non-UUID tidak crash 500
+    const nonUuidMock = createMockResponse();
+    await ReservationController.getById(
+      createMockRequest({
+        params: { id: res1.reservation_code },
+        user: mockUser,
+      }),
+      nonUuidMock.res
+    );
+    assert.equal(
+      nonUuidMock.state.statusCode,
+      400,
+      'GET /reservations/:id dengan kode TTP-... non-UUID wajib mengembalikan 400 (bukan 500)'
+    );
+    assert.equal(nonUuidMock.state.body?.code, 'INVALID_RESERVATION_ID');
+
+    const byCodeMock = createMockResponse();
+    await ReservationController.getByCode(
+      createMockRequest({
+        params: { code: res1.reservation_code },
+        user: mockUser,
+      }),
+      byCodeMock.res
+    );
+    assert.equal(byCodeMock.state.statusCode, 200);
+    assert.equal(byCodeMock.state.body?.data?.id, res1.id);
+    console.log('✅ 4b. Issue #5: GET /reservations/:id non-UUID mengembalikan 400 INVALID_RESERVATION_ID (by-code/:code -> 200)');
+
     // 7. Test closePartial mengisi user_id pada RESERVATION_RELEASE
     const closePartialMock = createMockResponse();
     await ReservationController.closePartial(

@@ -13,13 +13,16 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
-import { mobileApi } from '../../services/apiClient';
+import { useOfflineSync } from '../../context/OfflineSyncContext';
+import { isNetworkOfflineError, mobileApi } from '../../services/apiClient';
+import { extractConflictDetails } from '../../offline/syncEngine';
 import { QuantityStepper } from '../ui/QuantityStepper';
 import { FieldButton } from '../ui/FieldButton';
 import { formatQty, parseDecimal, roundQty } from '../../utils/decimal';
 import { triggerFieldFeedback } from '../../utils/feedback';
 import { MIN_TOUCH_SIZE, RADII } from '../../theme/tokens';
 import type {
+  RecordOpnameItemCountRequest,
   StockOpnameCountBreakdownItem,
   StockOpnameItem,
   StockOpnameSessionDetail,
@@ -28,10 +31,12 @@ import type {
 interface OpnameCountModalProps {
   visible: boolean;
   sessionId: string;
+  sessionCode?: string;
   item: StockOpnameItem | null;
   isBlindMasked: boolean;
   onClose: () => void;
   onSaved: (updated: StockOpnameSessionDetail) => void;
+  onQueuedOffline?: (variantId: string, countedQtyBase: number, breakdown: StockOpnameCountBreakdownItem[], locationNote: string | null, notes: string | null) => void;
 }
 
 const QUICK_COUNT_NOTES = [
@@ -44,12 +49,15 @@ const QUICK_COUNT_NOTES = [
 export const OpnameCountModal: React.FC<OpnameCountModalProps> = ({
   visible,
   sessionId,
+  sessionCode,
   item,
   isBlindMasked,
   onClose,
   onSaved,
+  onQueuedOffline,
 }) => {
   const { colors } = useAppTheme();
+  const { isOffline, enqueueOpnameRecordItem } = useOfflineSync();
 
   const sortedUnits = useMemo(
     () =>
@@ -135,19 +143,72 @@ export const OpnameCountModal: React.FC<OpnameCountModalProps> = ({
       return;
     }
 
+    const expectedBaseStock =
+      item.live_current_stock !== null && item.live_current_stock !== undefined
+        ? parseDecimal(item.live_current_stock, 0)
+        : item.system_stock_snapshot !== null && item.system_stock_snapshot !== undefined
+          ? parseDecimal(item.system_stock_snapshot, 0)
+          : undefined;
+
+    const breakdownPayload = useMixedMode ? mixedBreakdown : [];
+    const locVal = locationNote.trim() ? locationNote.trim() : null;
+    const noteVal = notes.trim() ? notes.trim() : null;
+
+    const reqPayload: RecordOpnameItemCountRequest = {
+      counted_qty_base: computedTotalBase,
+      count_breakdown: breakdownPayload,
+      location_note: locVal,
+      notes: noteVal,
+      ...(expectedBaseStock !== undefined ? { expected_previous_stock: expectedBaseStock } : {}),
+    };
+
+    const queueOfflineCount = async (conflict?: ReturnType<typeof extractConflictDetails>, errMsg?: string) => {
+      await enqueueOpnameRecordItem({
+        sessionId,
+        sessionCode: sessionCode || sessionId,
+        variantId: item.variant_id,
+        payload: reqPayload,
+        entityLabel: `${item.product_name} — ${item.variant_name}`,
+        summaryText: `Hitung Sesi ${sessionCode || ''}: ${formatQty(computedTotalBase)} ${baseUnitName}`.trim(),
+        localSnapshot: {
+          current_stock: expectedBaseStock,
+          base_unit_name: baseUnitName,
+          product_name: item.product_name,
+          variant_name: item.variant_name,
+          sku: item.variant_sku,
+          session_id: sessionId,
+          session_code: sessionCode || sessionId,
+        },
+        conflict: conflict ?? null,
+        lastError: errMsg ?? null,
+        lastErrorCode: conflict ? 'STOCK_OPNAME_CONFLICT' : null,
+      });
+      onQueuedOffline?.(item.variant_id, computedTotalBase, breakdownPayload, locVal, noteVal);
+      triggerFieldFeedback(conflict ? 'warning' : 'success');
+      onClose();
+    };
+
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const updated = await mobileApi.recordOpnameItemCount(sessionId, item.variant_id, {
-        counted_qty_base: computedTotalBase,
-        count_breakdown: useMixedMode ? mixedBreakdown : [],
-        location_note: locationNote.trim() ? locationNote.trim() : null,
-        notes: notes.trim() ? notes.trim() : null,
-      });
+      if (isOffline) {
+        await queueOfflineCount();
+        return;
+      }
+      const updated = await mobileApi.recordOpnameItemCount(sessionId, item.variant_id, reqPayload);
       triggerFieldFeedback('success');
       onSaved(updated);
       onClose();
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        await queueOfflineCount();
+        return;
+      }
+      const conflictDetails = extractConflictDetails(err);
+      if (conflictDetails) {
+        await queueOfflineCount(conflictDetails, err?.message);
+        return;
+      }
       triggerFieldFeedback('error');
       setErrorMsg(err?.message || 'Gagal menyimpan hasil hitung fisik.');
     } finally {

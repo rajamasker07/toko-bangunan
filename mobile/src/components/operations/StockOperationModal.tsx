@@ -14,8 +14,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useOfflineSync } from '../../context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../hooks/useWarehouseKeepAwake';
-import { mobileApi } from '../../services/apiClient';
+import { isNetworkOfflineError, mobileApi } from '../../services/apiClient';
+import { extractConflictDetails } from '../../offline/syncEngine';
+import { ConflictResolutionModal } from '../offline/ConflictResolutionModal';
 import { QuantityStepper } from '../ui/QuantityStepper';
 import { FieldButton } from '../ui/FieldButton';
 import { formatQty, parseDecimal, roundQty } from '../../utils/decimal';
@@ -24,13 +27,18 @@ import { generateIdempotencyKey } from '../../utils/idempotency';
 import { triggerFieldFeedback } from '../../utils/feedback';
 import { MIN_TOUCH_SIZE, RADII } from '../../theme/tokens';
 import type {
+  AdjustStockRequest,
   AdjustStockResponse,
+  CreateGoodsIssueRequest,
+  GoodsIssueDetailPayload,
+  GoodsIssueType,
   ManualStockActionType,
   StockAdjustmentMode,
+  SyncOutboxItem,
   VariantDetailPayload,
 } from '../../types';
 
-export type StockOperationTab = 'inbound' | 'opname' | 'issue';
+export type StockOperationTab = 'outbound' | 'inbound' | 'opname' | 'issue';
 
 interface StockOperationModalProps {
   visible: boolean;
@@ -38,7 +46,16 @@ interface StockOperationModalProps {
   variant: VariantDetailPayload;
   onClose: () => void;
   onSuccess?: (result: AdjustStockResponse) => void;
+  onOutboundSuccess?: (issue: GoodsIssueDetailPayload) => void;
+  onQueuedOffline?: (outboxItem: SyncOutboxItem) => void;
 }
+
+const OUTBOUND_TYPE_OPTIONS: Array<{ key: GoodsIssueType; label: string }> = [
+  { key: 'SALE_MANUAL', label: 'Penjualan Manual' },
+  { key: 'PROJECT_DELIVERY', label: 'Kirim Proyek' },
+  { key: 'INTERNAL_USE', label: 'Internal' },
+  { key: 'SAMPLE_PROMO', label: 'Sampel/Promo' },
+];
 
 type IssueSubAction = 'DAMAGED_EXPIRED' | 'RETURN_OUT' | 'RETURN_IN';
 
@@ -80,9 +97,14 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   variant,
   onClose,
   onSuccess,
+  onOutboundSuccess,
+  onQueuedOffline,
 }) => {
   const { colors } = useAppTheme();
+  const { isOffline, enqueueStockAdjust, enqueueGoodsIssueCreate, resolveConflict } =
+    useOfflineSync();
   const queryClient = useQueryClient();
+  const [conflictOutboxItem, setConflictOutboxItem] = useState<SyncOutboxItem | null>(null);
 
   useWarehouseKeepAwake('stock-operation-modal', visible);
 
@@ -105,6 +127,8 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   const reservedStock = parseDecimal(variant.reserved_stock, 0);
 
   const [activeTab, setActiveTab] = useState<StockOperationTab>(initialTab);
+  const [outboundType, setOutboundType] = useState<GoodsIssueType>('SALE_MANUAL');
+  const [recipientName, setRecipientName] = useState('');
   const [inboundUseMixed, setInboundUseMixed] = useState(false);
   const [selectedUnitId, setSelectedUnitId] = useState<string>(baseUnit?.id || '');
   const [singleQty, setSingleQty] = useState<number>(1);
@@ -122,6 +146,8 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   useEffect(() => {
     if (visible) {
       setActiveTab(initialTab);
+      setOutboundType('SALE_MANUAL');
+      setRecipientName('');
       setInboundUseMixed(false);
       setSelectedUnitId(baseUnit?.id || '');
       setSingleQty(initialTab === 'opname' ? currentStock : 1);
@@ -130,7 +156,9 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       setReferenceNo('');
       setErrorMsg(null);
 
-      if (initialTab === 'inbound') {
+      if (initialTab === 'outbound') {
+        setNotes('Barang keluar gudang');
+      } else if (initialTab === 'inbound') {
         setNotes('Penerimaan barang masuk dari supplier');
       } else if (initialTab === 'opname') {
         setNotes('Hasil stock opname lapangan');
@@ -139,7 +167,13 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       }
 
       idempotencyKeyRef.current = generateIdempotencyKey(
-        initialTab === 'inbound' ? 'restock' : initialTab === 'opname' ? 'opname' : 'adjust'
+        initialTab === 'outbound'
+          ? 'outbound'
+          : initialTab === 'inbound'
+            ? 'restock'
+            : initialTab === 'opname'
+              ? 'opname'
+              : 'adjust'
       );
       lastFingerprintRef.current = '';
     }
@@ -149,7 +183,11 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
     triggerFieldFeedback('tap');
     setActiveTab(nextTab);
     setErrorMsg(null);
-    if (nextTab === 'inbound') {
+    if (nextTab === 'outbound') {
+      setInboundUseMixed(false);
+      setSingleQty(1);
+      setNotes('Barang keluar gudang');
+    } else if (nextTab === 'inbound') {
       setInboundUseMixed(false);
       setSingleQty(1);
       setNotes('Penerimaan barang masuk dari supplier');
@@ -183,6 +221,15 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
     projectedStock: number;
     deltaStock: number;
   }>(() => {
+    if (activeTab === 'outbound') {
+      const next = roundQty(currentStock - baseAmount);
+      return {
+        adjustmentMode: 'SUBTRACT',
+        movementType: 'SALE_DEDUCT',
+        projectedStock: next,
+        deltaStock: roundQty(-baseAmount),
+      };
+    }
     if (activeTab === 'inbound') {
       const next = roundQty(currentStock + baseAmount);
       return {
@@ -260,19 +307,120 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
     }
 
     const finalNotes = buildFinalNotes();
-    if (!finalNotes) {
+    if (!finalNotes && activeTab !== 'outbound') {
       setErrorMsg('Catatan alasan penyesuaian stok wajib diisi.');
       await triggerFieldFeedback('warning');
       return;
     }
 
-    const payload = {
+    // Issue #22: Alur Barang Keluar Cepat (membuat dokumen resmi OUT-... + dukung antrean offline FIFO)
+    if (activeTab === 'outbound') {
+      const chosenUnit =
+        sortedUnits.find((u) => u.id === selectedUnitId) || baseUnit;
+      const unitName = chosenUnit?.unit_name || baseUnitName;
+      const convFactor = parseDecimal(chosenUnit?.conversion_factor, 1);
+      const outPayload: CreateGoodsIssueRequest = {
+        issue_type: outboundType,
+        recipient_name: recipientName.trim() || undefined,
+        manual_invoice_no: referenceNo.trim() || undefined,
+        notes: finalNotes || undefined,
+        items: [
+          {
+            variant_id: variant.id,
+            unit_name: unitName,
+            conversion_factor: convFactor,
+            qty_input: roundQty(singleQty),
+            qty_base: roundQty(baseAmount),
+          },
+        ],
+      };
+
+      const fp = JSON.stringify(outPayload);
+      if (lastFingerprintRef.current && lastFingerprintRef.current !== fp) {
+        idempotencyKeyRef.current = generateIdempotencyKey('outbound');
+      }
+      lastFingerprintRef.current = fp;
+
+      const entityLabel = `${variant.product.name} — ${variant.variant_name}`;
+      const summaryText = `Keluar -${formatQty(singleQty)} ${unitName} (${formatQty(baseAmount)} ${baseUnitName})`;
+
+      const queueOutboundOffline = async () => {
+        const queued = await enqueueGoodsIssueCreate({
+          payload: outPayload,
+          idempotencyKey: idempotencyKeyRef.current,
+          entityLabel,
+          summaryText,
+        });
+        await triggerFieldFeedback('success');
+        idempotencyKeyRef.current = generateIdempotencyKey('outbound');
+        lastFingerprintRef.current = '';
+        onQueuedOffline?.(queued);
+        onClose();
+      };
+
+      setSubmitting(true);
+      try {
+        if (isOffline) {
+          await queueOutboundOffline();
+          return;
+        }
+        const createdIssue = await mobileApi.createGoodsIssue(outPayload, idempotencyKeyRef.current);
+        await triggerFieldFeedback('success');
+        idempotencyKeyRef.current = generateIdempotencyKey('outbound');
+        lastFingerprintRef.current = '';
+
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['variant-detail', variant.id] }),
+          queryClient.invalidateQueries({ queryKey: ['variant-movements', variant.id] }),
+          queryClient.invalidateQueries({ queryKey: ['catalog-products'] }),
+          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+          queryClient.invalidateQueries({ queryKey: ['stock-movements'] }),
+          queryClient.invalidateQueries({ queryKey: ['goods-issues-list'] }),
+          queryClient.invalidateQueries({ queryKey: ['goods-issues-summary'] }),
+        ]);
+
+        onOutboundSuccess?.(createdIssue);
+        onClose();
+      } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+          await queueOutboundOffline();
+          return;
+        }
+        await triggerFieldFeedback('error');
+        setErrorMsg(err?.message || 'Gagal mencatat barang keluar. Silakan coba lagi.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const payload: AdjustStockRequest = {
       variant_id: variant.id,
       adjustment_mode: adjustmentMode,
       amount: baseAmount,
       movement_type: movementType,
       reference_no: referenceNo.trim() || undefined,
       notes: finalNotes,
+      // Issue #20: sertakan expected_previous_stock pada mode opname (SET) agar
+      // tidak menimpa transaksi kasir secara diam-diam jika stok server berubah
+      ...(adjustmentMode === 'SET' ? { expected_previous_stock: currentStock } : {}),
+    };
+
+    const entityLabel = `${variant.product.name} — ${variant.variant_name}`;
+    const summaryText =
+      adjustmentMode === 'SET'
+        ? `Opname: ${formatQty(currentStock)} → ${formatQty(baseAmount)} ${baseUnitName}`
+        : adjustmentMode === 'ADD'
+          ? `+${formatQty(baseAmount)} ${baseUnitName} (${movementType})`
+          : `-${formatQty(baseAmount)} ${baseUnitName} (${movementType})`;
+
+    const localSnapshot = {
+      current_stock: currentStock,
+      reserved_stock: reservedStock,
+      base_unit_name: baseUnitName,
+      product_name: variant.product.name,
+      variant_name: variant.variant_name,
+      sku: variant.sku,
     };
 
     // Jika payload berubah dibanding percobaan sebelumnya, rotasi Idempotency-Key baru;
@@ -285,8 +433,30 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
     }
     lastFingerprintRef.current = fingerprint;
 
+    const queueToOutbox = async () => {
+      const queued = await enqueueStockAdjust({
+        payload,
+        idempotencyKey: idempotencyKeyRef.current,
+        entityLabel,
+        summaryText,
+        localSnapshot,
+      });
+      await triggerFieldFeedback('success');
+      idempotencyKeyRef.current = generateIdempotencyKey(
+        activeTab === 'inbound' ? 'restock' : activeTab === 'opname' ? 'opname' : 'adjust'
+      );
+      lastFingerprintRef.current = '';
+      onQueuedOffline?.(queued);
+      onClose();
+    };
+
     setSubmitting(true);
     try {
+      if (isOffline) {
+        await queueToOutbox();
+        return;
+      }
+
       const res = await mobileApi.adjustStock(payload, idempotencyKeyRef.current);
       await triggerFieldFeedback('success');
 
@@ -307,6 +477,28 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       onSuccess?.(res);
       onClose();
     } catch (err: any) {
+      if (isNetworkOfflineError(err)) {
+        await queueToOutbox();
+        return;
+      }
+
+      const conflictDetails = extractConflictDetails(err);
+      if (conflictDetails) {
+        const conflictItem = await enqueueStockAdjust({
+          payload,
+          idempotencyKey: idempotencyKeyRef.current,
+          entityLabel,
+          summaryText,
+          localSnapshot,
+          conflict: conflictDetails,
+          lastError: err?.message || 'Konflik stok opname terdeteksi.',
+          lastErrorCode: 'STOCK_OPNAME_CONFLICT',
+        });
+        await triggerFieldFeedback('warning');
+        setConflictOutboxItem(conflictItem);
+        return;
+      }
+
       await triggerFieldFeedback('error');
       setErrorMsg(err?.message || 'Gagal menyimpan penyesuaian stok. Anda dapat mencoba kirim ulang.');
     } finally {
@@ -368,9 +560,10 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
           >
             {(
               [
-                { key: 'inbound', label: 'Terima Barang', icon: 'arrow-down-circle-outline' },
-                { key: 'opname', label: 'Opname Cepat', icon: 'clipboard-outline' },
-                { key: 'issue', label: 'Rusak / Retur', icon: 'warning-outline' },
+                { key: 'outbound', label: 'Keluar', icon: 'exit-outline' },
+                { key: 'inbound', label: 'Masuk', icon: 'arrow-down-circle-outline' },
+                { key: 'opname', label: 'Opname', icon: 'clipboard-outline' },
+                { key: 'issue', label: 'Rusak/Retur', icon: 'warning-outline' },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.key;
@@ -410,6 +603,74 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
+            {/* Outbound Type & Recipient Selector (Issue #22) */}
+            {activeTab === 'outbound' ? (
+              <View
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Text style={[styles.sectionLabel, { color: colors.text }]}>
+                  Tujuan Barang Keluar
+                </Text>
+                <View style={styles.chipWrap}>
+                  {OUTBOUND_TYPE_OPTIONS.map((opt) => {
+                    const active = outboundType === opt.key;
+                    return (
+                      <Pressable
+                        key={opt.key}
+                        onPress={() => {
+                          triggerFieldFeedback('tap');
+                          setOutboundType(opt.key);
+                        }}
+                        style={[
+                          styles.choiceChip,
+                          {
+                            backgroundColor: active ? colors.primary : colors.surfaceAlt,
+                            borderColor: active ? colors.primary : colors.borderStrong,
+                            borderWidth: colors.borderWidth,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.choiceChipText,
+                            { color: active ? colors.primaryText : colors.text },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.sectionLabel, { color: colors.text, marginTop: 8 }]}>
+                  Pembeli / Penerima / Proyek (Opsional)
+                </Text>
+                <TextInput
+                  value={recipientName}
+                  onChangeText={setRecipientName}
+                  placeholder="Contoh: Bpk. Budi / Proyek Jalan Raya"
+                  placeholderTextColor={colors.textMuted}
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: colors.surfaceAlt,
+                      borderColor: colors.borderStrong,
+                      borderWidth: colors.borderWidth,
+                      color: colors.text,
+                    },
+                  ]}
+                />
+              </View>
+            ) : null}
+
             {/* Issue Sub-Action Selector */}
             {activeTab === 'issue' ? (
               <View
@@ -770,16 +1031,18 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
           >
             <FieldButton
               label={
-                activeTab === 'inbound'
-                  ? `Simpan Terima Barang (+${formatQty(baseAmount)} ${baseUnitName})`
-                  : activeTab === 'opname'
-                    ? `Simpan Opname (${formatQty(projectedStock)} ${baseUnitName})`
-                    : `Simpan Laporan (${formatQty(baseAmount)} ${baseUnitName})`
+                activeTab === 'outbound'
+                  ? `Simpan Barang Keluar (-${formatQty(baseAmount)} ${baseUnitName})`
+                  : activeTab === 'inbound'
+                    ? `Simpan Terima Barang (+${formatQty(baseAmount)} ${baseUnitName})`
+                    : activeTab === 'opname'
+                      ? `Simpan Opname (${formatQty(projectedStock)} ${baseUnitName})`
+                      : `Simpan Laporan (${formatQty(baseAmount)} ${baseUnitName})`
               }
               variant={
                 activeTab === 'inbound'
                   ? 'success'
-                  : activeTab === 'issue' && adjustmentMode === 'SUBTRACT'
+                  : activeTab === 'outbound' || (activeTab === 'issue' && adjustmentMode === 'SUBTRACT')
                     ? 'danger'
                     : 'primary'
               }
@@ -791,6 +1054,20 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
+
+      <ConflictResolutionModal
+        visible={Boolean(conflictOutboxItem)}
+        item={conflictOutboxItem}
+        onClose={() => {
+          setConflictOutboxItem(null);
+          onClose();
+        }}
+        onResolve={async (outboxId, strategy, opts) => {
+          await resolveConflict(outboxId, strategy, opts);
+          setConflictOutboxItem(null);
+          onClose();
+        }}
+      />
     </Modal>
   );
 };

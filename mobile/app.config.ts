@@ -52,6 +52,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       infoPlist: {
         NSFaceIDUsageDescription:
           'Digunakan untuk membuka kunci cepat aplikasi UD Sahabat Gudang tanpa mengetik ulang kata sandi.',
+        NSAppTransportSecurity: {
+          NSAllowsLocalNetworking: allowCleartext,
+        },
       },
     },
     android: {
@@ -68,6 +71,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'android.permission.USE_FINGERPRINT',
         'android.permission.VIBRATE',
         'android.permission.WAKE_LOCK',
+        'android.permission.POST_NOTIFICATIONS',
       ],
       intentFilters: [
         {
@@ -76,8 +80,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           data: [
             { scheme: 'udsahabat', host: 'v' },
             { scheme: 'udsahabat', host: 'r' },
+            { scheme: 'udsahabat', host: 'l' },
             { scheme: 'bangunjaya', host: 'v' },
             { scheme: 'bangunjaya', host: 'r' },
+            { scheme: 'bangunjaya', host: 'l' },
           ],
           category: ['BROWSABLE', 'DEFAULT'],
         },
@@ -100,6 +106,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       'expo-secure-store',
+      'expo-sqlite',
       [
         'expo-local-authentication',
         {
@@ -117,12 +124,29 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       [
+        'expo-image-picker',
+        {
+          photosPermission:
+            'Izinkan UD Sahabat Gudang mengakses galeri foto untuk melampirkan foto bukti muatan barang.',
+          cameraPermission:
+            'Izinkan UD Sahabat Gudang mengakses kamera untuk mengambil foto bukti muatan barang.',
+        },
+      ],
+      [
         'expo-audio',
         {
           microphonePermission: false,
           recordAudioAndroid: false,
           enableBackgroundPlayback: false,
           enableBackgroundRecording: false,
+        },
+      ],
+      [
+        'expo-notifications',
+        {
+          icon: './assets/icon.png',
+          color: '#d97706',
+          defaultChannel: 'warehouse-alerts',
         },
       ],
       [
@@ -143,6 +167,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appCommit: meta.commit,
       defaultApiUrl: process.env.EXPO_PUBLIC_API_URL || '',
       allowCleartext,
+      ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
+        ? { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } }
+        : {}),
     },
   };
 };
