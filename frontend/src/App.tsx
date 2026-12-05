@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { HardHat, Loader2, RefreshCw, LogOut, WifiOff, Sparkles, X } from 'lucide-react';
+import { ChevronRight, HardHat, Home, Loader2, RefreshCw, LogOut, WifiOff, Sparkles, X } from 'lucide-react';
 import { api } from './services/api';
+import { getActiveBreadcrumb } from './config/navigation';
 import { CLIENT_VERSION_INFO, subscribeServerVersionMismatch } from './utils/version';
 import {
   Product,
@@ -17,6 +18,7 @@ import {
 } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
+import { QuickMenuSwitcherModal } from './components/QuickMenuSwitcherModal';
 import { DashboardView } from './components/DashboardView';
 import { StockReservationView } from './components/StockReservationView';
 import { ProductListView } from './components/ProductListView';
@@ -65,6 +67,7 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
+  const [isQuickSwitcherOpen, setIsQuickSwitcherOpen] = useState<boolean>(false);
   const [detectedServerVersion, setDetectedServerVersion] = useState<string | null>(null);
   const [dismissedServerVersion, setDismissedServerVersion] = useState<string | null>(null);
 
@@ -161,9 +164,14 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Keyboard shortcut Ctrl+B or Cmd+B to toggle sidebar
+  // Keyboard shortcuts: Ctrl+B (toggle sidebar) & Ctrl+K (quick menu switcher)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickSwitcherOpen((prev) => !prev);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
         if (tag !== 'input' && tag !== 'textarea') {
@@ -800,6 +808,7 @@ export const App: React.FC = () => {
         onNavigateToLowStock={() => handleTabChange('inventory-analytics')}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={toggleSidebar}
+        onOpenQuickSwitcher={() => setIsQuickSwitcherOpen(true)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onNavigateToUsers={() => handleTabChange('users')}
       />
@@ -823,6 +832,38 @@ export const App: React.FC = () => {
 
         {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 min-h-0">
+          {/* Contextual Breadcrumb (Issue #26) */}
+          {activeTab !== 'dashboard' && (() => {
+            const crumb = getActiveBreadcrumb(activeTab, can);
+            return (
+              <nav
+                aria-label="Breadcrumb"
+                className="mb-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('dashboard')}
+                  className="inline-flex items-center gap-1 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors"
+                >
+                  <Home className="w-3.5 h-3.5" />
+                  <span>Dashboard</span>
+                </button>
+                {crumb.groupLabel && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                      {crumb.groupLabel}
+                    </span>
+                  </>
+                )}
+                <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {crumb.itemLabel}
+                </span>
+              </nav>
+            );
+          })()}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               summary={summary}
@@ -1235,6 +1276,25 @@ export const App: React.FC = () => {
           showToast={showToast}
         />
       )}
+
+      {/* Quick Menu Switcher Modal (Ctrl+K — Issue #26) */}
+      <QuickMenuSwitcherModal
+        isOpen={isQuickSwitcherOpen}
+        onClose={() => setIsQuickSwitcherOpen(false)}
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+          handleTabChange(tab);
+        }}
+        counts={{
+          lowStockCount: summary?.low_stock_count || 0,
+          alertCount:
+            (reservationAlerts?.overdue_count || 0) + (reservationAlerts?.due_soon_count || 0),
+          criticalMarginCount: summary?.critical_margin_count || 0,
+          activeReceiptCount: goodsReceiptSummary?.active_count || 0,
+          pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
+        }}
+      />
     </div>
   );
 };
