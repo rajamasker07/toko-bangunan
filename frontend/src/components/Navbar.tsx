@@ -13,6 +13,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   ShieldCheck,
   Sun,
   Users,
@@ -23,6 +24,7 @@ interface NavbarProps {
   onNavigateToLowStock: () => void;
   isSidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
+  onOpenQuickSwitcher?: () => void;
   onOpenProfileModal: () => void;
   onNavigateToUsers?: () => void;
 }
@@ -32,6 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNavigateToLowStock,
   isSidebarCollapsed = false,
   onToggleSidebar,
+  onOpenQuickSwitcher,
   onOpenProfileModal,
   onNavigateToUsers,
 }) => {
@@ -107,6 +110,23 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       <div className="flex items-center gap-2.5 sm:gap-3">
+        {/* Quick Menu Switcher Trigger (Ctrl+K) */}
+        {onOpenQuickSwitcher && (
+          <button
+            type="button"
+            onClick={onOpenQuickSwitcher}
+            className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400 hover:border-amber-400 dark:hover:border-amber-500/60 hover:text-slate-800 dark:hover:text-slate-200 transition-all shadow-xs"
+            title="Cari & Lompat ke Menu (Ctrl+K)"
+            aria-label="Cari Menu Cepat"
+          >
+            <Search className="w-4 h-4 text-slate-400" />
+            <span className="hidden md:inline font-medium">Cari menu...</span>
+            <kbd className="hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
+
         {/* Low Stock Alert Button */}
         {lowStockCount > 0 && (
           <button
