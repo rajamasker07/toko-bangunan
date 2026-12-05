@@ -1,6 +1,6 @@
 # Toko Bangunan - Frontend Web Application
 
-Aplikasi Frontend Modern dan Intuitif untuk **Sistem Manajemen Inventaris & POS Toko Bahan Bangunan (BangunJaya POS)**. Dibangun menggunakan **React 18**, **TypeScript**, **Vite**, dan **Tailwind CSS**.
+Aplikasi Frontend Modern dan Intuitif untuk **Sahabat Admin — Sistem Manajemen Stok & Operasional Toko Bahan Bangunan**. Dibangun menggunakan **React 18**, **TypeScript**, **Vite**, dan **Tailwind CSS**.
 
 ---
 

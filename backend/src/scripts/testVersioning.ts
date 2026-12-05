@@ -75,6 +75,30 @@ function runTests() {
   }
   console.log(`   ✓ Simulasi rilis patch -> v${expectedNextPatch} valid & bebas efek samping.`);
 
+  console.log('4. Cek konsistensi branding "Sahabat Admin" & bebas badge versi hardcoded di UI Frontend...');
+  const uiFilesToCheck = [
+    'frontend/src/components/Navbar.tsx',
+    'frontend/src/components/LoginView.tsx',
+    'frontend/src/components/Sidebar.tsx',
+    'frontend/index.html',
+  ];
+  for (const rel of uiFilesToCheck) {
+    const content = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    if (/v1\.0\s*Pro/i.test(content)) {
+      throw new Error(`Ditemukan badge versi hardcoded "v1.0 Pro" di ${rel}!`);
+    }
+    if (/BangunJaya POS/i.test(content)) {
+      throw new Error(`Ditemukan nama lama "BangunJaya POS" di ${rel}!`);
+    }
+  }
+  for (const rel of ['frontend/src/components/Navbar.tsx', 'frontend/src/components/LoginView.tsx']) {
+    const content = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    if (!content.includes('CLIENT_VERSION_INFO') || !content.includes('APP_BRAND')) {
+      throw new Error(`${rel} wajib menggunakan CLIENT_VERSION_INFO dan APP_BRAND!`);
+    }
+  }
+  console.log('   ✓ Seluruh komponen UI menggunakan APP_BRAND ("Sahabat Admin") & CLIENT_VERSION_INFO dinamis.');
+
   console.log('\n✅ Semua pengujian App Versioning LULUS!');
 }
 

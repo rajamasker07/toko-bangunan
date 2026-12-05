@@ -1,3 +1,4 @@
+import { APP_BRAND } from '../config/branding';
 import {
   AuthMePayload,
   AuthSessionPayload,
@@ -1095,17 +1096,17 @@ export const api = {
     format: ExportFileFormat = 'xlsx'
   ) => {
     const { blob, filename } = await fetchBlob(`/export/${entity}?format=${format}`);
-    triggerBrowserBlobDownload(blob, `bangunjaya-export-${entity}.${format}`, filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-export-${entity}.${format}`, filename);
   },
 
   downloadFullWorkbook: async (format: 'xlsx' | 'json' = 'xlsx') => {
     const { blob, filename } = await fetchBlob(`/export/full-workbook?format=${format}`);
-    triggerBrowserBlobDownload(blob, `bangunjaya-full-backup.${format}`, filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-full-backup.${format}`, filename);
   },
 
   downloadDatabaseSql: async () => {
     const { blob, filename } = await fetchBlob('/export/database/sql');
-    triggerBrowserBlobDownload(blob, 'bangunjaya-database-dump.sql', filename);
+    triggerBrowserBlobDownload(blob, `${APP_BRAND.exportPrefix}-database-dump.sql`, filename);
   },
 
   restoreDatabase: async (file: File) => {

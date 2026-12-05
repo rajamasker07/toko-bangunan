@@ -137,7 +137,8 @@ function computeClientRelevanceScore(p: Product, rawQuery: string): number {
   return score;
 }
 
-const CATALOG_FILTER_STORAGE_KEY = 'bangunjaya_catalog_filter_state';
+const CATALOG_FILTER_STORAGE_KEY = 'sahabat_admin_catalog_filter_state';
+const LEGACY_CATALOG_FILTER_STORAGE_KEY = 'bangunjaya_catalog_filter_state';
 
 interface CatalogFilterState {
   search: string;
@@ -152,7 +153,9 @@ interface CatalogFilterState {
 
 function getStoredFilterState(): Partial<CatalogFilterState> {
   try {
-    const raw = sessionStorage.getItem(CATALOG_FILTER_STORAGE_KEY);
+    const raw =
+      sessionStorage.getItem(CATALOG_FILTER_STORAGE_KEY) ??
+      sessionStorage.getItem(LEGACY_CATALOG_FILTER_STORAGE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
     // ignore
