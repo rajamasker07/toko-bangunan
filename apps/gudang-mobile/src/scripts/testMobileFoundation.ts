@@ -62,6 +62,19 @@ import {
 } from '../utils/podImageCompressor';
 import { encodeStrokesToPngDataUri } from '../utils/signaturePngEncoder';
 import { hasExpoNativeModule } from '../utils/optionalNative';
+import { appUpdateCacheStore } from '../storage/preferences';
+import {
+  buildCachedApkFilename,
+  compareSemver,
+  computeVersionCode,
+  evaluateReleasesForUpdate,
+  extractSha256Digest,
+  formatFileSizeLabel,
+  parseReleaseDirective,
+  parseSemver,
+  selectBestApkAsset,
+  type GitHubReleaseRaw,
+} from '../utils/appUpdater';
 import type {
   CatalogProductItem,
   CategoryTreeNode,
@@ -729,7 +742,132 @@ async function runTests() {
   );
   console.log('   ✓ Kompresi foto POD, resolver URL media, encoder PNG murni & PDF opsional akurat.');
 
-  console.log('\n✅ Semua pengujian Mobile Expo (Issue #12, #13, #14, #15, #16, #17, #18 & #19) LULUS 100%!');
+  // 19. Uji Sistem In-App APK Updater Berbasis GitHub Releases
+  console.log('19. Menguji evaluator GitHub Releases In-App APK Updater (SemVer, ABI, SHA-256 & Force Update)...');
+  assert.deepEqual(parseSemver('v1.3.0'), {
+    major: 1,
+    minor: 3,
+    patch: 0,
+    prerelease: null,
+    normalized: '1.3.0',
+  });
+  assert.equal(compareSemver('1.4.0', '1.3.9'), 1);
+  assert.equal(compareSemver('v1.3.0', '1.3.0'), 0);
+  assert.equal(compareSemver('1.3.0-beta.1', '1.3.0'), -1);
+  assert.equal(computeVersionCode('1.3.0'), 10300);
+  assert.equal(computeVersionCode('2.12.5'), 21205);
+
+  const parsedDir = parseReleaseDirective(
+    '<!-- app-update: {"forceUpdate":true,"minSupportedVersion":"1.3.5"} -->\n\n### Fitur Baru\n- Scanner lebih cepat'
+  );
+  assert.equal(parsedDir.directive.forceUpdate, true);
+  assert.equal(parsedDir.directive.minSupportedVersion, '1.3.5');
+  assert.equal(parsedDir.cleanChangelog.includes('app-update'), false);
+  assert.ok(parsedDir.cleanChangelog.includes('Scanner lebih cepat'));
+
+  const sampleHash = 'a'.repeat(64);
+  assert.equal(extractSha256Digest(`sha256:${sampleHash}`), sampleHash);
+  assert.equal(
+    extractSha256Digest(null, `**SHA-256:**\n\`${sampleHash}  ud-sahabat-v1.4.0.apk\``, 'ud-sahabat-v1.4.0.apk'),
+    sampleHash
+  );
+
+  const selectedArm64 = selectBestApkAsset(
+    [
+      {
+        id: 101,
+        name: 'ud-sahabat-v1.4.0-armeabi-v7a.apk',
+        size: 30_000_000,
+        browser_download_url: 'https://example.com/v7a.apk',
+      },
+      {
+        id: 102,
+        name: 'ud-sahabat-v1.4.0-arm64-v8a.apk',
+        size: 35_000_000,
+        browser_download_url: 'https://example.com/arm64.apk',
+        digest: `sha256:${sampleHash}`,
+      },
+      {
+        id: 103,
+        name: 'ud-sahabat-v1.4.0-universal.apk',
+        size: 55_000_000,
+        browser_download_url: 'https://example.com/universal.apk',
+      },
+    ],
+    ['arm64 v8', 'armeabi-v7a']
+  );
+  assert.ok(selectedArm64);
+  assert.equal(selectedArm64.id, 102);
+  assert.equal(selectedArm64.matchedAbi, 'arm64-v8a');
+  assert.equal(selectedArm64.sha256, sampleHash);
+
+  const mockReleases: GitHubReleaseRaw[] = [
+    {
+      id: 4,
+      tag_name: 'v1.5.0-rc.1',
+      prerelease: true,
+      body: 'Prerelease diabaikan secara default',
+      assets: [{ id: 40, name: 'app.apk', size: 1000, browser_download_url: 'https://example.com/rc.apk' }],
+    },
+    {
+      id: 3,
+      tag_name: 'v1.4.2',
+      name: 'UD Sahabat Gudang v1.4.2',
+      body: '### Perbaikan Bug\n- Optimasi kamera barcode',
+      assets: [
+        {
+          id: 30,
+          name: 'ud-sahabat-gudang-v1.4.2.apk',
+          size: 44_040_192,
+          browser_download_url: 'https://example.com/1.4.2.apk',
+          digest: `sha256:${sampleHash}`,
+        },
+      ],
+    },
+    {
+      id: 2,
+      tag_name: 'v1.4.0',
+      name: 'UD Sahabat Gudang v1.4.0',
+      body: '<!-- app-update: {"forceUpdate":true,"minSupportedVersion":"1.4.0"} -->\n- Migrasi skema API',
+      assets: [
+        {
+          id: 20,
+          name: 'ud-sahabat-gudang-v1.4.0.apk',
+          size: 43_000_000,
+          browser_download_url: 'https://example.com/1.4.0.apk',
+        },
+      ],
+    },
+  ];
+
+  // Pengguna di v1.3.0 melompat langsung ke v1.4.2 -> tetap terdeteksi Force Update karena v1.4.0 wajib!
+  const evalFrom130 = evaluateReleasesForUpdate(mockReleases, '1.3.0');
+  assert.equal(evalFrom130.hasUpdate, true);
+  assert.equal(evalFrom130.latestVersion, '1.4.2');
+  assert.equal(evalFrom130.update?.isForceUpdate, true);
+  assert.equal(evalFrom130.update?.minSupportedVersion, '1.4.0');
+
+  // Pengguna di v1.4.0 ke v1.4.2 -> update opsional biasa (bukan Force Update)
+  const evalFrom140 = evaluateReleasesForUpdate(mockReleases, '1.4.0');
+  assert.equal(evalFrom140.hasUpdate, true);
+  assert.equal(evalFrom140.update?.isForceUpdate, false);
+
+  // Pengguna sudah di v1.4.2 -> sudah paling mutakhir
+  const evalUpToDate = evaluateReleasesForUpdate(mockReleases, '1.4.2');
+  assert.equal(evalUpToDate.hasUpdate, false);
+  assert.equal(evalUpToDate.update, null);
+
+  // Uji penyimpanan snooze & format ukuran berkas
+  appUpdateCacheStore.snoozeVersion('1.4.2', 60_000);
+  assert.equal(appUpdateCacheStore.isVersionSnoozed('1.4.2'), true);
+  assert.equal(appUpdateCacheStore.isVersionSnoozed('1.4.3'), false);
+  appUpdateCacheStore.clearSnooze();
+  assert.equal(appUpdateCacheStore.isVersionSnoozed('1.4.2'), false);
+  assert.equal(formatFileSizeLabel(44_040_192), '42.0 MB');
+  assert.equal(buildCachedApkFilename('1.4.2', 'arm64-v8a'), 'ud-sahabat-gudang-v1.4.2-arm64-v8a.apk');
+  console.log('   ✓ Evaluator GitHub Releases, seleksi ABI, SHA-256, & proteksi Force Update lintas versi akurat.');
+
+  console.log('\n✅ Semua pengujian Mobile Expo (termasuk In-App APK Updater) LULUS 100%!');
 }
 
 runTests().catch((err) => {

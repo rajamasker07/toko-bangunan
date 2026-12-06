@@ -18,12 +18,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
+import { useAppUpdate } from '../../src/context/AppUpdateContext';
 import { preferencesStore, type ThemeMode } from '../../src/storage/preferences';
 import { getLatestServerVersion, getServerOrigin, mobileApi } from '../../src/services/apiClient';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { PinKeypad } from '../../src/components/ui/PinKeypad';
 import { SwitchOperatorModal } from '../../src/components/operations/SwitchOperatorModal';
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
+import { formatFileSizeLabel } from '../../src/utils/appUpdater';
 import { PIN_LENGTH } from '../../src/utils/quickPin';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 
@@ -63,6 +65,14 @@ export default function SettingsScreen() {
     syncNow,
     syncCatalog,
   } = useOfflineSync();
+  const {
+    githubRepo,
+    availableUpdate,
+    lastCheckedAt,
+    isChecking: isCheckingUpdate,
+    checkForUpdate,
+    openUpdateModal,
+  } = useAppUpdate();
 
   // Issue #19: Preferensi Push Notification & Status Shift PIN Server
   const { data: notifPrefs, refetch: refetchNotifPrefs } = useQuery({
@@ -266,11 +276,64 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleCheckAppUpdate = async () => {
+    const outcome = await checkForUpdate({ manual: true });
+    if (outcome.status === 'up_to_date') {
+      await triggerFieldFeedback('success');
+      Alert.alert(
+        'Aplikasi Sudah Terbaru',
+        `UD Sahabat Gudang v${outcome.currentVersion} adalah versi rilis terbaru dari ${outcome.githubRepo}.`
+      );
+    } else if (outcome.status === 'error') {
+      Alert.alert('Gagal Memeriksa Pembaruan', outcome.message);
+    }
+  };
+
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: colors.bg }]}
       contentContainerStyle={styles.content}
     >
+      {availableUpdate ? (
+        <Pressable
+          onPress={openUpdateModal}
+          style={[
+            styles.card,
+            {
+              backgroundColor: availableUpdate.isForceUpdate
+                ? colors.dangerSoft
+                : colors.primarySoft,
+              borderColor: availableUpdate.isForceUpdate
+                ? colors.dangerBorder
+                : colors.primaryBorder,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.rowBetween}>
+            <View style={styles.rowMeta}>
+              <Text
+                style={[
+                  styles.sectionTitle,
+                  { color: availableUpdate.isForceUpdate ? colors.danger : colors.primary },
+                ]}
+              >
+                Pembaruan Tersedia: v{availableUpdate.latestVersion}
+              </Text>
+              <Text style={[styles.rowSub, { color: colors.textSecondary }]}>
+                Ukuran {formatFileSizeLabel(availableUpdate.apk.sizeBytes)} • Ketuk untuk melihat
+                catatan rilis dan memasang langsung.
+              </Text>
+            </View>
+            <Ionicons
+              name="cloud-download"
+              size={24}
+              color={availableUpdate.isForceUpdate ? colors.danger : colors.primary}
+            />
+          </View>
+        </Pressable>
+      ) : null}
+
       {/* Mode Offline & Cermin Katalog Lokal (SQLite + FIFO Outbox — Issue #20) */}
       <View
         style={[
@@ -876,6 +939,58 @@ export default function SettingsScreen() {
         {serverInfoText ? (
           <Text style={[styles.rowSub, { color: colors.textSecondary }]}>{serverInfoText}</Text>
         ) : null}
+
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+        <View style={styles.rowBetween}>
+          <View style={styles.rowMeta}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>
+              Pembaruan Internal (GitHub Releases)
+            </Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+              Sumber: {githubRepo}
+              {lastCheckedAt
+                ? ` • Dicek ${new Date(lastCheckedAt).toLocaleTimeString('id-ID', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : ''}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.btnRow}>
+          <FieldButton
+            label={availableUpdate ? `Lihat Update v${availableUpdate.latestVersion}` : 'Cek Pembaruan'}
+            variant={availableUpdate ? 'primary' : 'outline'}
+            compact
+            style={styles.flex}
+            loading={isCheckingUpdate}
+            onPress={() => {
+              if (availableUpdate) {
+                openUpdateModal();
+              } else {
+                void handleCheckAppUpdate();
+              }
+            }}
+            icon={
+              <Ionicons
+                name="refresh-outline"
+                size={18}
+                color={availableUpdate ? colors.primaryText : colors.text}
+              />
+            }
+          />
+          {availableUpdate ? (
+            <FieldButton
+              label="Cek Ulang"
+              variant="outline"
+              compact
+              loading={isCheckingUpdate}
+              onPress={() => void handleCheckAppUpdate()}
+            />
+          ) : null}
+        </View>
 
         <View style={[styles.divider, { backgroundColor: colors.border }]} />
         <Text style={[styles.versionLine, { color: colors.textMuted }]}>

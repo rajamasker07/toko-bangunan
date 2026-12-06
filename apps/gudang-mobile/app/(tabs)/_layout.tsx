@@ -2,9 +2,11 @@ import React from 'react';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useAppUpdate } from '../../src/context/AppUpdateContext';
 
 export default function TabsLayout() {
   const { colors } = useAppTheme();
+  const { availableUpdate } = useAppUpdate();
 
   return (
     <Tabs
@@ -69,6 +71,15 @@ export default function TabsLayout() {
         options={{
           title: 'Pengaturan',
           headerTitle: 'Keamanan & Ergonomi',
+          tabBarBadge: availableUpdate ? '!' : undefined,
+          tabBarBadgeStyle: availableUpdate
+            ? {
+                backgroundColor: availableUpdate.isForceUpdate ? colors.danger : colors.primary,
+                color: '#ffffff',
+                fontSize: 11,
+                fontWeight: '800',
+              }
+            : undefined,
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="settings-outline" size={size} color={typeof color === 'string' ? color : undefined} />
           ),

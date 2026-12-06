@@ -268,6 +268,11 @@ export const PREF_KEYS = {
   SOUND_ENABLED: 'pref_sound_enabled',
   HAPTICS_ENABLED: 'pref_haptics_enabled',
   KEEP_AWAKE_ENABLED: 'pref_keep_awake_enabled',
+  UPDATE_ETAG: 'pref_update_etag',
+  UPDATE_CACHED_RELEASES_JSON: 'pref_update_cached_releases_json',
+  UPDATE_LAST_CHECKED_AT: 'pref_update_last_checked_at',
+  UPDATE_DISMISSED_VERSION: 'pref_update_dismissed_version',
+  UPDATE_DISMISSED_UNTIL: 'pref_update_dismissed_until',
 } as const;
 
 export const DEFAULT_PREFERENCES: MobilePreferences = {
@@ -336,5 +341,57 @@ export const preferencesStore = {
 
   setKeepAwakeEnabled(enabled: boolean): void {
     getKVStore().set(PREF_KEYS.KEEP_AWAKE_ENABLED, enabled);
+  },
+};
+
+export const UPDATE_SNOOZE_DURATION_MS = 12 * 60 * 60 * 1000; // 12 jam
+
+export const appUpdateCacheStore = {
+  getEtag(): string | null {
+    return getKVStore().getString(PREF_KEYS.UPDATE_ETAG) ?? null;
+  },
+
+  getCachedReleasesJson(): string | null {
+    return getKVStore().getString(PREF_KEYS.UPDATE_CACHED_RELEASES_JSON) ?? null;
+  },
+
+  saveCachedReleases(etag: string | null, rawJson: string, checkedAtMs: number = Date.now()): void {
+    const kv = getKVStore();
+    if (etag) {
+      kv.set(PREF_KEYS.UPDATE_ETAG, etag);
+    } else {
+      kv.delete(PREF_KEYS.UPDATE_ETAG);
+    }
+    kv.set(PREF_KEYS.UPDATE_CACHED_RELEASES_JSON, rawJson);
+    kv.set(PREF_KEYS.UPDATE_LAST_CHECKED_AT, checkedAtMs);
+  },
+
+  setLastCheckedAt(checkedAtMs: number = Date.now()): void {
+    getKVStore().set(PREF_KEYS.UPDATE_LAST_CHECKED_AT, checkedAtMs);
+  },
+
+  getLastCheckedAt(): number | null {
+    const val = getKVStore().getNumber(PREF_KEYS.UPDATE_LAST_CHECKED_AT);
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
+  },
+
+  snoozeVersion(version: string, durationMs: number = UPDATE_SNOOZE_DURATION_MS): void {
+    const kv = getKVStore();
+    kv.set(PREF_KEYS.UPDATE_DISMISSED_VERSION, version.trim());
+    kv.set(PREF_KEYS.UPDATE_DISMISSED_UNTIL, Date.now() + Math.max(0, durationMs));
+  },
+
+  isVersionSnoozed(version: string, nowMs: number = Date.now()): boolean {
+    const kv = getKVStore();
+    const dismissedVer = kv.getString(PREF_KEYS.UPDATE_DISMISSED_VERSION);
+    const dismissedUntil = kv.getNumber(PREF_KEYS.UPDATE_DISMISSED_UNTIL);
+    if (!dismissedVer || !dismissedUntil) return false;
+    return dismissedVer === version.trim() && nowMs < dismissedUntil;
+  },
+
+  clearSnooze(): void {
+    const kv = getKVStore();
+    kv.delete(PREF_KEYS.UPDATE_DISMISSED_VERSION);
+    kv.delete(PREF_KEYS.UPDATE_DISMISSED_UNTIL);
   },
 };

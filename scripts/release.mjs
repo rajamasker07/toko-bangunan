@@ -76,7 +76,7 @@ function collectCommitsSince(lastTag) {
     .filter((item) => item && !item.subject.startsWith('chore(release):'));
 }
 
-function buildChangelogEntry(newVersion, releaseDate, commits) {
+function buildChangelogEntry(newVersion, releaseDate, commits, updateDirective = null) {
   const groups = {
     feat: [],
     fix: [],
@@ -97,6 +97,15 @@ function buildChangelogEntry(newVersion, releaseDate, commits) {
   }
 
   const lines = [`## [v${newVersion}] - ${releaseDate}`, ''];
+
+  if (updateDirective && (updateDirective.forceUpdate || updateDirective.minSupportedVersion)) {
+    const meta = {};
+    if (updateDirective.forceUpdate) meta.forceUpdate = true;
+    if (updateDirective.minSupportedVersion) {
+      meta.minSupportedVersion = updateDirective.minSupportedVersion;
+    }
+    lines.push(`<!-- app-update: ${JSON.stringify(meta)} -->`, '');
+  }
 
   if (groups.feat.length > 0) {
     lines.push('### Fitur Baru', ...groups.feat, '');
@@ -151,7 +160,31 @@ function main() {
   const dryRun = args.includes('--dry-run');
   const noGit = args.includes('--no-git');
   const allowDirty = args.includes('--allow-dirty');
-  const positional = args.filter((a) => !a.startsWith('--'));
+  const forceUpdate = args.includes('--force-update');
+
+  let minSupportedVersion = null;
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg.startsWith('--min-version=')) {
+      minSupportedVersion = arg.slice('--min-version='.length).trim().replace(/^v/i, '');
+    } else if (arg === '--min-version') {
+      const next = args[i + 1];
+      if (next && !next.startsWith('--')) {
+        minSupportedVersion = next.trim().replace(/^v/i, '');
+        i += 1;
+      }
+    } else if (!arg.startsWith('--')) {
+      positional.push(arg);
+    }
+  }
+
+  if (minSupportedVersion && !SEMVER_REGEX.test(minSupportedVersion)) {
+    throw new Error(
+      `Nilai --min-version tidak valid (harus format X.Y.Z): "${minSupportedVersion}"`
+    );
+  }
+
   const action = positional[0] || 'sync';
 
   const versionData = readJson(VERSION_JSON_PATH);
@@ -192,7 +225,11 @@ function main() {
   const today = new Date().toISOString().slice(0, 10);
   const lastTag = getLastGitTag();
   const commits = collectCommitsSince(lastTag);
-  const changelogEntry = buildChangelogEntry(nextVersion, today, commits);
+  const updateDirective =
+    forceUpdate || minSupportedVersion
+      ? { forceUpdate, minSupportedVersion }
+      : null;
+  const changelogEntry = buildChangelogEntry(nextVersion, today, commits, updateDirective);
 
   console.log(`=== Rilis Toko Bangunan: v${currentVersion} -> v${nextVersion} ===`);
   if (lastTag) {

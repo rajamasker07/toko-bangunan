@@ -24,6 +24,7 @@ import { NotificationController } from '../controllers/notificationController.js
 import { MediaController } from '../controllers/mediaController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
+import { AppUpdateController } from '../controllers/appUpdateController.js';
 import { getAppVersionInfo } from '../utils/version.js';
 import {
   requireAnyPermission,
@@ -46,6 +47,8 @@ const shiftPinRateLimiter = createLoginRateLimiter({
 router.get('/version', (_req, res) => {
   res.json({ success: true, data: getAppVersionInfo() });
 });
+router.get('/app-update/releases', AppUpdateController.listReleases);
+router.get('/app-update/assets/:assetId', AppUpdateController.downloadAsset);
 router.post('/auth/login', loginRateLimiter, AuthController.login);
 router.post('/auth/refresh', AuthController.refresh);
 // Penyajian file bukti POD (memvalidasi HMAC signed query ?exp=&sig= ATAU Bearer JWT di controller)

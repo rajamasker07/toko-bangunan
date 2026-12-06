@@ -75,7 +75,23 @@ function runTests() {
   if (afterDryRun.version !== versionFile.version) {
     throw new Error('Mode --dry-run tidak boleh memodifikasi version.json!');
   }
-  console.log(`   ✓ Simulasi rilis patch -> v${expectedNextPatch} valid & bebas efek samping.`);
+  const dryForceOutput = execSync(
+    'node scripts/release.mjs patch --force-update --min-version=1.3.0 --dry-run',
+    {
+      cwd: ROOT_DIR,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  ).toString();
+  if (
+    !dryForceOutput.includes('<!-- app-update:') ||
+    !dryForceOutput.includes('"forceUpdate":true') ||
+    !dryForceOutput.includes('"minSupportedVersion":"1.3.0"')
+  ) {
+    throw new Error(
+      `Output dry-run --force-update tidak menyertakan direktif app-update:\n${dryForceOutput}`
+    );
+  }
+  console.log(`   ✓ Simulasi rilis patch -> v${expectedNextPatch} & direktif Force Update valid.`);
 
   console.log('4. Cek konsistensi branding "Sahabat Admin" & bebas badge versi hardcoded di UI Frontend...');
   const uiFilesToCheck = [

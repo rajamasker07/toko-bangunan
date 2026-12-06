@@ -1,0 +1,197 @@
+name: Build & Publish Mobile APK Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag versi rilis (kosongkan untuk memakai versi dari version.json, mis. v1.3.1)'
+        required: false
+        type: string
+      force_update:
+        description: 'Tandai rilis ini sebagai Pembaruan Wajib (Force Update)?'
+        required: false
+        default: false
+        type: boolean
+      min_supported_version:
+        description: 'Versi minimum aplikasi yang masih diizinkan (opsional, mis. 1.3.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    name: Build Signed Android APK & Create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('apps/gudang-mobile/package.json', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve version & release notes
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_FORCE: ${{ inputs.force_update }}
+          INPUT_MIN_VER: ${{ inputs.min_supported_version }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const versionData = JSON.parse(fs.readFileSync('version.json', 'utf8'));
+          const refTag = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '';
+          const rawTag = (process.env.INPUT_TAG || refTag || `v${versionData.version}`).trim();
+          const cleanVer = rawTag.replace(/^v/i, '');
+          const tag = `v${cleanVer}`;
+          const apkName = `ud-sahabat-gudang-${tag}.apk`;
+
+          let notes = '';
+          if (fs.existsSync('CHANGELOG.md')) {
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const escapedVer = cleanVer.replace(/\./g, '\\.');
+            const sectionRegex = new RegExp(`## \\[v${escapedVer}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[v|$)`);
+            const match = sectionRegex.exec(changelog);
+            if (match && match[1].trim()) {
+              notes = match[1].trim();
+            }
+          }
+
+          if (!notes) {
+            notes = `- Rilis aplikasi mobile UD Sahabat Gudang ${tag}.`;
+          }
+
+          const forceInput = process.env.INPUT_FORCE === 'true';
+          const minVerInput = (process.env.INPUT_MIN_VER || '').trim().replace(/^v/i, '');
+          if ((forceInput || minVerInput) && !notes.includes('<!-- app-update:')) {
+            const directive = {};
+            if (forceInput) directive.forceUpdate = true;
+            if (minVerInput) directive.minSupportedVersion = minVerInput;
+            notes = `<!-- app-update: ${JSON.stringify(directive)} -->\n\n${notes}`;
+          }
+
+          fs.writeFileSync('/tmp/release-notes.md', notes + '\n', 'utf8');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${cleanVer}\napk_name=${apkName}\n`);
+          EOF
+
+      - name: Generate native Android project (Expo Prebuild)
+        working-directory: apps/gudang-mobile
+        env:
+          EXPO_PUBLIC_GITHUB_REPO: ${{ github.repository }}
+          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL || '' }}
+          EXPO_PUBLIC_ALLOW_CLEARTEXT: ${{ vars.EXPO_PUBLIC_ALLOW_CLEARTEXT || 'true' }}
+        run: npx expo prebuild --platform android --no-install --clean
+
+      - name: Configure Android Release Signing Keystore (if secrets provided)
+        id: keystore
+        working-directory: apps/gudang-mobile/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/release-upload.keystore
+            node - <<'EOF'
+            const fs = require('node:fs');
+            const gradlePath = 'app/build.gradle';
+            let gradle = fs.readFileSync(gradlePath, 'utf8');
+            const releaseSignBlock = `
+                release {
+                    storeFile file('release-upload.keystore')
+                    storePassword System.getenv('KEYSTORE_PASSWORD')
+                    keyAlias System.getenv('KEY_ALIAS')
+                    keyPassword System.getenv('KEY_PASSWORD')
+                }`;
+            gradle = gradle.replace(/signingConfigs\s*\{/, `signingConfigs {${releaseSignBlock}`);
+            gradle = gradle.replace(
+              /buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)signingConfig\s+signingConfigs\.debug/,
+              (full) => full.replace('signingConfig signingConfigs.debug', 'signingConfig signingConfigs.release')
+            );
+            fs.writeFileSync(gradlePath, gradle, 'utf8');
+            EOF
+            echo "signed_mode=release-keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 belum diatur di GitHub Secrets. APK akan ditandatangani dengan debug keystore bawaan. Pastikan menyetel ANDROID_KEYSTORE_BASE64 agar tanda tangan APK konsisten antar rilis!"
+            echo "signed_mode=debug-fallback" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Android Release APK
+        working-directory: apps/gudang-mobile/android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare APK artifact & append SHA-256 checksum
+        env:
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          APK_SRC=$(find apps/gudang-mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "File APK hasil build tidak ditemukan!"
+            exit 1
+          fi
+          cp "$APK_SRC" "/tmp/$APK_NAME"
+          SHA256=$(sha256sum "/tmp/$APK_NAME" | awk '{print $1}')
+          {
+            echo ""
+            echo "---"
+            echo "**SHA-256 Checksum:**"
+            echo "\`$SHA256  $APK_NAME\`"
+          } >> /tmp/release-notes.md
+
+      - name: Publish GitHub Release with APK Asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          APK_PATH: /tmp/${{ steps.meta.outputs.apk_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --title "UD Sahabat Gudang $TAG" \
+              --notes-file /tmp/release-notes.md
+          fi
