@@ -3,6 +3,11 @@
 Seluruh perubahan penting pada aplikasi **Toko Bangunan** dicatat dalam dokumen ini.
 Format mengacu pada Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [v1.3.2] - 2026-12-06
+
+### Perbaikan Bug
+- fix(ci): handle keystore decoding and gradle config in pure Node step (`15f0f1a`)
+- fix(ci): replace deprecated setup-android and migrate actions to Node 24 (`8982f1f`)
 ## [v1.3.1] - 2026-12-06
 
 ### Fitur Baru

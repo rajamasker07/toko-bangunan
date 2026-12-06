@@ -1,6 +1,6 @@
 {
   "name": "@sahabat/shared",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "description": "Pure domain types, RBAC catalog, decimal/unit math, and WhatsApp helpers shared across Sahabat apps",
   "type": "module",
