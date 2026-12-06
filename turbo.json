@@ -1,0 +1,56 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "ui": "tui",
+  "globalDependencies": ["version.json"],
+  "globalPassThroughEnv": [
+    "NODE_ENV",
+    "PORT",
+    "DATABASE_URL",
+    "PGHOST",
+    "PGPORT",
+    "PGUSER",
+    "PGPASSWORD",
+    "PGDATABASE",
+    "JWT_ACCESS_SECRET",
+    "CORS_ORIGIN",
+    "APP_VERSION",
+    "APP_COMMIT",
+    "EXPO_PUBLIC_API_URL",
+    "EXPO_PUBLIC_ALLOW_CLEARTEXT",
+    "EXPO_PUBLIC_EAS_PROJECT_ID",
+    "EXPO_BACKEND_PROXY_TARGET"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/version.json", "$TURBO_ROOT$/scripts/**"],
+      "outputs": []
+    },
+    "@sahabat/api#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/version.json",
+        "$TURBO_ROOT$/scripts/release.mjs",
+        "$TURBO_ROOT$/apps/admin-web/src/**",
+        "$TURBO_ROOT$/apps/admin-web/index.html",
+        "$TURBO_ROOT$/apps/gudang-mobile/package.json",
+        "$TURBO_ROOT$/packages/shared/package.json"
+      ],
+      "outputs": []
+    },
+    "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true
+    }
+  }
+}

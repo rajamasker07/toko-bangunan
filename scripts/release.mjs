@@ -10,9 +10,10 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const VERSION_JSON_PATH = path.join(ROOT_DIR, 'version.json');
 const ROOT_PKG_PATH = path.join(ROOT_DIR, 'package.json');
-const BACKEND_PKG_PATH = path.join(ROOT_DIR, 'backend', 'package.json');
-const FRONTEND_PKG_PATH = path.join(ROOT_DIR, 'frontend', 'package.json');
-const MOBILE_PKG_PATH = path.join(ROOT_DIR, 'mobile', 'package.json');
+const BACKEND_PKG_PATH = path.join(ROOT_DIR, 'apps', 'api', 'package.json');
+const FRONTEND_PKG_PATH = path.join(ROOT_DIR, 'apps', 'admin-web', 'package.json');
+const MOBILE_PKG_PATH = path.join(ROOT_DIR, 'apps', 'gudang-mobile', 'package.json');
+const SHARED_PKG_PATH = path.join(ROOT_DIR, 'packages', 'shared', 'package.json');
 const CHANGELOG_PATH = path.join(ROOT_DIR, 'CHANGELOG.md');
 
 const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -157,7 +158,13 @@ function main() {
   const currentVersion = versionData.version;
 
   if (action === 'sync') {
-    for (const pkgPath of [ROOT_PKG_PATH, BACKEND_PKG_PATH, FRONTEND_PKG_PATH, MOBILE_PKG_PATH]) {
+    for (const pkgPath of [
+      ROOT_PKG_PATH,
+      BACKEND_PKG_PATH,
+      FRONTEND_PKG_PATH,
+      MOBILE_PKG_PATH,
+      SHARED_PKG_PATH,
+    ]) {
       if (fs.existsSync(pkgPath)) {
         const pkg = readJson(pkgPath);
         pkg.version = currentVersion;
@@ -206,7 +213,13 @@ function main() {
   writeJson(VERSION_JSON_PATH, versionData);
 
   // 2. Sync package.json di seluruh workspace
-  for (const pkgPath of [ROOT_PKG_PATH, BACKEND_PKG_PATH, FRONTEND_PKG_PATH, MOBILE_PKG_PATH]) {
+  for (const pkgPath of [
+    ROOT_PKG_PATH,
+    BACKEND_PKG_PATH,
+    FRONTEND_PKG_PATH,
+    MOBILE_PKG_PATH,
+    SHARED_PKG_PATH,
+  ]) {
     if (fs.existsSync(pkgPath)) {
       const pkg = readJson(pkgPath);
       pkg.version = nextVersion;
@@ -222,9 +235,10 @@ function main() {
     const filesToStage = [
       'version.json',
       'package.json',
-      'backend/package.json',
-      'frontend/package.json',
-      ...(fs.existsSync(MOBILE_PKG_PATH) ? ['mobile/package.json'] : []),
+      'apps/api/package.json',
+      'apps/admin-web/package.json',
+      ...(fs.existsSync(MOBILE_PKG_PATH) ? ['apps/gudang-mobile/package.json'] : []),
+      ...(fs.existsSync(SHARED_PKG_PATH) ? ['packages/shared/package.json'] : []),
       'CHANGELOG.md',
     ].join(' ');
     execSync(`git add ${filesToStage}`, { cwd: ROOT_DIR, stdio: 'inherit' });

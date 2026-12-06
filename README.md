@@ -1,11 +1,12 @@
-# BangunJaya POS - Sistem Manajemen & Inventaris Toko Bahan Bangunan
+# Sahabat Admin & UD Sahabat Gudang — Monorepo Manajemen Toko Bahan Bangunan
 
-Proyek aplikasi terintegrasi untuk pengelolaan data produk, varian, satuan harga bertingkat, kategori hierarkis, dan audit log mutasi stok berbasis waktu (UUIDv7) pada toko bahan bangunan.
+Proyek aplikasi terintegrasi untuk pengelolaan data produk, varian, satuan harga bertingkat, kategori hierarkis, operasional gudang mobile, dan audit log mutasi stok berbasis waktu (UUIDv7) pada toko bahan bangunan.
 
-Proyek ini terpisah secara modular menjadi tiga sub-proyek terintegrasi:
-1. **`backend/`**: RESTful API berbasis **Node.js**, **Express.js**, **TypeScript**, dan **PostgreSQL**.
-2. **`frontend/`**: Antarmuka web kasir/admin responsif berbasis **React 18**, **TypeScript**, **Vite**, dan **Tailwind CSS** dengan dukungan penuh **Dark Mode & Light Mode**.
-3. **`mobile/`**: Aplikasi operasional gudang berbasis **Expo (React Native)** untuk pemindaian barcode/QR rak, penerimaan barang supplier, opname terstruktur, dan bukti serah terima (POD).
+Proyek ini menggunakan **pnpm Workspaces (`pnpm@10.34.9`) + Turborepo** dengan struktur monorepo:
+1. **`apps/api/` (`@sahabat/api`)**: RESTful API berbasis **Node.js**, **Express.js**, **TypeScript**, dan **PostgreSQL**.
+2. **`apps/admin-web/` (`@sahabat/admin-web`)**: Antarmuka web **Sahabat Admin** berbasis **React 19**, **TypeScript**, **Vite**, dan **Tailwind CSS** dengan dukungan penuh **Dark Mode & Light Mode**.
+3. **`apps/gudang-mobile/` (`@sahabat/gudang-mobile`)**: Aplikasi operasional gudang berbasis **Expo SDK 58 (React Native)** untuk pemindaian barcode/QR rak, penerimaan barang supplier, opname terstruktur, mode offline-first, dan bukti serah terima (POD).
+4. **`packages/shared/` (`@sahabat/shared`)**: Paket kontrak & utilitas murni bersama (RBAC catalog & hierarchy, decimal rounding 2 digit, formatter Rupiah/qty/stok, konversi multi-satuan, normalisasi & template pesan WhatsApp, validasi, serta DTO API).
 
 ---
 
@@ -25,44 +26,49 @@ Proyek ini terpisah secara modular menjadi tiga sub-proyek terintegrasi:
 ## ⚡ Cara Menjalankan Proyek (Quick Start)
 
 ### 1. Prasyarat
-- **Node.js** (v18 ke atas) dan **npm**
+- **Node.js** (v22 ke atas) dan **pnpm** (`corepack enable pnpm`)
 - **PostgreSQL Server** (aktif di port 5432)
 
-### 2. Jalankan Backend
+### 2. Instalasi Monorepo & Build Shared Contract
 ```bash
-cd backend
-cp .env.example .env
-# Pastikan JWT_ACCESS_SECRET di backend/.env diisi minimal 32 karakter (mis. `openssl rand -hex 32`)
+corepack enable pnpm
+pnpm install
+```
+
+### 3. Inisialisasi Database & Jalankan Semua Server Dev
+```bash
+cp apps/api/.env.example apps/api/.env
+# Pastikan JWT_ACCESS_SECRET di apps/api/.env diisi minimal 32 karakter (mis. `openssl rand -hex 32`)
 # agar sesi perangkat mobile tetap aktif saat server restart.
-npm install
+
 # Inisialisasi database & seed data sampel bahan bangunan
-npm run db:init
-npm run db:seed
-# Jalankan server API (port 5000)
-npm run dev
+pnpm --filter @sahabat/api db:init
+pnpm --filter @sahabat/api db:seed
+
+# Jalankan Backend API (5000) & Sahabat Admin Web (3000) secara paralel via Turborepo
+pnpm dev
 ```
 
-### 3. Jalankan Frontend Web
-Buka terminal baru:
-```bash
-cd frontend
-npm install
-# Jalankan frontend web (port 3000)
-npm run dev
-```
-
-Buka peramban di: **`http://localhost:3000`**
+Buka panel web admin di: **`http://localhost:3000`**
 
 ### 4. Jalankan Aplikasi Mobile Gudang (Expo & Akses LAN)
 ```bash
-cd mobile
-cp .env.example .env
-npm install
-npm run start
+cp apps/gudang-mobile/.env.example apps/gudang-mobile/.env
+pnpm dev:mobile
 ```
-- **Persistensi Sesi Mobile**: Pastikan `JWT_ACCESS_SECRET` (>= 32 karakter) diset tetap pada `backend/.env`.
-- **Akses HTTP LAN Android (API 28+)**: Pada pengembangan/jaringan LAN lokal (`http://192.168.x.x:5000`), biarkan `EXPO_PUBLIC_ALLOW_CLEARTEXT=true` di `mobile/.env` (mengaktifkan `android.usesCleartextTraffic: true` melalui `expo-build-properties`). Untuk build produksi berbasis HTTPS, set `EXPO_PUBLIC_ALLOW_CLEARTEXT=false`.
-- **Bypass Firewall Dev**: Saat menjalankan `expo start`, `mobile/metro.config.js` juga meneruskan trafik `/api/*` melalui port Metro (`:8081` -> `127.0.0.1:5000`) secara otomatis.
+- **Persistensi Sesi Mobile**: Pastikan `JWT_ACCESS_SECRET` (>= 32 karakter) diset tetap pada `apps/api/.env`.
+- **Akses HTTP LAN Android (API 28+)**: Pada pengembangan/jaringan LAN lokal (`http://192.168.x.x:5000`), biarkan `EXPO_PUBLIC_ALLOW_CLEARTEXT=true` di `apps/gudang-mobile/.env` (mengaktifkan `android.usesCleartextTraffic: true` melalui `expo-build-properties`). Untuk build produksi berbasis HTTPS, set `EXPO_PUBLIC_ALLOW_CLEARTEXT=false`.
+- **Bypass Firewall Dev**: Saat menjalankan `pnpm dev:mobile`, `apps/gudang-mobile/metro.config.js` juga meneruskan trafik `/api/*` melalui port Metro (`:8081` -> `127.0.0.1:5000`) secara otomatis.
+
+### 5. Build, Typecheck, Test & Deploy Standalone Production
+```bash
+pnpm build       # Build @sahabat/shared -> @sahabat/api + @sahabat/admin-web
+pnpm typecheck   # Typecheck seluruh workspace
+pnpm test        # Jalankan suite unit/contract test DB-free lintas workspace
+
+# Ekstrak bundle produksi API mandiri (tanpa symlink workspace)
+pnpm deploy:api /opt/sahabat-api && cp version.json /opt/sahabat-api/version.json
+```
 
 ---
 
@@ -70,5 +76,5 @@ npm run start
 
 Untuk dokumentasi teknis mendalam, silakan baca dokumentasi masing-masing sub-proyek:
 - 📗 [Panduan Tips & Trik Import Data Produk, Varian, dan Multi-Satuan](./docs/PANDUAN_TIPS_TRIK_IMPORT_PRODUK.md)
-- 📘 [Dokumentasi Lengkap Backend (API, Skema DB & SQL)](./backend/README.md)
-- 📙 [Dokumentasi Lengkap Frontend (Komponen, UX & State)](./frontend/README.md)
+- 📘 [Dokumentasi Lengkap Backend (API, Skema DB & SQL)](./apps/api/README.md)
+- 📙 [Dokumentasi Lengkap Frontend (Komponen, UX & State)](./apps/admin-web/README.md)
