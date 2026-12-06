@@ -147,10 +147,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf "%s" "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > app/release-upload.keystore
-            node - <<'EOF'
-            const fs = require('node:fs');
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const b64 = (process.env.KEYSTORE_BASE64 || '').replace(/\s+/g, '');
+          const storePass = process.env.KEYSTORE_PASSWORD || '';
+          const alias = process.env.KEY_ALIAS || '';
+          const keyPass = process.env.KEY_PASSWORD || '';
+
+          if (b64 && storePass && alias && keyPass) {
+            const keystoreBuf = Buffer.from(b64, 'base64');
+            if (keystoreBuf.length < 100) {
+              throw new Error('ANDROID_KEYSTORE_BASE64 terlalu pendek atau tidak valid.');
+            }
+            fs.writeFileSync('app/release-upload.keystore', keystoreBuf);
+
             const gradlePath = 'app/build.gradle';
             let gradle = fs.readFileSync(gradlePath, 'utf8');
             const releaseSignBlock = `
@@ -169,12 +179,13 @@ jobs:
               throw new Error('Gagal mengonfigurasi signingConfigs.release pada buildTypes.release di app/build.gradle');
             }
             fs.writeFileSync(gradlePath, gradle, 'utf8');
-            EOF
-            echo "signed_mode=release-keystore" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 belum diatur di GitHub Secrets. APK akan ditandatangani dengan debug keystore bawaan. Pastikan menyetel ANDROID_KEYSTORE_BASE64 agar tanda tangan APK konsisten antar rilis!"
-            echo "signed_mode=debug-fallback" >> "$GITHUB_OUTPUT"
-          fi
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signed_mode=release-keystore\n');
+            console.log('✓ Release signing keystore berhasil dikonfigurasi.');
+          } else {
+            console.log('::warning::Secret ANDROID_KEYSTORE_BASE64 belum lengkap di GitHub Secrets. APK memakai debug keystore bawaan.');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signed_mode=debug-fallback\n');
+          }
+          EOF
 
       - name: Build Android Release APK
         working-directory: apps/gudang-mobile/android
