@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import {
+  ALL_PERMISSIONS,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSION_CATALOG,
+  canApproveOpname,
+  canManageTargetRole,
+  getAssignableRoles,
+  getPermissionGroups,
+  hasPermission,
+  resolvePermissions,
+} from '../rbac.js';
+import { addQty, clampQty, parseDecimal, roundQty } from '../decimal.js';
+import {
+  formatDate,
+  formatQty,
+  formatRupiah,
+  formatSignedQtyChange,
+  formatStock,
+} from '../format.js';
+import {
+  calculateLogisticsEstimate,
+  convertFromUnit,
+  flattenCategoryTree,
+  sumMixedUnitQuantities,
+} from '../unitConversion.js';
+import {
+  buildGoodsReceiptRejectionWaMessage,
+  buildSupplierRestockOrderMessage,
+  buildWhatsAppUrl,
+  normalizeIndonesianPhoneToWa,
+  pickBestSalesPhone,
+} from '../whatsapp.js';
+import { brandKey, normalizeBrandName } from '../brand.js';
+import { validatePasswordStrength, validateUsernameFormat } from '../validation.js';
+
+function run(): void {
+  console.log('🧪 Menguji @sahabat/shared...');
+
+  // 1. RBAC catalog & permission semantics
+  assert.equal(ALL_PERMISSIONS.length, 27);
+  assert.equal(PERMISSION_CATALOG.length, 27);
+  assert.ok(ALL_PERMISSIONS.includes('logs:read'));
+  assert.ok(ALL_PERMISSIONS.includes('logs:manage'));
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.kasir.includes('reservations:cancel'));
+  assert.ok(getPermissionGroups().length >= 8);
+
+  // Strict mobile/backend semantics vs web fallbackOnEmpty
+  assert.equal(hasPermission([], 'owner', 'products:view_buy_price'), true);
+  assert.equal(hasPermission([], 'gudang', 'stock:adjust'), false);
+  assert.equal(hasPermission(undefined, 'kasir', 'products:read'), false);
+  assert.equal(
+    hasPermission(undefined, 'kasir', 'reservations:cancel', { fallbackOnEmpty: true }),
+    true
+  );
+  assert.equal(
+    resolvePermissions([], 'kasir', { fallbackOnEmpty: true }).includes('reservations:cancel'),
+    true
+  );
+
+  // Hierarchy & opname approval
+  assert.equal(canManageTargetRole('admin', 'gudang'), true);
+  assert.equal(canManageTargetRole('admin', 'owner'), false);
+  assert.deepEqual(getAssignableRoles('admin'), ['gudang', 'kasir']);
+  assert.equal(canApproveOpname(['stock:adjust'], 'admin'), true);
+  assert.equal(canApproveOpname(['stock:adjust'], 'gudang'), false);
+  assert.equal(canApproveOpname(['stock:adjust', 'master:write'], 'supervisor'), true);
+
+  // 2. Decimal & formatting
+  assert.equal(roundQty(0.1 + 0.2), 0.3);
+  assert.equal(Object.is(roundQty(-0.0001), 0), true);
+  assert.equal(parseDecimal('12,25'), 12.25);
+  assert.equal(addQty(1.15, 2.85), 4);
+  assert.equal(clampQty(150, 0, 100), 100);
+  assert.equal(formatQty(12.5), '12,5');
+  assert.equal(formatStock(12.5), '12.50');
+  assert.equal(formatSignedQtyChange(12.5), '+12,5');
+  assert.equal(formatSignedQtyChange(-4), '-4');
+  assert.equal(formatSignedQtyChange(0), '0');
+  assert.equal(formatRupiah('62000'), 'Rp 62.000');
+  assert.equal(formatDate('invalid-date'), '-');
+
+  // 3. Multi-unit & logistics
+  const units = [
+    { id: 'u1', unit_name: 'Batang', conversion_factor: 1, is_base_unit: true, sell_price: 50000 },
+    { id: 'u2', unit_name: 'Ikat', conversion_factor: 10, is_base_unit: false, sell_price: 490000 },
+  ];
+  const conv = convertFromUnit(3, 'u2', units);
+  assert.equal(conv.baseQty, 30);
+  const mixed = sumMixedUnitQuantities({ u1: 4, u2: 3 }, units);
+  assert.equal(mixed.baseQty, 34);
+  assert.equal(mixed.rows[1].breakdownLabel, '3 Ikat + 4 Batang');
+  const logistics = calculateLogisticsEstimate(30, { weight: 40 });
+  assert.equal(logistics.totalWeightKg, 1200);
+  assert.equal(logistics.vehicle?.tier, 'engkel');
+  assert.equal(
+    flattenCategoryTree([{ id: 'c1', name: 'Semen', children: [{ id: 'c2', name: '40kg', parent_id: 'c1' }] }]).length,
+    2
+  );
+
+  // 4. WhatsApp & brand & validation
+  assert.equal(normalizeIndonesianPhoneToWa('0812-3456-7890'), '6281234567890');
+  const picked = pickBestSalesPhone({
+    phones: [
+      { number: '08111111111', label: 'Telp' },
+      { number: '08122222222', label: 'WhatsApp', is_primary: true },
+    ],
+  });
+  assert.equal(picked?.number, '08122222222');
+  assert.ok(buildWhatsAppUrl('081234567890', 'Halo')?.startsWith('https://wa.me/6281234567890?text='));
+  assert.ok(
+    buildSupplierRestockOrderMessage({
+      supplierName: 'PT Semen',
+      items: [{ productName: 'Semen', variantName: '40kg', qty: 10, baseUnit: 'Sak' }],
+    }).includes('*10 Sak*')
+  );
+  const rejNoSupplier = buildGoodsReceiptRejectionWaMessage({
+    salesName: 'Pak Agus',
+    receiptCode: 'GR-1',
+    rejectedItems: [{ productName: 'Semen', variantName: '40kg', qtyRejected: '2', unitName: 'Sak' }],
+  });
+  assert.ok(rejNoSupplier.includes('Halo Pak Agus'));
+  const rejWithSupplier = buildGoodsReceiptRejectionWaMessage({
+    supplierName: 'PT Jaya',
+    receiptCode: 'GR-2',
+    rejectedItems: [{ productName: 'Besi', variantName: '10mm', qtyRejected: '3', unitName: 'Batang' }],
+  });
+  assert.ok(rejWithSupplier.includes('Halo tim PT Jaya'));
+
+  assert.equal(normalizeBrandName('  Tiga   Roda '), 'Tiga Roda');
+  assert.equal(brandKey('Tiga-Roda.'), 'tigaroda');
+  assert.equal(validatePasswordStrength('Sahabat123'), null);
+  assert.notEqual(validatePasswordStrength('short'), null);
+  assert.equal(validateUsernameFormat('staf.gudang_01'), null);
+
+  console.log('✅ Semua unit test @sahabat/shared LULUS!');
+}
+
+run();
