@@ -3,6 +3,11 @@
 Seluruh perubahan penting pada aplikasi **Toko Bangunan** dicatat dalam dokumen ini.
 Format mengacu pada Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [v1.3.1] - 2026-12-06
+
+### Fitur Baru
+- feat(mobile): add GitHub Releases in-app APK updater (`07cb190`)
+- feat(monorepo): migrate to pnpm + turborepo workspace with @sahabat/shared (#27) (`1227792`)
 ## [v1.3.0] - 2026-12-05
 
 ### Fitur Baru
