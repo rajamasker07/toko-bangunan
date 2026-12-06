@@ -27,34 +27,51 @@ jobs:
   build-and-release-apk:
     name: Build Signed Android APK & Create GitHub Release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'pnpm'
 
       - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK & Accept Licenses
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Direktori Android SDK tidak ditemukan di $SDK_ROOT"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Binary sdkmanager tidak ditemukan di $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+
+      - name: Cache Gradle & CMake build artifacts
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -117,9 +134,11 @@ jobs:
           EXPO_PUBLIC_GITHUB_REPO: ${{ github.repository }}
           EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL || '' }}
           EXPO_PUBLIC_ALLOW_CLEARTEXT: ${{ vars.EXPO_PUBLIC_ALLOW_CLEARTEXT || 'true' }}
-        run: npx expo prebuild --platform android --no-install --clean
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
 
-      - name: Configure Android Release Signing Keystore (if secrets provided)
+      - name: Configure Android Release Signing Keystore
         id: keystore
         working-directory: apps/gudang-mobile/android
         env:
@@ -129,7 +148,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > app/release-upload.keystore
+            printf "%s" "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > app/release-upload.keystore
             node - <<'EOF'
             const fs = require('node:fs');
             const gradlePath = 'app/build.gradle';
@@ -141,11 +160,14 @@ jobs:
                     keyAlias System.getenv('KEY_ALIAS')
                     keyPassword System.getenv('KEY_PASSWORD')
                 }`;
-            gradle = gradle.replace(/signingConfigs\s*\{/, `signingConfigs {${releaseSignBlock}`);
             gradle = gradle.replace(
-              /buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)signingConfig\s+signingConfigs\.debug/,
-              (full) => full.replace('signingConfig signingConfigs.debug', 'signingConfig signingConfigs.release')
+              /(buildTypes\s*\{[\s\S]*?\brelease\s*\{[^}]*?)signingConfig\s+signingConfigs\.debug/,
+              '$1signingConfig signingConfigs.release'
             );
+            gradle = gradle.replace(/signingConfigs\s*\{/, `signingConfigs {${releaseSignBlock}`);
+            if (!/buildTypes\s*\{[\s\S]*?\brelease\s*\{[^}]*?signingConfig\s+signingConfigs\.release/.test(gradle)) {
+              throw new Error('Gagal mengonfigurasi signingConfigs.release pada buildTypes.release di app/build.gradle');
+            }
             fs.writeFileSync(gradlePath, gradle, 'utf8');
             EOF
             echo "signed_mode=release-keystore" >> "$GITHUB_OUTPUT"
@@ -160,7 +182,11 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          ./gradlew assembleRelease \
+            --no-daemon \
+            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86_64 \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
       - name: Prepare APK artifact & append SHA-256 checksum
         env:
