@@ -1,0 +1,21 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+onlyBuiltDependencies:
+  - esbuild
+  - protobufjs
+  - sharp
+
+ignoredBuiltDependencies:
+  - onnxruntime-node
+
+catalog:
+  react: "19.3.0"
+  react-dom: "19.3.0"
+  "@types/react": "~19.3.0"
+  "@types/react-dom": "~19.3.0"
+  typescript: "~6.0.3"
+  zod: "^3.24.2"
+  tsx: "^4.19.3"
+  "@types/node": "^22.13.10"
