@@ -24,6 +24,7 @@ import { NotificationController } from '../controllers/notificationController.js
 import { MediaController } from '../controllers/mediaController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
+import { StorageSiteController } from '../controllers/storageSiteController.js';
 import { getAppVersionInfo } from '../utils/version.js';
 import {
   requireAnyPermission,
@@ -146,6 +147,39 @@ router.post(
   requireAnyPermission('master:write', 'products:create'),
   UnitController.create
 );
+
+// Master Titik Lokasi Penyimpanan (Toko Utama & Multi-Gudang — Issue #28)
+router.get(
+  '/sites',
+  requireAnyPermission(
+    'master:read',
+    'stock:read',
+    'products:read',
+    'orders:read',
+    'transfers:create',
+    'transfers:receive'
+  ),
+  StorageSiteController.list
+);
+router.get(
+  '/sites/:id',
+  requireAnyPermission(
+    'master:read',
+    'stock:read',
+    'products:read',
+    'orders:read',
+    'transfers:create',
+    'transfers:receive'
+  ),
+  StorageSiteController.getById
+);
+router.get(
+  '/sites/:id/stocks',
+  requireAnyPermission('stock:read', 'products:read', 'master:read'),
+  StorageSiteController.listStocks
+);
+router.post('/sites', requirePermission('master:write'), StorageSiteController.create);
+router.put('/sites/:id', requirePermission('master:write'), StorageSiteController.update);
 
 // Categories
 router.get('/categories', requirePermission('master:read'), CategoryController.list);

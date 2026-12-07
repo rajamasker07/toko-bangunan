@@ -941,4 +941,9 @@ export type {
   DailyStockFlowPoint,
   VariantVelocityItem,
   VariantVelocityDetailResponse,
+  StorageSiteType,
+  StorageSite,
+  SiteVariantStock,
+  CreateStorageSiteRequest,
+  UpdateStorageSiteRequest,
 } from '@sahabat/shared/types';

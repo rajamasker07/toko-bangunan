@@ -122,6 +122,14 @@ export const ROLE_META: Record<string, RoleMetadata> = {
     badgeClass: BADGE_COLOR_STYLES.emerald.badgeClass,
     dotClass: BADGE_COLOR_STYLES.emerald.dotClass,
   },
+  pelayanan: {
+    label: 'Pelayanan / Pramuniaga',
+    shortLabel: 'Pelayanan',
+    description:
+      'Mencatat nota pesanan pelanggan, memeriksa ketersediaan stok per lokasi, dan menyiapkan barang kecil tanpa akses HPP/kas.',
+    badgeClass: BADGE_COLOR_STYLES.cyan.badgeClass,
+    dotClass: BADGE_COLOR_STYLES.cyan.dotClass,
+  },
 };
 
 /** Helper to get role presentation metadata with dynamic colors and fallback. */
