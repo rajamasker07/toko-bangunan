@@ -13,6 +13,7 @@ export class ReservationController {
   static async list(req: Request, res: Response) {
     try {
       const status = req.query.status as string;
+      const siteId = (req.query.siteId ?? req.query.site_id) as string | undefined;
       const search = req.query.search as string;
       const deadlineStatus = req.query.deadlineStatus as 'all' | 'overdue' | 'due_soon' | 'on_track';
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
@@ -20,6 +21,7 @@ export class ReservationController {
 
       const result = await ReservationService.getReservations({
         status,
+        siteId,
         search,
         deadlineStatus,
         limit,
@@ -81,6 +83,7 @@ export class ReservationController {
   static async create(req: Request, res: Response) {
     try {
       const {
+        site_id,
         customer_name,
         customer_phone,
         customer_address,
@@ -100,6 +103,7 @@ export class ReservationController {
       const actor = resolveAuthenticatedActor(req);
 
       const result = await ReservationService.createReservation({
+        site_id,
         customer_name,
         customer_phone,
         customer_address,
@@ -117,6 +121,10 @@ export class ReservationController {
         message: `Reservasi berhasil dibuat dengan kode ${result?.reservation_code}`
       });
     } catch (error: any) {
+      if (error instanceof AppHttpError) {
+        sendErrorResponse(res, error);
+        return;
+      }
       res.status(400).json({ success: false, message: error.message });
     }
   }

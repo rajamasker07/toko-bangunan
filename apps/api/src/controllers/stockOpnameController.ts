@@ -46,9 +46,11 @@ export class StockOpnameController {
   static async list(req: Request, res: Response) {
     try {
       const { status, scopeType, categoryId, search, limit, offset } = req.query;
+      const siteId = req.query.siteId ?? req.query.site_id;
       const data = await StockOpnameService.listSessions(
         {
           status: typeof status === 'string' ? status : undefined,
+          siteId: typeof siteId === 'string' ? siteId : undefined,
           scopeType: typeof scopeType === 'string' ? scopeType : undefined,
           categoryId: typeof categoryId === 'string' ? categoryId : undefined,
           search: typeof search === 'string' ? search : undefined,

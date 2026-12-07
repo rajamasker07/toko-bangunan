@@ -11,6 +11,7 @@ import {
 } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
 import { MediaService } from './mediaService.js';
+import { SiteStockService, validateOptionalSiteIdentifier } from './siteStockService.js';
 
 export interface CreateReservationItemDto {
   product_id?: string;
@@ -22,6 +23,7 @@ export interface CreateReservationItemDto {
 }
 
 export interface CreateReservationDto {
+  site_id?: string | null;
   customer_name: string;
   customer_phone?: string;
   customer_address?: string;
@@ -66,6 +68,7 @@ export interface ClosePartialReservationDto {
 
 export interface ReservationFilterOptions {
   status?: string;
+  siteId?: string;
   search?: string;
   deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
   limit?: number;
@@ -114,9 +117,13 @@ export class ReservationService {
       throw new Error('Daftar barang reservasi tidak boleh kosong');
     }
 
+    const requestedSiteId = validateOptionalSiteIdentifier(input.site_id);
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
 
       const reservationId = generateUUIDv7();
       let reservationCode = this.generateReservationCode();
@@ -131,15 +138,16 @@ export class ReservationService {
       const creator = (input.created_by || 'Admin').trim().slice(0, 100) || 'Admin';
       const actorUserId = input.user_id || null;
 
-      // 1. Insert reservation header
+      // 1. Insert reservation header (dengan site_id)
       await client.query(
         `INSERT INTO stock_reservations (
-          id, reservation_code, invoice_no, customer_name, customer_phone, customer_address,
+          id, reservation_code, site_id, invoice_no, customer_name, customer_phone, customer_address,
           status, pickup_deadline, notes, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7, $8, $9)`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, $9, $10)`,
         [
           reservationId,
           reservationCode,
+          targetSite.id,
           input.invoice_no?.trim() || null,
           input.customer_name.trim(),
           input.customer_phone?.trim() || null,
@@ -150,7 +158,7 @@ export class ReservationService {
         ]
       );
 
-      // 2. Process and validate each item
+      // 2. Process and validate each item terhadap saldo lokasi targetSite
       for (const item of input.items) {
         if (!item.variant_id || !item.unit_name) {
           throw new Error('Setiap item reservasi wajib memiliki variant_id dan unit_name');
@@ -162,43 +170,39 @@ export class ReservationService {
         }
 
         const convFactor = Number(item.conversion_factor) > 0 ? Number(item.conversion_factor) : 1;
-        const qtyReservedBase = item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
-          ? Number(item.qty_reserved_base)
-          : qtyOrdered * convFactor;
-
-        // Fetch variant with lock
-        const variantRes = await client.query(
-          `SELECT pv.*, p.name as product_name
-           FROM product_variants pv
-           JOIN products p ON pv.product_id = p.id
-           WHERE pv.id = $1
-           FOR UPDATE`,
-          [item.variant_id]
+        const qtyReservedBase = roundStockQty(
+          item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
+            ? Number(item.qty_reserved_base)
+            : qtyOrdered * convFactor
         );
 
-        if (variantRes.rows.length === 0) {
-          throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
+        let lockedInfo;
+        try {
+          lockedInfo = await SiteStockService.lockVariantAndGetSiteStock(
+            client,
+            item.variant_id,
+            targetSite.id
+          );
+        } catch (err) {
+          if (err instanceof AppHttpError && err.code === 'VARIANT_NOT_FOUND') {
+            throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
+          }
+          throw err;
         }
 
-        const variant = variantRes.rows[0];
+        const { variant, siteStock } = lockedInfo;
         const productId = item.product_id || variant.product_id;
-        const currentStock = Number(variant.current_stock);
-        const currentReserved = Number(variant.reserved_stock || 0);
-        const availableStock = currentStock - currentReserved;
+        const currentStock = siteStock.current_stock;
+        const currentReserved = roundStockQty(
+          siteStock.reserved_stock + siteStock.soft_hold_stock
+        );
+        const availableStock = siteStock.available_stock;
 
         if (availableStock < qtyReservedBase) {
           throw new Error(
-            `Stok tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
+            `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
           );
         }
-
-        // Atomically increment variant reserved_stock
-        await client.query(
-          `UPDATE product_variants
-           SET reserved_stock = reserved_stock + $1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $2`,
-          [qtyReservedBase, item.variant_id]
-        );
 
         // Insert reservation item
         const itemId = generateUUIDv7();
@@ -219,24 +223,20 @@ export class ReservationService {
           ]
         );
 
-        // Record stock_movements for hold
-        const movementId = generateUUIDv7();
-        await client.query(
-          `INSERT INTO stock_movements (
-            id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock,
-            reference_no, notes, created_by, user_id
-          ) VALUES ($1, $2, $3, 'RESERVATION_HOLD', $4, 0, $4, $5, $6, $7, $8)`,
-          [
-            movementId,
-            productId,
-            item.variant_id,
-            currentStock,
-            reservationCode,
-            `Penahanan stok reservasi ${reservationCode} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
-            creator,
-            actorUserId
-          ]
-        );
+        // Tambah reserved_stock pada lokasi targetSite + sinkronkan agregat product_variants + log RESERVATION_HOLD
+        await SiteStockService.mutateSiteStock(client, {
+          variantId: item.variant_id,
+          targetSite,
+          reservedDelta: qtyReservedBase,
+          movement: {
+            movementType: 'RESERVATION_HOLD',
+            quantityChangeOverride: 0,
+            referenceNo: reservationCode,
+            notes: `Penahanan stok reservasi ${reservationCode} di ${targetSite.name} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
+            createdBy: creator,
+            userId: actorUserId,
+          },
+        });
       }
 
       await client.query('COMMIT');
@@ -259,6 +259,16 @@ export class ReservationService {
     if (filters?.status && filters.status !== 'ALL') {
       params.push(filters.status.toUpperCase());
       conditions.push(`r.status = $${params.length}`);
+    }
+
+    if (filters?.siteId && filters.siteId.trim() && filters.siteId.toUpperCase() !== 'ALL') {
+      const trimmedSite = filters.siteId.trim();
+      params.push(trimmedSite);
+      if (isValidUuid(trimmedSite)) {
+        conditions.push(`r.site_id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(st.code)) = UPPER(BTRIM($${params.length}))`);
+      }
     }
 
     if (filters?.search && filters.search.trim()) {
@@ -294,6 +304,8 @@ export class ReservationService {
     const sql = `
       SELECT 
         r.*,
+        st.code as site_code,
+        st.name as site_name,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -368,6 +380,7 @@ export class ReservationService {
           WHERE srp.reservation_id = r.id
         ) as pickups
       FROM stock_reservations r
+      LEFT JOIN storage_sites st ON st.id = r.site_id
       ${whereClause}
       ORDER BY 
         CASE 
@@ -384,6 +397,7 @@ export class ReservationService {
     const countSql = `
       SELECT COUNT(*)::int as total 
       FROM stock_reservations r
+      LEFT JOIN storage_sites st ON st.id = r.site_id
       ${whereClause}
     `;
 
@@ -409,6 +423,8 @@ export class ReservationService {
     const sql = `
       SELECT 
         r.*,
+        st.code as site_code,
+        st.name as site_name,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -478,6 +494,7 @@ export class ReservationService {
           WHERE srp.reservation_id = r.id
         ) as pickups
       FROM stock_reservations r
+      LEFT JOIN storage_sites st ON st.id = r.site_id
       WHERE ${whereSql}
     `;
 
@@ -622,12 +639,16 @@ export class ReservationService {
         itemsMap.set(row.id, row);
       }
 
+      const targetSite = await SiteStockService.resolveTargetSite(client, reservation.site_id, {
+        allowInactive: true,
+      });
+
       const handedBy = (input.handed_by || 'Admin').trim().slice(0, 100) || 'Admin';
       const actorUserId = input.user_id || null;
       const pickupDetails: any[] = [];
       const seenItemIds = new Set<string>();
 
-      // 3. Process each item pickup
+      // 3. Process each item pickup pada lokasi reservasi
       for (const pItem of input.items) {
         if (seenItemIds.has(pItem.item_id)) {
           throw new Error(`Item reservasi ${pItem.item_id} terduplikasi dalam satu permintaan pengambilan`);
@@ -652,30 +673,18 @@ export class ReservationService {
           );
         }
 
-        // Lock variant
-        const varRes = await client.query(
-          `SELECT current_stock, reserved_stock FROM product_variants WHERE id = $1 FOR UPDATE`,
-          [itemRow.variant_id]
+        const { siteStock } = await SiteStockService.lockVariantAndGetSiteStock(
+          client,
+          itemRow.variant_id,
+          targetSite.id
         );
-        const currentStock = roundStockQty(Number(varRes.rows[0].current_stock));
-        const currentReserved = roundStockQty(Number(varRes.rows[0].reserved_stock));
+        const currentStock = siteStock.current_stock;
 
         if (currentStock < pickupQtyBase) {
           throw new Error(
-            `Stok fisik gudang (${currentStock}) tidak cukup untuk pengambilan ${pickupQtyBase} unit "${itemRow.product_name} - ${itemRow.variant_name}"`
+            `Stok fisik di ${targetSite.name} (${currentStock}) tidak cukup untuk pengambilan ${pickupQtyBase} unit "${itemRow.product_name} - ${itemRow.variant_name}"`
           );
         }
-
-        const newStock = roundStockQty(currentStock - pickupQtyBase);
-        const newReserved = Math.max(0, roundStockQty(currentReserved - pickupQtyBase));
-
-        // Update variant current_stock AND reserved_stock
-        await client.query(
-          `UPDATE product_variants 
-           SET current_stock = $1, reserved_stock = $2, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $3`,
-          [newStock, newReserved, itemRow.variant_id]
-        );
 
         // Update reservation item picked up base
         await client.query(
@@ -685,26 +694,22 @@ export class ReservationService {
           [pickupQtyBase, pItem.item_id]
         );
 
-        // Record stock_movements for pickup
-        const movementId = generateUUIDv7();
-        await client.query(
-          `INSERT INTO stock_movements (
-            id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock,
-            reference_no, notes, created_by, user_id
-          ) VALUES ($1, $2, $3, 'RESERVATION_PICKUP', $4, $5, $6, $7, $8, $9, $10)`,
-          [
-            movementId,
-            itemRow.product_id,
-            itemRow.variant_id,
-            currentStock,
-            -pickupQtyBase,
-            newStock,
-            reservation.reservation_code,
-            `Pengambilan barang reservasi ${reservation.reservation_code} oleh ${input.receiver_name} (${pickupQtyBase} unit dasar). Kendaraan: ${input.vehicle_plate || '-'}`,
-            handedBy,
-            actorUserId
-          ]
-        );
+        // Kurangi current_stock & reserved_stock di lokasi reservasi + sinkronkan agregat + log RESERVATION_PICKUP
+        await SiteStockService.mutateSiteStock(client, {
+          variantId: itemRow.variant_id,
+          targetSite,
+          allowInactiveSite: true,
+          currentDelta: -pickupQtyBase,
+          reservedDelta: -pickupQtyBase,
+          skipReservedFloorCheck: true,
+          movement: {
+            movementType: 'RESERVATION_PICKUP',
+            referenceNo: reservation.reservation_code,
+            notes: `Pengambilan barang reservasi ${reservation.reservation_code} di ${targetSite.name} oleh ${input.receiver_name} (${pickupQtyBase} unit dasar). Kendaraan: ${input.vehicle_plate || '-'}`,
+            createdBy: handedBy,
+            userId: actorUserId,
+          },
+        });
 
         pickupDetails.push({
           item_id: itemRow.id,
@@ -872,6 +877,12 @@ export class ReservationService {
       const creator = (cancelledBy || 'Admin').trim().slice(0, 100) || 'Admin';
       const actorUserId = userId || null;
 
+      const cancelTargetSite = await SiteStockService.resolveTargetSite(
+        client,
+        reservation.site_id,
+        { allowInactive: true }
+      );
+
       // 1. Fetch items to release uncollected reserved stock
       const itemsRes = await client.query(
         `SELECT sri.*, pv.current_stock, pv.reserved_stock, p.name as product_name, pv.variant_name
@@ -885,33 +896,21 @@ export class ReservationService {
       for (const item of itemsRes.rows) {
         const uncollectedBase = roundStockQty(Number(item.qty_reserved_base) - Number(item.qty_picked_up_base));
         if (uncollectedBase > 0) {
-          // Decrement variant reserved_stock without touching current_stock
-          await client.query(
-            `UPDATE product_variants
-             SET reserved_stock = GREATEST(0, reserved_stock - $1), updated_at = CURRENT_TIMESTAMP
-             WHERE id = $2`,
-            [uncollectedBase, item.variant_id]
-          );
-
-          // Record stock movement for release
-          const movementId = generateUUIDv7();
-          const currentStock = roundStockQty(Number(item.current_stock));
-          await client.query(
-            `INSERT INTO stock_movements (
-              id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock,
-              reference_no, notes, created_by, user_id
-            ) VALUES ($1, $2, $3, 'RESERVATION_RELEASE', $4, 0, $4, $5, $6, $7, $8)`,
-            [
-              movementId,
-              item.product_id,
-              item.variant_id,
-              currentStock,
-              reservation.reservation_code,
-              `Pelepasan stok reservasi ${reservation.reservation_code} (${uncollectedBase} unit dasar) karena pembatalan: ${cancelReason.trim()}`,
-              creator,
-              actorUserId
-            ]
-          );
+          await SiteStockService.mutateSiteStock(client, {
+            variantId: item.variant_id,
+            targetSite: cancelTargetSite,
+            allowInactiveSite: true,
+            reservedDelta: -uncollectedBase,
+            skipReservedFloorCheck: true,
+            movement: {
+              movementType: 'RESERVATION_RELEASE',
+              quantityChangeOverride: 0,
+              referenceNo: reservation.reservation_code,
+              notes: `Pelepasan stok reservasi ${reservation.reservation_code} di ${cancelTargetSite.name} (${uncollectedBase} unit dasar) karena pembatalan: ${cancelReason.trim()}`,
+              createdBy: creator,
+              userId: actorUserId,
+            },
+          });
         }
       }
 
@@ -978,6 +977,12 @@ export class ReservationService {
       const closer = (input.closed_by || 'Admin').trim().slice(0, 100) || 'Admin';
       const actorUserId = input.user_id || null;
 
+      const closeTargetSite = await SiteStockService.resolveTargetSite(
+        client,
+        reservation.site_id,
+        { allowInactive: true }
+      );
+
       // 3. For each item where uncollectedBase = (qty_reserved_base - qty_picked_up_base) > 0
       const itemsRes = await client.query(
         `SELECT sri.*, pv.current_stock, pv.reserved_stock, p.name as product_name, pv.variant_name
@@ -991,33 +996,21 @@ export class ReservationService {
       for (const item of itemsRes.rows) {
         const uncollectedBase = roundStockQty(Number(item.qty_reserved_base) - Number(item.qty_picked_up_base));
         if (uncollectedBase > 0) {
-          // Atomically decrement variant reserved_stock by uncollectedBase (GREATEST(0, reserved_stock - $1)), leaving current_stock unchanged
-          await client.query(
-            `UPDATE product_variants
-             SET reserved_stock = GREATEST(0, reserved_stock - $1), updated_at = CURRENT_TIMESTAMP
-             WHERE id = $2`,
-            [uncollectedBase, item.variant_id]
-          );
-
-          // Record stock_movements with movement_type = 'RESERVATION_RELEASE'
-          const movementId = generateUUIDv7();
-          const currentStock = roundStockQty(Number(item.current_stock));
-          await client.query(
-            `INSERT INTO stock_movements (
-              id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock,
-              reference_no, notes, created_by, user_id
-            ) VALUES ($1, $2, $3, 'RESERVATION_RELEASE', $4, 0, $4, $5, $6, $7, $8)`,
-            [
-              movementId,
-              item.product_id,
-              item.variant_id,
-              currentStock,
-              reservation.reservation_code,
-              `Pelepasan sisa stok reservasi ${reservation.reservation_code} (${uncollectedBase} unit dasar) [Selesai Sebagian - ${input.settlement_type}]: ${input.reason.trim()}`,
-              closer,
-              actorUserId
-            ]
-          );
+          await SiteStockService.mutateSiteStock(client, {
+            variantId: item.variant_id,
+            targetSite: closeTargetSite,
+            allowInactiveSite: true,
+            reservedDelta: -uncollectedBase,
+            skipReservedFloorCheck: true,
+            movement: {
+              movementType: 'RESERVATION_RELEASE',
+              quantityChangeOverride: 0,
+              referenceNo: reservation.reservation_code,
+              notes: `Pelepasan sisa stok reservasi ${reservation.reservation_code} di ${closeTargetSite.name} (${uncollectedBase} unit dasar) [Selesai Sebagian - ${input.settlement_type}]: ${input.reason.trim()}`,
+              createdBy: closer,
+              userId: actorUserId,
+            },
+          });
         }
       }
 

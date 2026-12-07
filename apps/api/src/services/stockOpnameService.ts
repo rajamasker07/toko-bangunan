@@ -11,6 +11,7 @@ import {
 } from '../utils/idempotency.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 import { roundStockQty } from '../validators/stockValidator.js';
+import { SiteStockService, type SiteStockSnapshot } from './siteStockService.js';
 import {
   DEFAULT_OPNAME_APPROVAL_CONFIG,
   computeItemVariance,
@@ -173,6 +174,7 @@ export class StockOpnameService {
   static async listSessions(
     filters: {
       status?: string;
+      siteId?: string;
       scopeType?: string;
       categoryId?: string;
       search?: string;
@@ -191,6 +193,16 @@ export class StockOpnameService {
       } else {
         params.push(st);
         conditions.push(`s.status = $${params.length}`);
+      }
+    }
+
+    if (filters.siteId && filters.siteId.trim() && filters.siteId.toUpperCase() !== 'ALL') {
+      const trimmedSite = filters.siteId.trim();
+      params.push(trimmedSite);
+      if (isValidUuid(trimmedSite)) {
+        conditions.push(`s.site_id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(st.code)) = UPPER(BTRIM($${params.length}))`);
       }
     }
 
@@ -222,6 +234,7 @@ export class StockOpnameService {
     const countRes = await query(
       `SELECT COUNT(*)::int AS total
        FROM stock_opname_sessions s
+       LEFT JOIN storage_sites st ON st.id = s.site_id
        LEFT JOIN categories c ON c.id = s.category_id
        ${whereClause}`,
       params
@@ -231,6 +244,8 @@ export class StockOpnameService {
     const rowsRes = await query(
       `SELECT
          s.*,
+         st.code AS site_code,
+         st.name AS site_name,
          c.name AS category_name,
          COUNT(i.id)::int AS total_items,
          COUNT(i.id) FILTER (WHERE i.counted_qty_base IS NOT NULL)::int AS counted_items,
@@ -245,10 +260,11 @@ export class StockOpnameService {
            0
          )::numeric(12, 2) AS total_variance_abs
        FROM stock_opname_sessions s
+       LEFT JOIN storage_sites st ON st.id = s.site_id
        LEFT JOIN categories c ON c.id = s.category_id
        LEFT JOIN stock_opname_items i ON i.session_id = s.id
        ${whereClause}
-       GROUP BY s.id, c.name
+       GROUP BY s.id, st.code, st.name, c.name
        ORDER BY
          CASE s.status
            WHEN 'PENDING_APPROVAL' THEN 0
@@ -271,6 +287,9 @@ export class StockOpnameService {
       return {
         id: row.id,
         session_code: row.session_code,
+        site_id: row.site_id ?? null,
+        site_code: row.site_code ?? null,
+        site_name: row.site_name ?? null,
         title: row.title,
         scope_type: row.scope_type as StockOpnameScopeType,
         category_id: row.category_id ?? null,
@@ -329,13 +348,15 @@ export class StockOpnameService {
     if (!trimmed) return null;
 
     const lookupSql = isValidUuid(trimmed)
-      ? `SELECT s.*, c.name AS category_name
+      ? `SELECT s.*, st.code AS site_code, st.name AS site_name, c.name AS category_name
          FROM stock_opname_sessions s
+         LEFT JOIN storage_sites st ON st.id = s.site_id
          LEFT JOIN categories c ON c.id = s.category_id
          WHERE s.id = $1
          LIMIT 1`
-      : `SELECT s.*, c.name AS category_name
+      : `SELECT s.*, st.code AS site_code, st.name AS site_name, c.name AS category_name
          FROM stock_opname_sessions s
+         LEFT JOIN storage_sites st ON st.id = s.site_id
          LEFT JOIN categories c ON c.id = s.category_id
          WHERE UPPER(BTRIM(s.session_code)) = UPPER(BTRIM($1))
          LIMIT 1`;
@@ -359,8 +380,14 @@ export class StockOpnameService {
          pv.variant_name,
          pv.sku AS variant_sku,
          pv.barcode AS variant_barcode,
-         pv.current_stock AS live_current_stock,
-         pv.reserved_stock AS live_reserved_stock,
+         CASE
+           WHEN $2::uuid IS NOT NULL THEN COALESCE(svs.current_stock, 0)
+           ELSE pv.current_stock
+         END AS live_current_stock,
+         CASE
+           WHEN $2::uuid IS NOT NULL THEN COALESCE(svs.reserved_stock, 0) + COALESCE(svs.soft_hold_stock, 0)
+           ELSE pv.reserved_stock
+         END AS live_reserved_stock,
          pv.min_stock AS variant_min_stock,
          COALESCE(
            (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = TRUE ORDER BY vu.created_at ASC LIMIT 1),
@@ -376,12 +403,14 @@ export class StockOpnameService {
        JOIN products p ON p.id = i.product_id
        LEFT JOIN categories c ON c.id = p.category_id
        JOIN product_variants pv ON pv.id = i.variant_id
+       LEFT JOIN site_variant_stocks svs
+         ON svs.variant_id = pv.id AND svs.site_id = $2::uuid
        WHERE i.session_id = $1
        ORDER BY
          CASE WHEN i.counted_qty_base IS NULL THEN 0 ELSE 1 END ASC,
          p.name ASC,
          pv.variant_name ASC`,
-      [sessionRow.id]
+      [sessionRow.id, sessionRow.site_id ?? null]
     );
 
     const variantIds = itemsRes.rows.map((r: any) => r.variant_id);
@@ -532,6 +561,9 @@ export class StockOpnameService {
     return {
       id: sessionRow.id,
       session_code: sessionRow.session_code,
+      site_id: sessionRow.site_id ?? null,
+      site_code: sessionRow.site_code ?? null,
+      site_name: sessionRow.site_name ?? null,
       title: sessionRow.title,
       scope_type: sessionRow.scope_type as StockOpnameScopeType,
       category_id: sessionRow.category_id ?? null,
@@ -603,31 +635,44 @@ export class StockOpnameService {
         categoryName = catRes.rows[0].name;
       }
 
-      // Resolusi daftar varian target sesuai scope_type
+      // Resolusi lokasi opname (site_id eksplisit -> turunan dari warehouse_locations.site_id -> default site)
       let resolvedZoneName = input.zone_name ?? null;
       let resolvedLocationId = input.warehouse_location_id ?? null;
-
-      let variantRows: Array<{
-        variant_id: string;
-        product_id: string;
-        current_stock: string | number;
-        reserved_stock: string | number;
-        placement_note?: string | null;
-      }> = [];
+      let locationSiteId: string | null = null;
 
       if (resolvedLocationId) {
         const locRes = await client.query(
-          'SELECT id, code, name FROM warehouse_locations WHERE id = $1 LIMIT 1',
+          'SELECT id, code, name, site_id FROM warehouse_locations WHERE id = $1 LIMIT 1',
           [resolvedLocationId]
         );
         if (locRes.rows.length === 0) {
           throw new AppHttpError(404, 'Lokasi rak/zona yang dipilih tidak ditemukan.', 'LOCATION_NOT_FOUND');
         }
         const locRow = locRes.rows[0];
+        locationSiteId = locRow.site_id ?? null;
         if (!resolvedZoneName) {
           resolvedZoneName = `${locRow.code} — ${locRow.name}`.slice(0, 120);
         }
       }
+
+      const targetSite = await SiteStockService.resolveTargetSite(
+        client,
+        input.site_id ?? locationSiteId
+      );
+
+      if (input.site_id && locationSiteId && targetSite.id !== locationSiteId) {
+        throw new AppHttpError(
+          400,
+          'Lokasi rak/zona yang dipilih berada pada titik lokasi (site) yang berbeda dengan site_id sesi opname.',
+          'LOCATION_SITE_MISMATCH'
+        );
+      }
+
+      let variantRows: Array<{
+        variant_id: string;
+        product_id: string;
+        placement_note?: string | null;
+      }> = [];
 
       if (input.scope_type === 'CATEGORY') {
         const res = await client.query(
@@ -638,9 +683,7 @@ export class StockOpnameService {
            )
            SELECT
              pv.id AS variant_id,
-             pv.product_id,
-             pv.current_stock,
-             pv.reserved_stock
+             pv.product_id
            FROM product_variants pv
            JOIN products p ON p.id = pv.product_id
            WHERE p.is_active = TRUE
@@ -662,23 +705,23 @@ export class StockOpnameService {
         const res = await client.query(
           `SELECT
              pv.id AS variant_id,
-             pv.product_id,
-             pv.current_stock,
-             pv.reserved_stock
+             pv.product_id
            FROM product_variants pv
            JOIN products p ON p.id = pv.product_id
+           LEFT JOIN site_variant_stocks svs
+             ON svs.variant_id = pv.id AND svs.site_id = $2
            WHERE p.is_active = TRUE
              AND pv.is_active = TRUE
-             AND pv.current_stock <= pv.min_stock
-           ORDER BY (pv.current_stock - pv.min_stock) ASC, p.name ASC, pv.variant_name ASC
+             AND COALESCE(svs.current_stock, 0) <= pv.min_stock
+           ORDER BY (COALESCE(svs.current_stock, 0) - pv.min_stock) ASC, p.name ASC, pv.variant_name ASC
            LIMIT $1`,
-          [input.max_items]
+          [input.max_items, targetSite.id]
         );
         variantRows = res.rows;
         if (variantRows.length === 0) {
           throw new AppHttpError(
             400,
-            'Tidak ada varian aktif dengan stok menipis/habis saat ini.',
+            `Tidak ada varian aktif dengan stok menipis/habis di ${targetSite.name} saat ini.`,
             'NO_VARIANTS_IN_SCOPE'
           );
         }
@@ -688,8 +731,6 @@ export class StockOpnameService {
             `SELECT
                pv.id AS variant_id,
                pv.product_id,
-               pv.current_stock,
-               pv.reserved_stock,
                vl.placement_note
              FROM variant_locations vl
              JOIN product_variants pv ON pv.id = vl.variant_id
@@ -706,9 +747,7 @@ export class StockOpnameService {
           const res = await client.query(
             `SELECT
                pv.id AS variant_id,
-               pv.product_id,
-               pv.current_stock,
-               pv.reserved_stock
+               pv.product_id
              FROM product_variants pv
              JOIN products p ON p.id = pv.product_id
              WHERE pv.id = ANY($1::uuid[])
@@ -732,9 +771,7 @@ export class StockOpnameService {
              )
              SELECT
                pv.id AS variant_id,
-               pv.product_id,
-               pv.current_stock,
-               pv.reserved_stock
+               pv.product_id
              FROM product_variants pv
              JOIN products p ON p.id = pv.product_id
              WHERE p.is_active = TRUE
@@ -750,9 +787,7 @@ export class StockOpnameService {
         const res = await client.query(
           `SELECT
              pv.id AS variant_id,
-             pv.product_id,
-             pv.current_stock,
-             pv.reserved_stock
+             pv.product_id
            FROM product_variants pv
            JOIN products p ON p.id = pv.product_id
            WHERE pv.id = ANY($1::uuid[])
@@ -784,17 +819,18 @@ export class StockOpnameService {
 
       await client.query(
         `INSERT INTO stock_opname_sessions (
-           id, session_code, title, scope_type, category_id, warehouse_location_id, zone_name,
+           id, session_code, site_id, title, scope_type, category_id, warehouse_location_id, zone_name,
            is_blind_count, status, notes, approval_threshold_snapshot,
            created_by_user_id, created_by_name
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7,
-           $8, 'IN_PROGRESS', $9, $10::jsonb,
-           $11, $12
+           $1, $2, $3, $4, $5, $6, $7, $8,
+           $9, 'IN_PROGRESS', $10, $11::jsonb,
+           $12, $13
          )`,
         [
           sessionId,
           sessionCode,
+          targetSite.id,
           finalTitle,
           input.scope_type,
           input.category_id ?? null,
@@ -809,6 +845,11 @@ export class StockOpnameService {
       );
 
       for (const vr of variantRows) {
+        const { siteStock } = await SiteStockService.lockVariantAndGetSiteStock(
+          client,
+          vr.variant_id,
+          targetSite.id
+        );
         await client.query(
           `INSERT INTO stock_opname_items (
              id, session_id, product_id, variant_id,
@@ -820,8 +861,8 @@ export class StockOpnameService {
             sessionId,
             vr.product_id,
             vr.variant_id,
-            roundStockQty(Number(vr.current_stock || 0)),
-            roundStockQty(Number(vr.reserved_stock || 0)),
+            siteStock.current_stock,
+            roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock),
             vr.placement_note ? String(vr.placement_note).slice(0, 120) : null,
           ]
         );
@@ -861,17 +902,12 @@ export class StockOpnameService {
         );
       }
 
-      const variantRes = await client.query(
-        `SELECT id, product_id, current_stock, reserved_stock
-         FROM product_variants
-         WHERE id = $1
-         LIMIT 1`,
-        [input.variant_id]
+      const targetSite = await SiteStockService.resolveTargetSite(client, session.site_id);
+      const { variant, siteStock } = await SiteStockService.lockVariantAndGetSiteStock(
+        client,
+        input.variant_id,
+        targetSite.id
       );
-      if (variantRes.rows.length === 0) {
-        throw new AppHttpError(404, 'Varian produk tidak ditemukan.', 'VARIANT_NOT_FOUND');
-      }
-      const variant = variantRes.rows[0];
 
       const existingItem = await client.query(
         'SELECT id FROM stock_opname_items WHERE session_id = $1 AND variant_id = $2 LIMIT 1',
@@ -889,15 +925,15 @@ export class StockOpnameService {
             session.id,
             variant.product_id,
             variant.id,
-            roundStockQty(Number(variant.current_stock || 0)),
-            roundStockQty(Number(variant.reserved_stock || 0)),
+            siteStock.current_stock,
+            roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock),
             input.location_note ?? null,
             input.notes ?? null,
           ]
         );
         await client.query(
-          'UPDATE stock_opname_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = $1',
-          [session.id]
+          'UPDATE stock_opname_sessions SET site_id = COALESCE(site_id, $2), updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+          [session.id, targetSite.id]
         );
       }
 
@@ -939,6 +975,8 @@ export class StockOpnameService {
         );
       }
 
+      const targetSite = await SiteStockService.resolveTargetSite(client, session.site_id);
+
       const itemRes = await client.query(
         `SELECT id, system_stock_snapshot
          FROM stock_opname_items
@@ -951,20 +989,13 @@ export class StockOpnameService {
       let systemSnapshot: number;
 
       if (itemRes.rows.length === 0) {
-        // Jika varian belum ada di daftar sesi, otomatis masukkan dengan snapshot saat ini
-        const variantRes = await client.query(
-          `SELECT id, product_id, current_stock, reserved_stock
-           FROM product_variants
-           WHERE id = $1
-           LIMIT 1`,
-          [variantId.trim()]
+        const { variant: vr, siteStock } = await SiteStockService.lockVariantAndGetSiteStock(
+          client,
+          variantId.trim(),
+          targetSite.id
         );
-        if (variantRes.rows.length === 0) {
-          throw new AppHttpError(404, 'Varian produk tidak ditemukan.', 'VARIANT_NOT_FOUND');
-        }
-        const vr = variantRes.rows[0];
         itemId = generateUUIDv7();
-        systemSnapshot = roundStockQty(Number(vr.current_stock || 0));
+        systemSnapshot = siteStock.current_stock;
         await client.query(
           `INSERT INTO stock_opname_items (
              id, session_id, product_id, variant_id,
@@ -976,7 +1007,7 @@ export class StockOpnameService {
             vr.product_id,
             vr.id,
             systemSnapshot,
-            roundStockQty(Number(vr.reserved_stock || 0)),
+            roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock),
           ]
         );
       } else {
@@ -986,68 +1017,64 @@ export class StockOpnameService {
 
       const config = normalizeOpnameConfig(session.approval_threshold_snapshot);
 
-      // Issue #20: Validasi optimistik expected_previous_stock saat sync hasil hitung opname offline
+      // Issue #20 + #29: Validasi optimistik expected_previous_stock terhadap saldo lokasi sesi
       if (!input.clear_count && input.expected_previous_stock !== undefined) {
-        const liveVarRes = await client.query(
-          `SELECT pv.id, pv.product_id, pv.variant_name, pv.sku, pv.current_stock,
-                  COALESCE(pv.reserved_stock, 0) AS reserved_stock, p.name AS product_name
-           FROM product_variants pv
-           JOIN products p ON p.id = pv.product_id
-           WHERE pv.id = $1
-           FOR UPDATE OF pv`,
-          [variantId.trim()]
+        const { variant: liveVr, siteStock: liveSiteStock } =
+          await SiteStockService.lockVariantAndGetSiteStock(client, variantId.trim(), targetSite.id);
+        const liveCurrent = liveSiteStock.current_stock;
+        const liveReserved = roundStockQty(
+          liveSiteStock.reserved_stock + liveSiteStock.soft_hold_stock
         );
-        if (liveVarRes.rows.length > 0) {
-          const liveVr = liveVarRes.rows[0];
-          const liveCurrent = roundStockQty(Number(liveVr.current_stock || 0));
-          const liveReserved = roundStockQty(Number(liveVr.reserved_stock || 0));
-          if (Math.abs(liveCurrent - input.expected_previous_stock) > 0.001) {
-            const recentRes = await client.query(
-              `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
-                      reference_no, notes, created_by, created_at
-               FROM stock_movements
-               WHERE variant_id = $1
-               ORDER BY created_at DESC
-               LIMIT 5`,
-              [liveVr.id]
-            );
-            const countedQty = input.counted_qty_base!;
-            const offlineDelta = roundStockQty(countedQty - input.expected_previous_stock);
-            throw new AppHttpError(
-              409,
-              `Konflik stok opname pada ${liveVr.product_name} (${liveVr.variant_name}): stok server berubah dari ${input.expected_previous_stock} menjadi ${liveCurrent} saat perangkat offline.`,
-              'STOCK_OPNAME_CONFLICT',
-              {
-                conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
-                session_id: session.id,
-                session_code: session.session_code,
-                variant_id: liveVr.id,
-                product_id: liveVr.product_id,
-                product_name: liveVr.product_name,
-                variant_name: liveVr.variant_name,
-                sku: liveVr.sku,
-                expected_previous_stock: input.expected_previous_stock,
-                server_current_stock: liveCurrent,
-                server_reserved_stock: liveReserved,
-                server_available_stock: roundStockQty(liveCurrent - liveReserved),
-                submitted_mode: 'SET',
-                submitted_amount: countedQty,
-                offline_delta: offlineDelta,
-                suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
-                recent_movements: recentRes.rows.map((m: any) => ({
-                  id: m.id,
-                  movement_type: m.movement_type,
-                  previous_stock: roundStockQty(Number(m.previous_stock)),
-                  quantity_change: roundStockQty(Number(m.quantity_change)),
-                  current_stock: roundStockQty(Number(m.current_stock)),
-                  reference_no: m.reference_no ?? null,
-                  notes: m.notes ?? null,
-                  created_by: m.created_by ?? 'System',
-                  created_at: new Date(m.created_at).toISOString(),
-                })),
-              }
-            );
-          }
+        if (Math.abs(liveCurrent - input.expected_previous_stock) > 0.001) {
+          const recentRes = await client.query(
+            `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
+                    reference_no, notes, created_by, created_at
+             FROM stock_movements
+             WHERE variant_id = $1
+               AND (site_id = $2 OR site_id IS NULL)
+             ORDER BY created_at DESC
+             LIMIT 5`,
+            [liveVr.id, targetSite.id]
+          );
+          const countedQty = input.counted_qty_base!;
+          const offlineDelta = roundStockQty(countedQty - input.expected_previous_stock);
+          throw new AppHttpError(
+            409,
+            `Konflik stok opname pada ${liveVr.product_name} (${liveVr.variant_name}) di ${targetSite.name}: stok server berubah dari ${input.expected_previous_stock} menjadi ${liveCurrent} saat perangkat offline.`,
+            'STOCK_OPNAME_CONFLICT',
+            {
+              conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
+              session_id: session.id,
+              session_code: session.session_code,
+              site_id: targetSite.id,
+              site_code: targetSite.code,
+              site_name: targetSite.name,
+              variant_id: liveVr.id,
+              product_id: liveVr.product_id,
+              product_name: liveVr.product_name,
+              variant_name: liveVr.variant_name,
+              sku: liveVr.sku,
+              expected_previous_stock: input.expected_previous_stock,
+              server_current_stock: liveCurrent,
+              server_reserved_stock: liveReserved,
+              server_available_stock: liveSiteStock.available_stock,
+              submitted_mode: 'SET',
+              submitted_amount: countedQty,
+              offline_delta: offlineDelta,
+              suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
+              recent_movements: recentRes.rows.map((m: any) => ({
+                id: m.id,
+                movement_type: m.movement_type,
+                previous_stock: roundStockQty(Number(m.previous_stock)),
+                quantity_change: roundStockQty(Number(m.quantity_change)),
+                current_stock: roundStockQty(Number(m.current_stock)),
+                reference_no: m.reference_no ?? null,
+                notes: m.notes ?? null,
+                created_by: m.created_by ?? 'System',
+                created_at: new Date(m.created_at).toISOString(),
+              })),
+            }
+          );
         }
       }
 
@@ -1268,6 +1295,7 @@ export class StockOpnameService {
           sessionId: session.id,
           sessionCode: session.session_code,
           sessionTitle: session.title,
+          siteId: session.site_id ?? null,
           actor,
           notePrefix: input.submit_notes
             ? `Opname ${session.session_code} (${session.title}) — ${input.submit_notes}`
@@ -1386,6 +1414,7 @@ export class StockOpnameService {
         sessionId: session.id,
         sessionCode: session.session_code,
         sessionTitle: session.title,
+        siteId: session.site_id ?? null,
         actor,
         notePrefix: input.review_notes
           ? `Opname Disetujui ${session.session_code} (${session.title}) — ${input.review_notes}`
@@ -1574,12 +1603,15 @@ export class StockOpnameService {
       sessionId: string;
       sessionCode: string;
       sessionTitle: string;
+      siteId?: string | null;
       actor: StockOpnameActor;
       notePrefix: string;
       enforceExpectedStock?: boolean;
       expectedStocks?: Record<string, number>;
     }
   ) {
+    const targetSite = await SiteStockService.resolveTargetSite(client, params.siteId);
+
     const itemsRes = await client.query(
       `SELECT
          i.id,
@@ -1623,11 +1655,19 @@ export class StockOpnameService {
     );
 
     const variantMap = new Map<string, any>();
+    const siteStockMap = new Map<string, SiteStockSnapshot>();
     for (const vr of lockedVariantsRes.rows) {
       variantMap.set(vr.id, vr);
+      const siteStock = await SiteStockService.ensureAndLockSiteStock(
+        client,
+        targetSite.id,
+        vr.id,
+        vr
+      );
+      siteStockMap.set(vr.id, siteStock);
     }
 
-    // Validasi guardrail reserved_stock secara menyeluruh sebelum menulis mutasi apa pun
+    // Validasi guardrail reserved_stock per lokasi sebelum menulis mutasi apa pun
     const reservedViolations: string[] = [];
     for (const item of itemsRes.rows) {
       const vr = variantMap.get(item.variant_id);
@@ -1638,11 +1678,12 @@ export class StockOpnameService {
           'VARIANT_NOT_FOUND'
         );
       }
+      const siteStock = siteStockMap.get(item.variant_id)!;
       const countedQty = roundStockQty(Number(item.counted_qty_base));
-      const liveReserved = roundStockQty(Number(vr.reserved_stock || 0));
+      const liveReserved = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
       if (countedQty < liveReserved) {
         reservedViolations.push(
-          `${vr.product_name} (${vr.variant_name}, SKU ${vr.sku}): fisik ${countedQty} < ditahan ${liveReserved}`
+          `${vr.product_name} (${vr.variant_name}, SKU ${vr.sku}) di ${targetSite.name}: fisik ${countedQty} < ditahan ${liveReserved}`
         );
       }
     }
@@ -1655,13 +1696,14 @@ export class StockOpnameService {
       );
     }
 
-    // Issue #20: Validasi optimistik expected_previous_stock saat batch commit sesi opname offline
+    // Issue #20 + #29: Validasi optimistik expected_previous_stock terhadap saldo lokasi sesi saat batch commit offline
     if (params.enforceExpectedStock || params.expectedStocks) {
       const conflicts: Array<Record<string, unknown>> = [];
       for (const item of itemsRes.rows) {
         const vr = variantMap.get(item.variant_id);
-        const liveCurrent = roundStockQty(Number(vr.current_stock || 0));
-        const liveReserved = roundStockQty(Number(vr.reserved_stock || 0));
+        const siteStock = siteStockMap.get(item.variant_id)!;
+        const liveCurrent = siteStock.current_stock;
+        const liveReserved = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
         const expectedStock =
           params.expectedStocks && params.expectedStocks[item.variant_id] !== undefined
             ? roundStockQty(Number(params.expectedStocks[item.variant_id]))
@@ -1675,15 +1717,19 @@ export class StockOpnameService {
                     reference_no, notes, created_by, created_at
              FROM stock_movements
              WHERE variant_id = $1
+               AND (site_id = $2 OR site_id IS NULL)
              ORDER BY created_at DESC
              LIMIT 5`,
-            [vr.id]
+            [vr.id, targetSite.id]
           );
 
           conflicts.push({
             conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
             session_id: params.sessionId,
             session_code: params.sessionCode,
+            site_id: targetSite.id,
+            site_code: targetSite.code,
+            site_name: targetSite.name,
             variant_id: vr.id,
             product_id: vr.product_id,
             product_name: vr.product_name,
@@ -1692,7 +1738,7 @@ export class StockOpnameService {
             expected_previous_stock: expectedStock,
             server_current_stock: liveCurrent,
             server_reserved_stock: liveReserved,
-            server_available_stock: roundStockQty(liveCurrent - liveReserved),
+            server_available_stock: siteStock.available_stock,
             submitted_mode: 'SET',
             submitted_amount: countedQty,
             offline_delta: offlineDelta,
@@ -1723,6 +1769,9 @@ export class StockOpnameService {
             conflict_type: 'OPNAME_SESSION_STOCK_CONFLICT',
             session_id: params.sessionId,
             session_code: params.sessionCode,
+            site_id: targetSite.id,
+            site_code: targetSite.code,
+            site_name: targetSite.name,
             conflict_count: conflicts.length,
             conflicts,
           }
@@ -1730,26 +1779,18 @@ export class StockOpnameService {
       }
     }
 
-    // Terapkan mutasi stok secara atomik
+    // Terapkan mutasi stok lokasi secara atomik & sinkronkan agregat product_variants
     for (const item of itemsRes.rows) {
       const vr = variantMap.get(item.variant_id);
-      const prevLive = roundStockQty(Number(vr.current_stock || 0));
+      const siteStock = siteStockMap.get(item.variant_id)!;
+      const prevLive = siteStock.current_stock;
       const newQty = roundStockQty(Number(item.counted_qty_base));
       const liveDelta = roundStockQty(newQty - prevLive);
 
       let movementId: string | null = null;
 
       if (liveDelta !== 0) {
-        await client.query(
-          `UPDATE product_variants
-           SET current_stock = $1,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = $2`,
-          [newQty, vr.id]
-        );
-
-        movementId = generateUUIDv7();
-        const itemNoteParts = [params.notePrefix];
+        const itemNoteParts = [`${params.notePrefix} [${targetSite.code}]`];
         if (item.location_note) {
           itemNoteParts.push(`Lokasi: ${item.location_note}`);
         }
@@ -1757,25 +1798,19 @@ export class StockOpnameService {
           itemNoteParts.push(item.notes);
         }
 
-        await client.query(
-          `INSERT INTO stock_movements (
-             id, product_id, variant_id, movement_type,
-             previous_stock, quantity_change, current_stock,
-             reference_no, notes, user_id, created_by
-           ) VALUES ($1, $2, $3, 'STOCK_OPNAME', $4, $5, $6, $7, $8, $9, $10)`,
-          [
-            movementId,
-            vr.product_id,
-            vr.id,
-            prevLive,
-            liveDelta,
-            newQty,
-            params.sessionCode,
-            itemNoteParts.join(' • '),
-            params.actor.userId,
-            params.actor.fullName,
-          ]
-        );
+        const mutation = await SiteStockService.mutateSiteStock(client, {
+          variantId: vr.id,
+          targetSite,
+          setCurrentStock: newQty,
+          movement: {
+            movementType: 'STOCK_OPNAME',
+            referenceNo: params.sessionCode,
+            notes: itemNoteParts.join(' • '),
+            createdBy: params.actor.fullName,
+            userId: params.actor.userId,
+          },
+        });
+        movementId = mutation.movementId;
       }
 
       await client.query(

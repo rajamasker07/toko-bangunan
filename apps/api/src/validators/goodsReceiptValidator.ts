@@ -1,5 +1,6 @@
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid, validateOptionalIdempotencyKey } from '../utils/idempotency.js';
+import { validateOptionalSiteIdentifier } from '../services/siteStockService.js';
 import { roundStockQty } from './stockValidator.js';
 
 export const GOODS_RECEIPT_STATUSES = [
@@ -60,6 +61,7 @@ export interface ValidatedCreateGoodsReceiptItem {
 
 export interface ValidatedCreateGoodsReceiptInput {
   supplier_id: string;
+  site_id: string | null;
   supplier_invoice_id: string | null;
   delivery_note_no: string | null;
   purchase_order_no: string | null;
@@ -288,9 +290,11 @@ export function validateCreateGoodsReceiptInput(raw: unknown): ValidatedCreateGo
   }
 
   const idempotencyKey = validateOptionalIdempotencyKey(body.idempotency_key);
+  const siteId = validateOptionalSiteIdentifier(body.site_id) ?? null;
 
   return {
     supplier_id: supplierId,
+    site_id: siteId,
     supplier_invoice_id: supplierInvoiceId,
     delivery_note_no: deliveryNoteNo,
     purchase_order_no: purchaseOrderNo,

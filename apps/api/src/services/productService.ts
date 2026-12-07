@@ -15,6 +15,11 @@ import {
 import { logger } from '../utils/logger.js';
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid } from '../utils/idempotency.js';
+import {
+  SiteStockService,
+  buildVariantSiteStocksSubquerySql,
+  normalizeSiteStocksArray,
+} from './siteStockService.js';
 
 type Queryable = Pool | PoolClient;
 
@@ -31,6 +36,7 @@ export interface CreateVariantInput {
   variant_name: string;
   sku?: string;
   barcode?: string;
+  site_id?: string;
   initial_stock?: number;
   min_stock?: number;
   attributes?: Record<string, string>;
@@ -41,6 +47,7 @@ export interface CreateProductInput {
   name: string;
   sku?: string;
   barcode?: string;
+  site_id?: string;
   category_id?: string | null;
   brand_id?: string | null; // ID merek dari master `brands`
   brand?: string;           // atau nama merek -> otomatis cari/buat (anti-duplikat)
@@ -84,7 +91,7 @@ export function sanitizeAndRedactProduct<
   // Hapus array vektor mentah (384 float) dan teks passage internal dari payload HTTP
   const { embedding, embedding_text, ...sanitized } = product as any;
 
-  if (includeBuyPrice || !Array.isArray(sanitized?.variants)) {
+  if (!Array.isArray(sanitized?.variants)) {
     return sanitized as T;
   }
 
@@ -92,9 +99,13 @@ export function sanitizeAndRedactProduct<
     ...sanitized,
     variants: sanitized.variants.map((variant: any) => ({
       ...variant,
-      units: Array.isArray(variant.units)
-        ? variant.units.map((unit: any) => ({ ...unit, buy_price: null }))
-        : variant.units,
+      ...(variant.site_stocks !== undefined
+        ? { site_stocks: normalizeSiteStocksArray(variant.site_stocks, variant.id) }
+        : {}),
+      units:
+        !includeBuyPrice && Array.isArray(variant.units)
+          ? variant.units.map((unit: any) => ({ ...unit, buy_price: null }))
+          : variant.units,
     })),
   } as T;
 }
@@ -299,6 +310,11 @@ export class ProductService {
           JOIN product_variants pv_vl ON pv_vl.id = vl_ts.variant_id
           WHERE pv_vl.product_id = p.id AND vl_ts.updated_at >= ${tsParam}
         )
+        OR EXISTS (
+          SELECT 1 FROM site_variant_stocks svs_ts
+          JOIN product_variants pv_svs ON pv_svs.id = svs_ts.variant_id
+          WHERE pv_svs.product_id = p.id AND svs_ts.updated_at >= ${tsParam}
+        )
       )`);
     }
 
@@ -338,6 +354,7 @@ export class ProductService {
               'min_stock', pv2.min_stock,
               'is_active', pv2.is_active,
               'attributes', COALESCE(pv2.attributes, '{}'::jsonb),
+              'site_stocks', ${buildVariantSiteStocksSubquerySql('pv2')},
               'units', (
                 SELECT json_agg(
                   json_build_object(
@@ -922,6 +939,15 @@ export class ProductService {
                 WHERE pv_l.product_id = p.id
               ),
               p.updated_at
+            ),
+            COALESCE(
+              (
+                SELECT MAX(svs_t.updated_at)
+                FROM site_variant_stocks svs_t
+                JOIN product_variants pv_s ON pv_s.id = svs_t.variant_id
+                WHERE pv_s.product_id = p.id
+              ),
+              p.updated_at
             )
           ) AS effective_updated_at
         FROM products p
@@ -994,6 +1020,7 @@ export class ProductService {
                 'attributes', COALESCE(pv2.attributes, '{}'::jsonb),
                 'created_at', pv2.created_at,
                 'updated_at', pv2.updated_at,
+                'site_stocks', ${buildVariantSiteStocksSubquerySql('pv2')},
                 'units', COALESCE(
                   (
                     SELECT json_agg(
@@ -1136,6 +1163,7 @@ export class ProductService {
               'min_stock', pv.min_stock,
               'is_active', pv.is_active,
               'attributes', COALESCE(pv.attributes, '{}'::jsonb),
+              'site_stocks', ${buildVariantSiteStocksSubquerySql('pv')},
               'units', (
                 SELECT json_agg(
                   json_build_object(
@@ -1336,6 +1364,7 @@ export class ProductService {
 
       // Resolve merek: pakai brand_id jika ada, atau cari/buat dari nama (anti-duplikat)
       const brandId = await this.resolveBrandId(data, client);
+      const defaultOrRequestedSite = await SiteStockService.resolveTargetSite(client, data.site_id);
 
       // 1. Insert Product
       await client.query(
@@ -1431,16 +1460,18 @@ export class ProductService {
           });
         }
 
-        // Log initial stock movement
-        if (initialStock > 0) {
-          const moveId = generateUUIDv7();
-          await client.query(
-            `INSERT INTO stock_movements (
-              id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock, reference_no, notes, created_by, user_id
-            ) VALUES ($1, $2, $3, 'INITIAL_STOCK', 0, $4, $4, $5, 'Stok awal produk baru', $6, $7)`,
-            [moveId, productId, variantId, initialStock, `INIT-${productSku}`, actorName, actorId]
-          );
-        }
+        // Inisialisasi saldo site_variant_stocks + agregat product_variants + log INITIAL_STOCK (jika > 0)
+        await SiteStockService.initializeVariantSiteStock(client, {
+          productId,
+          variantId,
+          initialStock,
+          targetSite: defaultOrRequestedSite,
+          recordMovementIfPositive: true,
+          referenceNo: `INIT-${productSku}`,
+          notes: 'Stok awal produk baru',
+          createdBy: actorName,
+          userId: actorId,
+        });
       } else {
         // Multi-variant creation
         for (let idx = 0; idx < data.variants!.length; idx++) {
@@ -1494,16 +1525,21 @@ export class ProductService {
             }
           }
 
-          // Log initial stock movement
-          if (initialStock > 0) {
-            const moveId = generateUUIDv7();
-            await client.query(
-              `INSERT INTO stock_movements (
-                id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock, reference_no, notes, created_by, user_id
-              ) VALUES ($1, $2, $3, 'INITIAL_STOCK', 0, $4, $4, $5, 'Stok awal varian baru', $6, $7)`,
-              [moveId, productId, variantId, initialStock, `INIT-${variantSku}`, actorName, actorId]
-            );
-          }
+          // Inisialisasi saldo site_variant_stocks + agregat product_variants + log INITIAL_STOCK (jika > 0)
+          const variantSite = v.site_id
+            ? await SiteStockService.resolveTargetSite(client, v.site_id)
+            : defaultOrRequestedSite;
+          await SiteStockService.initializeVariantSiteStock(client, {
+            productId,
+            variantId,
+            initialStock,
+            targetSite: variantSite,
+            recordMovementIfPositive: true,
+            referenceNo: `INIT-${variantSku}`,
+            notes: 'Stok awal varian baru',
+            createdBy: actorName,
+            userId: actorId,
+          });
         }
       }
 

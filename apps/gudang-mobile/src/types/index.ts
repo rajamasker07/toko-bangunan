@@ -4,6 +4,7 @@ import type {
   GoodsReceiptItemRecord as SharedGoodsReceiptItemRecord,
   ManualStockActionType,
   SalesPhoneItem,
+  SiteVariantStock,
   StockActionType,
   StockAdjustmentMode,
   StockOpnameItem as SharedStockOpnameItem,
@@ -94,6 +95,7 @@ export interface VariantDetailPayload {
   is_out_of_stock: boolean;
   is_active: boolean;
   attributes: Record<string, string>;
+  site_stocks?: SiteVariantStock[];
   units: VariantUnitItem[];
   locations?: VariantLocationTag[];
   product: VariantProductSummary;
@@ -125,6 +127,7 @@ export interface BarcodeLookupPayload {
     min_stock: number | string;
     is_active: boolean;
     attributes?: Record<string, string>;
+    site_stocks?: SiteVariantStock[];
     units: VariantUnitItem[];
   } | null;
   product: VariantProductSummary & {
@@ -203,6 +206,9 @@ export interface ReservationPickupRecord {
 export interface ReservationDetailPayload {
   id: string;
   reservation_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   invoice_no: string | null;
   customer_name: string;
   customer_phone: string | null;
@@ -254,6 +260,7 @@ export interface CatalogProductVariant {
   min_stock: number | string;
   is_active: boolean;
   attributes?: Record<string, string>;
+  site_stocks?: SiteVariantStock[];
   units: VariantUnitItem[] | null;
   locations?: VariantLocationTag[] | null;
   created_at?: string;
@@ -295,6 +302,7 @@ export interface ProductListFilters {
 
 export interface AdjustStockRequest {
   variant_id: string;
+  site_id?: string;
   adjustment_mode: StockAdjustmentMode;
   amount: number;
   movement_type: ManualStockActionType;
@@ -310,6 +318,14 @@ export interface AdjustStockResponse {
   variant_id: string;
   product_name: string;
   variant_name: string;
+  site_id?: string;
+  site_code?: string;
+  site_name?: string;
+  site_previous_stock?: number;
+  site_current_stock?: number;
+  site_reserved_stock?: number;
+  site_soft_hold_stock?: number;
+  site_available_stock?: number;
   previous_stock: number;
   quantity_change: number;
   current_stock: number;
@@ -327,6 +343,9 @@ export interface StockMovementItem {
   id: string;
   product_id: string;
   variant_id: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   product_name: string;
   variant_name: string;
   variant_sku?: string;
@@ -351,6 +370,7 @@ export interface StockMovementsListResponse {
 export interface StockMovementsFilters {
   variantId?: string;
   productId?: string;
+  siteId?: string;
   type?: StockActionType | 'ALL';
   search?: string;
   limit?: number;
@@ -376,6 +396,7 @@ export interface ReservationAlertStats {
 
 export interface ReservationListFilters {
   status?: string;
+  siteId?: string;
   search?: string;
   deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
   limit?: number;
@@ -508,6 +529,7 @@ export type StockOpnameSessionDetail = SharedStockOpnameSessionDetail<VariantUni
 
 export interface CreateStockOpnameSessionRequest {
   title?: string;
+  site_id?: string;
   scope_type: StockOpnameScopeType;
   category_id?: string;
   warehouse_location_id?: string;
@@ -832,6 +854,9 @@ export interface StockOpnameConflictDetails {
   conflict_type: 'STOCK_CHANGED_CONCURRENTLY' | 'OPNAME_SESSION_STOCK_CONFLICT';
   session_id?: string;
   session_code?: string;
+  site_id?: string;
+  site_code?: string;
+  site_name?: string;
   variant_id: string;
   product_id?: string;
   product_name: string;

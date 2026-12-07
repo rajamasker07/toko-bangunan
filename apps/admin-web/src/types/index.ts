@@ -3,6 +3,7 @@ import type {
   GoodsReceiptDetail as SharedGoodsReceiptDetail,
   GoodsReceiptItemRecord as SharedGoodsReceiptItemRecord,
   SalesPhone,
+  SiteVariantStock,
   StockOpnameItem as SharedStockOpnameItem,
   StockOpnameSessionDetail as SharedStockOpnameSessionDetail,
 } from '@sahabat/shared/types';
@@ -133,6 +134,7 @@ export interface ProductVariant {
   min_stock: number | string;
   is_active?: boolean;
   attributes?: Record<string, string>;
+  site_stocks?: SiteVariantStock[];
   units: VariantUnit[];
 }
 
@@ -206,6 +208,9 @@ export interface StockMovement {
   id: string;
   product_id: string;
   variant_id: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   product_name: string;
   variant_name: string;
   variant_sku: string;
@@ -360,6 +365,9 @@ export interface ReservationPickup {
 export interface StockReservation {
   id: string;
   reservation_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   invoice_no?: string | null;
   customer_name: string;
   customer_phone?: string | null;

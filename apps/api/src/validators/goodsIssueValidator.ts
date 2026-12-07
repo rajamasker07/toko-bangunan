@@ -1,5 +1,6 @@
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid, validateOptionalIdempotencyKey } from '../utils/idempotency.js';
+import { validateOptionalSiteIdentifier } from '../services/siteStockService.js';
 import { roundStockQty } from './stockValidator.js';
 
 export const GOODS_ISSUE_TYPES = [
@@ -24,6 +25,7 @@ export interface ValidatedGoodsIssueItemInput {
 
 export interface ValidatedCreateGoodsIssueInput {
   issue_type: GoodsIssueType;
+  site_id?: string;
   recipient_name?: string;
   manual_invoice_no?: string;
   vehicle_plate?: string;
@@ -217,8 +219,11 @@ export function validateCreateGoodsIssueInput(raw: unknown): ValidatedCreateGood
       obj.signature_url === null ? null : normalizeOptionalString(obj.signature_url, 'signature_url', 500) ?? null;
   }
 
+  const siteId = validateOptionalSiteIdentifier(obj.site_id);
+
   return {
     issue_type: issueType,
+    ...(siteId ? { site_id: siteId } : {}),
     recipient_name: normalizeOptionalString(obj.recipient_name, 'Nama pembeli / penerima', 150),
     manual_invoice_no: normalizeOptionalString(obj.manual_invoice_no, 'Nomor nota manual', 100),
     vehicle_plate: normalizeOptionalString(obj.vehicle_plate, 'Plat kendaraan', 40)?.toUpperCase(),

@@ -19,6 +19,7 @@ export class StockController {
 
       const result = await StockService.adjustStock({
         variant_id: validated.variant_id,
+        site_id: validated.site_id,
         adjustment_mode: validated.adjustment_mode,
         amount: validated.amount,
         movement_type: validated.movement_type,
@@ -47,6 +48,7 @@ export class StockController {
     try {
       const variantId = req.query.variantId as string;
       const productId = req.query.productId as string;
+      const siteId = (req.query.siteId ?? req.query.site_id) as string | undefined;
       const type = req.query.type as string;
       const search = req.query.search as string;
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
@@ -55,6 +57,7 @@ export class StockController {
       const result = await StockService.getStockMovements({
         variantId,
         productId,
+        siteId,
         type,
         search,
         limit,

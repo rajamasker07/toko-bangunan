@@ -9,6 +9,7 @@ import {
   saveIdempotencyResult,
 } from '../utils/idempotency.js';
 import { MediaService } from './mediaService.js';
+import { SiteStockService, type SiteStockSnapshot } from './siteStockService.js';
 import { roundStockQty } from '../validators/stockValidator.js';
 import {
   validateCreateGoodsIssueInput,
@@ -118,6 +119,7 @@ export class GoodsIssueService {
    */
   static async listGoodsIssues(filters?: {
     status?: string;
+    siteId?: string;
     issueType?: string;
     dateFrom?: string;
     dateTo?: string;
@@ -131,6 +133,16 @@ export class GoodsIssueService {
     if (filters?.status && filters.status.toUpperCase() !== 'ALL') {
       params.push(filters.status.toUpperCase());
       conditions.push(`gi.status = $${params.length}`);
+    }
+
+    if (filters?.siteId && filters.siteId.trim() && filters.siteId.toUpperCase() !== 'ALL') {
+      const trimmedSite = filters.siteId.trim();
+      params.push(trimmedSite);
+      if (isValidUuid(trimmedSite)) {
+        conditions.push(`gi.site_id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(st.code)) = UPPER(BTRIM($${params.length}))`);
+      }
     }
 
     if (filters?.issueType && filters.issueType.toUpperCase() !== 'ALL') {
@@ -189,7 +201,10 @@ export class GoodsIssueService {
         : 0;
 
     const countRes = await query(
-      `SELECT COUNT(*)::int AS total FROM goods_issues gi ${whereClause}`,
+      `SELECT COUNT(*)::int AS total
+       FROM goods_issues gi
+       LEFT JOIN storage_sites st ON st.id = gi.site_id
+       ${whereClause}`,
       params
     );
     const total = Number(countRes.rows[0]?.total || 0);
@@ -202,10 +217,13 @@ export class GoodsIssueService {
       `
       SELECT
         gi.*,
+        st.code AS site_code,
+        st.name AS site_name,
         COALESCE(agg.item_count, 0)::int AS item_count,
         COALESCE(agg.total_qty_base, 0)::numeric AS total_qty_base,
         COALESCE(agg.items_preview, '[]'::json) AS items
       FROM goods_issues gi
+      LEFT JOIN storage_sites st ON st.id = gi.site_id
       LEFT JOIN (
         SELECT
           gii.goods_issue_id,
@@ -257,7 +275,11 @@ export class GoodsIssueService {
       : 'LOWER(BTRIM(gi.issue_code)) = LOWER(BTRIM($1))';
 
     const headerRes = await db.query(
-      `SELECT gi.* FROM goods_issues gi WHERE ${whereSql} LIMIT 1`,
+      `SELECT gi.*, st.code AS site_code, st.name AS site_name
+       FROM goods_issues gi
+       LEFT JOIN storage_sites st ON st.id = gi.site_id
+       WHERE ${whereSql}
+       LIMIT 1`,
       [trimmed]
     );
     if (headerRes.rows.length === 0) {
@@ -341,6 +363,7 @@ export class GoodsIssueService {
     const requestHash = idempotencyKey
       ? computeRequestHash({
           issue_type: input.issue_type,
+          site_id: input.site_id ?? null,
           recipient_name: input.recipient_name ?? null,
           manual_invoice_no: input.manual_invoice_no ?? null,
           vehicle_plate: input.vehicle_plate ?? null,
@@ -388,6 +411,9 @@ export class GoodsIssueService {
         client
       );
 
+      // Resolve lokasi pengeluaran barang (fallback lokasi default aktif bila site_id tidak dikirim)
+      const targetSite = await SiteStockService.resolveTargetSite(client, input.site_id);
+
       // Lock semua varian yang terlibat secara deterministik (ORDER BY id ASC FOR UPDATE)
       const uniqueVariantIds = Array.from(new Set(input.items.map((it) => it.variant_id))).sort();
       const variantsRes = await client.query(
@@ -431,8 +457,16 @@ export class GoodsIssueService {
       );
 
       const variantMap = new Map<string, any>();
+      const siteStockMap = new Map<string, SiteStockSnapshot>();
       for (const row of variantsRes.rows) {
         variantMap.set(row.id, row);
+        const siteStock = await SiteStockService.ensureAndLockSiteStock(
+          client,
+          targetSite.id,
+          row.id,
+          row
+        );
+        siteStockMap.set(row.id, siteStock);
       }
 
       // Resolusi satuan & total qty_base per varian sebelum menulis mutasi apa pun
@@ -501,12 +535,15 @@ export class GoodsIssueService {
         );
       }
 
-      // Guardrail ketat: cek available_stock (current_stock - reserved_stock) untuk setiap varian
+      // Guardrail ketat per lokasi: cek available_stock (current - reserved - soft_hold) di targetSite
       const shortages: Array<{
         variant_id: string;
         product_name: string;
         variant_name: string;
         sku: string;
+        site_id: string;
+        site_code: string;
+        site_name: string;
         requested_qty_base: number;
         current_stock: number;
         reserved_stock: number;
@@ -516,9 +553,10 @@ export class GoodsIssueService {
 
       for (const [vid, requestedTotal] of totalRequestedByVariant.entries()) {
         const vr = variantMap.get(vid);
-        const cur = roundStockQty(Number(vr.current_stock || 0));
-        const resv = roundStockQty(Number(vr.reserved_stock || 0));
-        const avail = roundStockQty(cur - resv);
+        const siteStock = siteStockMap.get(vid)!;
+        const cur = siteStock.current_stock;
+        const resv = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
+        const avail = siteStock.available_stock;
         if (requestedTotal > avail) {
           if (requestedTotal <= cur && resv > 0) {
             anyReservedViolationOnly = true;
@@ -528,6 +566,9 @@ export class GoodsIssueService {
             product_name: vr.product_name,
             variant_name: vr.variant_name,
             sku: vr.sku,
+            site_id: targetSite.id,
+            site_code: targetSite.code,
+            site_name: targetSite.name,
             requested_qty_base: requestedTotal,
             current_stock: cur,
             reserved_stock: resv,
@@ -541,20 +582,20 @@ export class GoodsIssueService {
           .slice(0, 3)
           .map(
             (s) =>
-              `${s.product_name} (${s.variant_name}): minta ${s.requested_qty_base}, bebas jual ${s.available_stock} (fisik ${s.current_stock}, ditahan ${s.reserved_stock})`
+              `${s.product_name} (${s.variant_name}) di ${targetSite.name}: minta ${s.requested_qty_base}, bebas jual ${s.available_stock} (fisik ${s.current_stock}, ditahan ${s.reserved_stock})`
           )
           .join('; ');
         throw new AppHttpError(
           400,
           anyReservedViolationOnly
-            ? `Stok bebas jual tidak mencukupi karena sebagian stok sedang ditahan untuk titipan pelanggan: ${summaryText}.`
-            : `Stok bebas jual tidak mencukupi untuk pengeluaran barang: ${summaryText}.`,
+            ? `Stok bebas jual di ${targetSite.name} tidak mencukupi karena sebagian stok sedang ditahan untuk titipan pelanggan: ${summaryText}.`
+            : `Stok bebas jual di ${targetSite.name} tidak mencukupi untuk pengeluaran barang: ${summaryText}.`,
           anyReservedViolationOnly ? 'STOCK_BELOW_RESERVED' : 'INSUFFICIENT_AVAILABLE_STOCK',
           { shortages }
         );
       }
 
-      // Buat header dokumen goods_issues
+      // Buat header dokumen goods_issues (menyimpan site_id)
       const issueId = generateUUIDv7();
       const issueCode = await this.generateUniqueIssueCode(client);
       const movementType = resolveMovementTypeForIssue(input.issue_type);
@@ -563,22 +604,23 @@ export class GoodsIssueService {
       await client.query(
         `
         INSERT INTO goods_issues (
-          id, issue_code, issue_type, status,
+          id, issue_code, site_id, issue_type, status,
           recipient_name, manual_invoice_no, vehicle_plate, driver_name,
           notes, photo_url, signature_url,
           external_sale_id, external_delivery_id,
           issued_by_user_id, issued_by_name, issued_at
         ) VALUES (
-          $1, $2, $3, 'COMPLETED',
-          $4, $5, $6, $7,
-          $8, $9, $10,
-          $11, $12,
-          $13, $14, CURRENT_TIMESTAMP
+          $1, $2, $3, $4, 'COMPLETED',
+          $5, $6, $7, $8,
+          $9, $10, $11,
+          $12, $13,
+          $14, $15, CURRENT_TIMESTAMP
         )
         `,
         [
           issueId,
           issueCode,
+          targetSite.id,
           input.issue_type,
           input.recipient_name ?? null,
           input.manual_invoice_no ?? null,
@@ -594,27 +636,10 @@ export class GoodsIssueService {
         ]
       );
 
-      // Terapkan pengurangan stok per baris (berurutan dengan tracking running stock jika varian sama > 1 baris)
-      const runningStockMap = new Map<string, number>();
-      for (const [vid, vr] of variantMap.entries()) {
-        runningStockMap.set(vid, roundStockQty(Number(vr.current_stock || 0)));
-      }
-
+      // Terapkan pengurangan stok per baris di lokasi targetSite via SiteStockService
       for (const line of resolvedLines) {
         const vr = line.variant;
-        const stockBefore = runningStockMap.get(vr.id)!;
-        const stockAfter = roundStockQty(stockBefore - line.qtyBase);
-        runningStockMap.set(vr.id, stockAfter);
-
-        await client.query(
-          `UPDATE product_variants
-           SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $2`,
-          [stockAfter, vr.id]
-        );
-
-        const movementId = generateUUIDv7();
-        const noteParts: string[] = [`${issueTypeLabel} (${issueCode})`];
+        const noteParts: string[] = [`${issueTypeLabel} (${issueCode}) [${targetSite.code}]`];
         if (input.recipient_name) noteParts.push(`Penerima: ${input.recipient_name}`);
         if (input.manual_invoice_no) noteParts.push(`Nota: ${input.manual_invoice_no}`);
         if (line.conversionFactor !== 1) {
@@ -623,28 +648,18 @@ export class GoodsIssueService {
         if (line.notes) noteParts.push(line.notes);
         else if (input.notes) noteParts.push(input.notes);
 
-        await client.query(
-          `
-          INSERT INTO stock_movements (
-            id, product_id, variant_id, movement_type,
-            previous_stock, quantity_change, current_stock,
-            reference_no, notes, created_by, user_id
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-          `,
-          [
-            movementId,
-            vr.product_id,
-            vr.id,
+        const mutation = await SiteStockService.mutateSiteStock(client, {
+          variantId: vr.id,
+          targetSite,
+          currentDelta: roundStockQty(-line.qtyBase),
+          movement: {
             movementType,
-            stockBefore,
-            roundStockQty(-line.qtyBase),
-            stockAfter,
-            input.manual_invoice_no || issueCode,
-            noteParts.join(' • ').slice(0, 1000),
-            actor.fullName.slice(0, 100),
-            actor.userId,
-          ]
-        );
+            referenceNo: input.manual_invoice_no || issueCode,
+            notes: noteParts.join(' • ').slice(0, 1000),
+            createdBy: actor.fullName.slice(0, 100),
+            userId: actor.userId,
+          },
+        });
 
         await client.query(
           `
@@ -663,10 +678,10 @@ export class GoodsIssueService {
             line.conversionFactor,
             line.qtyInput,
             line.qtyBase,
-            stockBefore,
-            stockAfter,
+            mutation.siteBefore.current_stock,
+            mutation.siteAfter.current_stock,
             line.notes ?? null,
-            movementId,
+            mutation.movementId,
           ]
         );
       }
@@ -754,6 +769,10 @@ export class GoodsIssueService {
         );
       }
 
+      const targetSite = await SiteStockService.resolveTargetSite(client, issue.site_id, {
+        allowInactive: true,
+      });
+
       const itemsRes = await client.query(
         `SELECT * FROM goods_issue_items WHERE goods_issue_id = $1 ORDER BY variant_id ASC, created_at ASC`,
         [issue.id]
@@ -763,62 +782,41 @@ export class GoodsIssueService {
         new Set(itemsRes.rows.map((r: any) => String(r.variant_id)))
       ).sort();
 
-      const variantsRes = await client.query(
-        `SELECT id, product_id, current_stock
-         FROM product_variants
+      // Kunci product_variants dalam urutan deterministik terlebih dahulu
+      await client.query(
+        `SELECT id FROM product_variants
          WHERE id = ANY($1::uuid[])
          ORDER BY id ASC
          FOR UPDATE`,
         [uniqueVariantIds]
       );
 
-      const runningStock = new Map<string, number>();
-      for (const vr of variantsRes.rows) {
-        runningStock.set(vr.id, roundStockQty(Number(vr.current_stock || 0)));
-      }
-
       for (const item of itemsRes.rows) {
         const vid = String(item.variant_id);
         const qtyBase = roundStockQty(Number(item.qty_base || 0));
-        const prevStock = runningStock.get(vid);
-        if (prevStock === undefined) continue;
+        if (qtyBase <= 0) continue;
 
-        const nextStock = roundStockQty(prevStock + qtyBase);
-        runningStock.set(vid, nextStock);
-
-        await client.query(
-          `UPDATE product_variants
-           SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $2`,
-          [nextStock, vid]
-        );
-
-        const voidMovementId = generateUUIDv7();
-        await client.query(
-          `
-          INSERT INTO stock_movements (
-            id, product_id, variant_id, movement_type,
-            previous_stock, quantity_change, current_stock,
-            reference_no, notes, created_by, user_id
-          ) VALUES ($1, $2, $3, 'GOODS_ISSUE_VOID', $4, $5, $6, $7, $8, $9, $10)
-          `,
-          [
-            voidMovementId,
-            item.product_id,
-            vid,
-            prevStock,
-            qtyBase,
-            nextStock,
-            issue.issue_code,
-            `Batal Barang Keluar ${issue.issue_code} — Alasan: ${input.void_reason}`.slice(0, 1000),
-            actor.fullName.slice(0, 100),
-            actor.userId,
-          ]
-        );
+        const mutation = await SiteStockService.mutateSiteStock(client, {
+          variantId: vid,
+          targetSite,
+          allowInactiveSite: true,
+          currentDelta: qtyBase,
+          skipReservedFloorCheck: true,
+          movement: {
+            movementType: 'GOODS_ISSUE_VOID',
+            referenceNo: issue.issue_code,
+            notes: `Batal Barang Keluar ${issue.issue_code} [${targetSite.code}] — Alasan: ${input.void_reason}`.slice(
+              0,
+              1000
+            ),
+            createdBy: actor.fullName.slice(0, 100),
+            userId: actor.userId,
+          },
+        });
 
         await client.query(
           `UPDATE goods_issue_items SET void_stock_movement_id = $1 WHERE id = $2`,
-          [voidMovementId, item.id]
+          [mutation.movementId, item.id]
         );
       }
 
@@ -863,6 +861,9 @@ export class GoodsIssueService {
     return {
       id: row.id,
       issue_code: row.issue_code,
+      site_id: row.site_id ?? null,
+      site_code: row.site_code ?? null,
+      site_name: row.site_name ?? null,
       issue_type: row.issue_type as GoodsIssueType,
       status: row.status as GoodsIssueStatus,
       recipient_name: row.recipient_name ?? null,
