@@ -1,4 +1,4 @@
-export const DEFAULT_USER_ROLES = ['owner', 'admin', 'gudang', 'kasir'] as const;
+export const DEFAULT_USER_ROLES = ['owner', 'admin', 'gudang', 'kasir', 'pelayanan'] as const;
 export const USER_ROLES = DEFAULT_USER_ROLES;
 export const ROLE_ORDER = DEFAULT_USER_ROLES;
 export type DefaultUserRole = (typeof DEFAULT_USER_ROLES)[number];
@@ -24,6 +24,12 @@ export type Permission =
   | 'reservations:create'
   | 'reservations:pickup'
   | 'reservations:cancel'
+  | 'orders:read'
+  | 'orders:create'
+  | 'orders:confirm'
+  | 'orders:cancel'
+  | 'transfers:create'
+  | 'transfers:receive'
   | 'users:read'
   | 'users:manage'
   | 'users:delete'
@@ -53,6 +59,12 @@ export const ALL_PERMISSIONS: readonly Permission[] = [
   'reservations:create',
   'reservations:pickup',
   'reservations:cancel',
+  'orders:read',
+  'orders:create',
+  'orders:confirm',
+  'orders:cancel',
+  'transfers:create',
+  'transfers:receive',
   'users:read',
   'users:manage',
   'users:delete',
@@ -105,6 +117,7 @@ export const ROLE_RANK: Record<string, number> = {
   admin: 80,
   gudang: 50,
   kasir: 30,
+  pelayanan: 25,
 };
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<string, readonly Permission[]> = {
@@ -121,6 +134,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, readonly Permission[]> = {
     'stock:adjust',
     'reservations:read',
     'reservations:pickup',
+    'orders:read',
+    'transfers:create',
+    'transfers:receive',
   ],
   kasir: [
     'dashboard:read',
@@ -131,6 +147,18 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, readonly Permission[]> = {
     'reservations:create',
     'reservations:pickup',
     'reservations:cancel',
+    'orders:read',
+    'orders:create',
+    'orders:confirm',
+    'orders:cancel',
+  ],
+  pelayanan: [
+    'products:read',
+    'master:read',
+    'stock:read',
+    'orders:read',
+    'orders:create',
+    'orders:cancel',
   ],
 };
 
@@ -251,6 +279,42 @@ export const PERMISSION_CATALOG: PermissionCatalogItem[] = [
     label: 'Batal & Selesaikan Sisa',
     description: 'Membatalkan nota reservasi atau menyelesaikan sebagian serta melepas sisa stok',
     module: 'Titip Barang (Reservasi)',
+  },
+  {
+    id: 'orders:read',
+    label: 'Lihat Nota Pesanan Pelayanan',
+    description: 'Melihat antrean dan detail nota pesanan pelayanan beserta lokasi pengambilan barang',
+    module: 'Pesanan Pelayanan & Kasir',
+  },
+  {
+    id: 'orders:create',
+    label: 'Buat Nota Pesanan Pelayanan',
+    description: 'Membuat nota pesanan pelanggan dari pramuniaga/pelayanan untuk dikirim ke kasir',
+    module: 'Pesanan Pelayanan & Kasir',
+  },
+  {
+    id: 'orders:confirm',
+    label: 'Konfirmasi & Finalisasi Nota di Kasir',
+    description: 'Mengonfirmasi nota pesanan pelayanan di kasir, memotong stok toko, atau menerbitkan tiket ambil gudang',
+    module: 'Pesanan Pelayanan & Kasir',
+  },
+  {
+    id: 'orders:cancel',
+    label: 'Batalkan Nota Pesanan Pelayanan',
+    description: 'Membatalkan nota pesanan yang belum difinalisasi dan melepaskan soft-hold stok',
+    module: 'Pesanan Pelayanan & Kasir',
+  },
+  {
+    id: 'transfers:create',
+    label: 'Buat & Kirim Transfer Stok Antar-Lokasi',
+    description: 'Membuat dokumen pemindahan stok antar Toko Utama dan Gudang serta mengirim muatan',
+    module: 'Transfer Stok Antar-Lokasi',
+  },
+  {
+    id: 'transfers:receive',
+    label: 'Verifikasi & Terima Transfer Stok Antar-Lokasi',
+    description: 'Memeriksa dan menyetujui penerimaan transfer stok yang masuk ke lokasi tujuan',
+    module: 'Transfer Stok Antar-Lokasi',
   },
   {
     id: 'users:read',
@@ -427,7 +491,7 @@ export function getAssignableRoles(
   }
 
   if (actorNorm === 'owner') return [...ROLE_ORDER];
-  if (actorNorm === 'admin') return ['gudang', 'kasir'];
+  if (actorNorm === 'admin') return ['gudang', 'kasir', 'pelayanan'];
   return [];
 }
 
@@ -467,6 +531,8 @@ export function getRoleDisplayLabel(
       return 'Staf Gudang';
     case 'kasir':
       return 'Kasir';
+    case 'pelayanan':
+      return 'Pelayanan / Pramuniaga';
     default:
       return role || 'Pengguna';
   }

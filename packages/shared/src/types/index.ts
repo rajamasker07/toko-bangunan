@@ -729,3 +729,75 @@ export interface ApproveStockOpnameRequest {
 export interface RejectStockOpnameRequest {
   review_notes: string;
 }
+
+// ============================================================
+// Multi-Location Storage Sites & Site Stocks (Issue #28)
+// ============================================================
+
+export const STORAGE_SITE_TYPES = ['MAIN_STORE', 'WAREHOUSE'] as const;
+export type StorageSiteType = (typeof STORAGE_SITE_TYPES)[number];
+
+export interface StorageSite {
+  id: string;
+  code: string;
+  name: string;
+  site_type: StorageSiteType;
+  is_default: boolean;
+  is_active: boolean;
+  address: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+  variant_count?: number;
+  in_stock_variant_count?: number;
+  total_current_stock?: number;
+  total_reserved_stock?: number;
+  total_soft_hold_stock?: number;
+  location_count?: number;
+}
+
+export interface CreateStorageSiteRequest {
+  code: string;
+  name: string;
+  site_type: StorageSiteType;
+  is_default?: boolean;
+  is_active?: boolean;
+  address?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateStorageSiteRequest {
+  code?: string;
+  name?: string;
+  site_type?: StorageSiteType;
+  is_default?: boolean;
+  is_active?: boolean;
+  address?: string | null;
+  notes?: string | null;
+}
+
+export interface StorageSiteListFilters {
+  search?: string;
+  siteType?: StorageSiteType;
+  isActive?: boolean;
+}
+
+export interface SiteVariantStock {
+  id?: string;
+  site_id: string;
+  site_code?: string;
+  site_name?: string;
+  site_type?: StorageSiteType;
+  site_is_default?: boolean;
+  variant_id: string;
+  product_id?: string;
+  product_name?: string;
+  variant_name?: string;
+  sku?: string;
+  base_unit?: string;
+  current_stock: number;
+  reserved_stock: number;
+  soft_hold_stock: number;
+  available_stock: number;
+  updated_at?: string;
+}

@@ -915,6 +915,11 @@ export type {
   StockOpnameDashboardSummary,
   StockOpnameSessionSummary,
   StockOpnameListResponse,
+  StorageSiteType,
+  StorageSite,
+  SiteVariantStock,
+  CreateStorageSiteRequest,
+  UpdateStorageSiteRequest,
 } from '@sahabat/shared/types';
 
 export type GoodsReceiptItemRecord = SharedGoodsReceiptItemRecord<VariantUnit>;

@@ -7,6 +7,8 @@ import {
   canManageTargetRole,
   getAssignableRoles,
   getPermissionGroups,
+  getRoleDisplayLabel,
+  getRoleLevel,
   hasPermission,
   resolvePermissions,
 } from '../rbac.js';
@@ -38,12 +40,27 @@ function run(): void {
   console.log('🧪 Menguji @sahabat/shared...');
 
   // 1. RBAC catalog & permission semantics
-  assert.equal(ALL_PERMISSIONS.length, 27);
-  assert.equal(PERMISSION_CATALOG.length, 27);
+  assert.equal(ALL_PERMISSIONS.length, 33);
+  assert.equal(PERMISSION_CATALOG.length, 33);
   assert.ok(ALL_PERMISSIONS.includes('logs:read'));
   assert.ok(ALL_PERMISSIONS.includes('logs:manage'));
+  assert.ok(ALL_PERMISSIONS.includes('orders:read'));
+  assert.ok(ALL_PERMISSIONS.includes('orders:create'));
+  assert.ok(ALL_PERMISSIONS.includes('orders:confirm'));
+  assert.ok(ALL_PERMISSIONS.includes('orders:cancel'));
+  assert.ok(ALL_PERMISSIONS.includes('transfers:create'));
+  assert.ok(ALL_PERMISSIONS.includes('transfers:receive'));
   assert.ok(DEFAULT_ROLE_PERMISSIONS.kasir.includes('reservations:cancel'));
-  assert.ok(getPermissionGroups().length >= 8);
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.kasir.includes('orders:confirm'));
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.gudang.includes('transfers:create'));
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.pelayanan.includes('orders:create'));
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.pelayanan.includes('products:read'));
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.pelayanan.includes('stock:read'));
+  assert.equal(DEFAULT_ROLE_PERMISSIONS.pelayanan.includes('products:view_buy_price'), false);
+  assert.equal(DEFAULT_ROLE_PERMISSIONS.pelayanan.includes('orders:confirm'), false);
+  assert.equal(getRoleLevel('pelayanan'), 25);
+  assert.equal(getRoleDisplayLabel('pelayanan'), 'Pelayanan / Pramuniaga');
+  assert.ok(getPermissionGroups().length >= 10);
 
   // Strict mobile/backend semantics vs web fallbackOnEmpty
   assert.equal(hasPermission([], 'owner', 'products:view_buy_price'), true);
@@ -60,8 +77,9 @@ function run(): void {
 
   // Hierarchy & opname approval
   assert.equal(canManageTargetRole('admin', 'gudang'), true);
+  assert.equal(canManageTargetRole('admin', 'pelayanan'), true);
   assert.equal(canManageTargetRole('admin', 'owner'), false);
-  assert.deepEqual(getAssignableRoles('admin'), ['gudang', 'kasir']);
+  assert.deepEqual(getAssignableRoles('admin'), ['gudang', 'kasir', 'pelayanan']);
   assert.equal(canApproveOpname(['stock:adjust'], 'admin'), true);
   assert.equal(canApproveOpname(['stock:adjust'], 'gudang'), false);
   assert.equal(canApproveOpname(['stock:adjust', 'master:write'], 'supervisor'), true);

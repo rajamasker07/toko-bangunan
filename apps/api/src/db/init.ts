@@ -222,6 +222,17 @@ export async function initializeDatabase() {
         is_system: true,
         permissions: DEFAULT_ROLE_PERMISSIONS.kasir,
       },
+      {
+        code: 'pelayanan',
+        name: 'Pelayanan / Pramuniaga',
+        short_name: 'Pelayanan',
+        description:
+          'Mencatat nota pesanan pelanggan, memeriksa ketersediaan stok per lokasi, dan menyiapkan barang kecil tanpa akses HPP/kas.',
+        badge_color: 'cyan',
+        hierarchy_level: 25,
+        is_system: true,
+        permissions: DEFAULT_ROLE_PERMISSIONS.pelayanan,
+      },
     ];
 
     for (const roleDef of defaultRolesSeed) {
@@ -1421,6 +1432,131 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_movements_created_type
         ON stock_movements (created_at DESC, movement_type);
     `);
+
+    // 8n. Titik Lokasi Penyimpanan (Toko Utama & Multi-Gudang) & Saldo Stok per Lokasi (Issue #28)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS storage_sites (
+        id UUID PRIMARY KEY,
+        code VARCHAR(50) UNIQUE NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        site_type VARCHAR(20) NOT NULL CHECK (site_type IN ('MAIN_STORE', 'WAREHOUSE')),
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        address TEXT,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_storage_sites_code_upper
+        ON storage_sites (UPPER(BTRIM(code)));
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_storage_sites_single_default
+        ON storage_sites (is_default)
+        WHERE is_default = TRUE;
+      CREATE INDEX IF NOT EXISTS idx_storage_sites_type ON storage_sites(site_type);
+      CREATE INDEX IF NOT EXISTS idx_storage_sites_active ON storage_sites(is_active);
+
+      CREATE TABLE IF NOT EXISTS site_variant_stocks (
+        id UUID PRIMARY KEY,
+        site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+        current_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
+        reserved_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (reserved_stock >= 0),
+        soft_hold_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (soft_hold_stock >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_site_variant_stock UNIQUE (site_id, variant_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_site ON site_variant_stocks(site_id);
+      CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_variant ON site_variant_stocks(variant_id);
+    `);
+
+    // Tautan opsional warehouse_locations -> storage_sites (kompatibel PostgreSQL 9.5+)
+    if (!(await columnExists(client, 'warehouse_locations', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE warehouse_locations ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      await client.query(
+        'CREATE INDEX IF NOT EXISTS idx_warehouse_locations_site ON warehouse_locations(site_id);'
+      );
+    }
+
+    // Seed lokasi default Toko Utama & Gudang 1 bila tabel storage_sites masih kosong
+    const sitesCountRes = await client.query('SELECT COUNT(*)::int AS count FROM storage_sites');
+    if (sitesCountRes.rows[0].count === 0) {
+      const defaultSitesSeed = [
+        {
+          code: 'TOKO-UTAMA',
+          name: 'Toko Utama',
+          site_type: 'MAIN_STORE',
+          is_default: false,
+          address: null,
+          notes: 'Titik display & transaksi utama toko',
+        },
+        {
+          code: 'GUDANG-1',
+          name: 'Gudang 1',
+          site_type: 'WAREHOUSE',
+          is_default: true,
+          address: null,
+          notes: 'Gudang utama penyimpan stok & operasional default',
+        },
+      ];
+      for (const s of defaultSitesSeed) {
+        await client.query(
+          `INSERT INTO storage_sites (
+             id, code, name, site_type, is_default, is_active, address, notes, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+           ON CONFLICT (code) DO NOTHING`,
+          [generateUUIDv7(), s.code, s.name, s.site_type, s.is_default, s.address, s.notes]
+        );
+      }
+    }
+
+    // Pastikan selalu ada tepat 1 lokasi default aktif
+    let defaultSiteRes = await client.query(
+      `SELECT id FROM storage_sites WHERE is_default = TRUE LIMIT 1`
+    );
+    if (defaultSiteRes.rowCount === 0) {
+      await client.query(`
+        UPDATE storage_sites
+        SET is_default = TRUE, is_active = TRUE, updated_at = CURRENT_TIMESTAMP
+        WHERE id = (
+          SELECT id FROM storage_sites
+          ORDER BY (UPPER(code) = 'GUDANG-1') DESC, is_active DESC, created_at ASC
+          LIMIT 1
+        )
+      `);
+      defaultSiteRes = await client.query(
+        `SELECT id FROM storage_sites WHERE is_default = TRUE LIMIT 1`
+      );
+    }
+
+    // Backfill idempoten: salin saldo product_variants yang belum tercatat di site_variant_stocks ke lokasi default
+    const defaultSiteId = defaultSiteRes.rows[0]?.id as string | undefined;
+    if (defaultSiteId) {
+      const unmappedVariantsRes = await client.query(`
+        SELECT pv.id AS variant_id,
+               GREATEST(COALESCE(pv.current_stock, 0), 0) AS current_stock,
+               GREATEST(COALESCE(pv.reserved_stock, 0), 0) AS reserved_stock
+        FROM product_variants pv
+        WHERE NOT EXISTS (
+          SELECT 1 FROM site_variant_stocks svs WHERE svs.variant_id = pv.id
+        )
+      `);
+      for (const row of unmappedVariantsRes.rows as Array<{
+        variant_id: string;
+        current_stock: string | number;
+        reserved_stock: string | number;
+      }>) {
+        await client.query(
+          `INSERT INTO site_variant_stocks (
+             id, site_id, variant_id, current_stock, reserved_stock, soft_hold_stock, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+           ON CONFLICT (site_id, variant_id) DO NOTHING`,
+          [generateUUIDv7(), defaultSiteId, row.variant_id, row.current_stock, row.reserved_stock]
+        );
+      }
+    }
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);

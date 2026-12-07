@@ -30,6 +30,7 @@
     "test:issue23": "tsx src/scripts/testIssue23VelocityAndStockAlerts.ts",
     "test:issue24": "tsx src/scripts/testIssue24WebFlows.ts",
     "test:issue26": "tsx src/scripts/testIssue26Navigation.ts",
+    "test:issue28": "tsx src/scripts/testIssue28SitesAndPelayanan.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",
