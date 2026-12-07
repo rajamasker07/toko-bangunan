@@ -1,5 +1,6 @@
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid, validateOptionalIdempotencyKey } from '../utils/idempotency.js';
+import { validateOptionalSiteIdentifier } from '../services/siteStockService.js';
 import { roundStockQty } from './stockValidator.js';
 
 export const STOCK_OPNAME_STATUSES = [
@@ -39,6 +40,7 @@ export interface OpnameCountBreakdownItem {
 
 export interface ValidatedCreateOpnameSessionInput {
   title?: string;
+  site_id?: string;
   scope_type: StockOpnameScopeType;
   category_id?: string;
   warehouse_location_id?: string;
@@ -340,8 +342,11 @@ export function validateCreateOpnameSessionInput(raw: unknown): ValidatedCreateO
     maxItems = parsedMax;
   }
 
+  const siteId = validateOptionalSiteIdentifier(obj.site_id);
+
   return {
     title,
+    ...(siteId ? { site_id: siteId } : {}),
     scope_type: scopeType,
     category_id: categoryId,
     warehouse_location_id: warehouseLocationId,

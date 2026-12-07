@@ -17,9 +17,11 @@ export class GoodsReceiptController {
   static async list(req: Request, res: Response) {
     try {
       const { status, supplierId, hasRejection, search, limit, offset } = req.query;
+      const siteId = req.query.siteId ?? req.query.site_id;
       const result = await GoodsReceiptService.listGoodsReceipts({
         status: typeof status === 'string' ? status : undefined,
         supplierId: typeof supplierId === 'string' ? supplierId : undefined,
+        siteId: typeof siteId === 'string' ? siteId : undefined,
         hasRejection:
           hasRejection === 'true' || hasRejection === '1'
             ? true

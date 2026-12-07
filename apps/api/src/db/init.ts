@@ -1558,6 +1558,83 @@ export async function initializeDatabase() {
       }
     }
 
+    // 8o. Tautan site_id pada tabel mutasi & dokumen stok eksisting (Issue #29, kompatibel PostgreSQL 9.5+)
+    if (!(await columnExists(client, 'stock_movements', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE stock_movements ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      if (defaultSiteId) {
+        await client.query('UPDATE stock_movements SET site_id = $1 WHERE site_id IS NULL;', [
+          defaultSiteId,
+        ]);
+      }
+    }
+    await client.query(
+      'CREATE INDEX IF NOT EXISTS idx_stock_movements_site_created ON stock_movements(site_id, created_at DESC);'
+    );
+
+    if (!(await columnExists(client, 'goods_receipts', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE goods_receipts ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      if (defaultSiteId) {
+        await client.query('UPDATE goods_receipts SET site_id = $1 WHERE site_id IS NULL;', [
+          defaultSiteId,
+        ]);
+      }
+    }
+    await client.query(
+      'CREATE INDEX IF NOT EXISTS idx_goods_receipts_site ON goods_receipts(site_id);'
+    );
+
+    if (!(await columnExists(client, 'goods_issues', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE goods_issues ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      if (defaultSiteId) {
+        await client.query('UPDATE goods_issues SET site_id = $1 WHERE site_id IS NULL;', [
+          defaultSiteId,
+        ]);
+      }
+    }
+    await client.query(
+      'CREATE INDEX IF NOT EXISTS idx_goods_issues_site ON goods_issues(site_id);'
+    );
+
+    if (!(await columnExists(client, 'stock_reservations', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE stock_reservations ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      if (defaultSiteId) {
+        await client.query('UPDATE stock_reservations SET site_id = $1 WHERE site_id IS NULL;', [
+          defaultSiteId,
+        ]);
+      }
+    }
+    await client.query(
+      'CREATE INDEX IF NOT EXISTS idx_stock_reservations_site ON stock_reservations(site_id);'
+    );
+
+    if (!(await columnExists(client, 'stock_opname_sessions', 'site_id'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_sessions ADD COLUMN site_id UUID REFERENCES storage_sites(id) ON DELETE SET NULL;'
+      );
+      if (defaultSiteId) {
+        await client.query(
+          `UPDATE stock_opname_sessions s
+           SET site_id = COALESCE(
+             (SELECT wl.site_id FROM warehouse_locations wl WHERE wl.id = s.warehouse_location_id),
+             $1
+           )
+           WHERE s.site_id IS NULL;`,
+          [defaultSiteId]
+        );
+      }
+    }
+    await client.query(
+      'CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_site ON stock_opname_sessions(site_id);'
+    );
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

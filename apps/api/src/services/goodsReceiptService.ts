@@ -9,6 +9,7 @@ import {
   saveIdempotencyResult,
 } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
+import { SiteStockService } from './siteStockService.js';
 import {
   validateAddGoodsReceiptItemInput,
   validateCancelGoodsReceiptInput,
@@ -93,6 +94,7 @@ export class GoodsReceiptService {
   static async listGoodsReceipts(filters?: {
     status?: string;
     supplierId?: string;
+    siteId?: string;
     hasRejection?: boolean;
     search?: string;
     limit?: number;
@@ -117,6 +119,16 @@ export class GoodsReceiptService {
       }
       params.push(filters.supplierId.trim());
       conditions.push(`gr.supplier_id = $${params.length}`);
+    }
+
+    if (filters?.siteId && filters.siteId.trim() !== '' && filters.siteId.toUpperCase() !== 'ALL') {
+      const trimmedSite = filters.siteId.trim();
+      params.push(trimmedSite);
+      if (isValidUuid(trimmedSite)) {
+        conditions.push(`gr.site_id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(st.code)) = UPPER(BTRIM($${params.length}))`);
+      }
     }
 
     if (filters?.hasRejection === true) {
@@ -164,6 +176,9 @@ export class GoodsReceiptService {
       SELECT
         gr.id,
         gr.receipt_code,
+        gr.site_id,
+        st.code AS site_code,
+        st.name AS site_name,
         gr.supplier_id,
         s.name AS supplier_name,
         s.code AS supplier_code,
@@ -193,6 +208,7 @@ export class GoodsReceiptService {
         COALESCE(agg.items_preview, '[]'::json) AS items
       FROM goods_receipts gr
       JOIN suppliers s ON s.id = gr.supplier_id
+      LEFT JOIN storage_sites st ON st.id = gr.site_id
       LEFT JOIN supplier_invoices si ON si.id = gr.supplier_invoice_id
       LEFT JOIN users u ON u.id = gr.user_id
       LEFT JOIN LATERAL (
@@ -249,6 +265,7 @@ export class GoodsReceiptService {
       SELECT COUNT(*)::int AS total
       FROM goods_receipts gr
       JOIN suppliers s ON s.id = gr.supplier_id
+      LEFT JOIN storage_sites st ON st.id = gr.site_id
       ${whereClause}
     `;
 
@@ -296,6 +313,9 @@ export class GoodsReceiptService {
       SELECT
         gr.id,
         gr.receipt_code,
+        gr.site_id,
+        st.code AS site_code,
+        st.name AS site_name,
         gr.supplier_id,
         s.name AS supplier_name,
         s.code AS supplier_code,
@@ -420,6 +440,7 @@ export class GoodsReceiptService {
         ) AS active_sales
       FROM goods_receipts gr
       JOIN suppliers s ON s.id = gr.supplier_id
+      LEFT JOIN storage_sites st ON st.id = gr.site_id
       LEFT JOIN supplier_invoices si ON si.id = gr.supplier_invoice_id
       LEFT JOIN users u ON u.id = gr.user_id
       WHERE ${whereSql}
@@ -483,6 +504,7 @@ export class GoodsReceiptService {
       idempotencyKey && idempotencyUserId
         ? computeRequestHash({
             supplier_id: validated.supplier_id,
+            site_id: validated.site_id,
             supplier_invoice_id: validated.supplier_invoice_id,
             delivery_note_no: validated.delivery_note_no,
             purchase_order_no: validated.purchase_order_no,
@@ -546,20 +568,23 @@ export class GoodsReceiptService {
         }
       }
 
+      const targetSite = await SiteStockService.resolveTargetSite(client, validated.site_id);
+
       const receiptId = generateUUIDv7();
       const receiptCode = await this.generateUniqueReceiptCode(client);
       const actorName = (actor.fullName || 'Staf Gudang').slice(0, 100);
 
-      // 3. Insert header dengan status awal PENDING
+      // 3. Insert header dengan status awal PENDING & site_id tujuan
       await client.query(
         `INSERT INTO goods_receipts (
-          id, receipt_code, supplier_id, supplier_invoice_id,
+          id, receipt_code, site_id, supplier_id, supplier_invoice_id,
           delivery_note_no, purchase_order_no, driver_name, vehicle_plate,
           status, notes, user_id, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9, $10, $11)`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', $10, $11, $12)`,
         [
           receiptId,
           receiptCode,
+          targetSite.id,
           validated.supplier_id,
           validated.supplier_invoice_id,
           validated.delivery_note_no,
@@ -671,21 +696,10 @@ export class GoodsReceiptService {
         // Bila mode Bongkar Langsung menyertakan qty_received_base atau qty_rejected_base
         if (item.qty_received_base > 0 || item.qty_rejected_base > 0) {
           let movementId: string | null = null;
-          const prevStock = roundStockQty(Number(variantRow.current_stock || 0));
-          let newStock = prevStock;
 
-          // PENTING: HANYA qty_received_base (barang bagus) yang menambah current_stock & stock_movements.
-          // Barang rusak yang ditolak di truk (qty_rejected_base) TIDAK menyentuh current_stock rak!
+          // PENTING: HANYA qty_received_base (barang bagus) yang menambah stok lokasi & stock_movements.
+          // Barang rusak yang ditolak di truk (qty_rejected_base) TIDAK menyentuh stok rak!
           if (item.qty_received_base > 0) {
-            newStock = roundStockQty(prevStock + item.qty_received_base);
-            await client.query(
-              `UPDATE product_variants
-               SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-               WHERE id = $2`,
-              [newStock, item.variant_id]
-            );
-
-            movementId = generateUUIDv7();
             const refText = validated.delivery_note_no
               ? `${receiptCode} / ${validated.delivery_note_no}`
               : receiptCode;
@@ -694,29 +708,24 @@ export class GoodsReceiptService {
                 ? ` [Ditolak rusak di truk: ${item.qty_rejected_base} ${baseUnitName} — ${item.rejection_reason}]`
                 : '';
             const movementNotes =
-              `Penerimaan truk ${receiptCode} (${suppRes.rows[0].name}): +${item.qty_received_base} ${baseUnitName} bagus` +
+              `Penerimaan truk ${receiptCode} (${suppRes.rows[0].name}) ke ${targetSite.name}: +${item.qty_received_base} ${baseUnitName} bagus` +
               rejectNoteSuffix +
               (item.notes ? ` • ${item.notes}` : '');
 
-            await client.query(
-              `INSERT INTO stock_movements (
-                id, product_id, variant_id, movement_type,
-                previous_stock, quantity_change, current_stock,
-                reference_no, notes, created_by, user_id
-              ) VALUES ($1, $2, $3, 'PURCHASE_RESTOCK', $4, $5, $6, $7, $8, $9, $10)`,
-              [
-                movementId,
-                variantRow.product_id,
-                item.variant_id,
-                prevStock,
-                item.qty_received_base,
-                newStock,
-                refText.slice(0, 100),
-                movementNotes.slice(0, 1000),
-                actorName,
-                actor.userId || null,
-              ]
-            );
+            const mutation = await SiteStockService.mutateSiteStock(client, {
+              variantId: item.variant_id,
+              targetSite,
+              currentDelta: item.qty_received_base,
+              skipReservedFloorCheck: true,
+              movement: {
+                movementType: 'PURCHASE_RESTOCK',
+                referenceNo: refText.slice(0, 100),
+                notes: movementNotes.slice(0, 1000),
+                createdBy: actorName,
+                userId: actor.userId || null,
+              },
+            });
+            movementId = mutation.movementId;
           }
 
           immediateEventItems.push({
@@ -867,6 +876,7 @@ export class GoodsReceiptService {
         );
       }
 
+      const targetSite = await SiteStockService.resolveTargetSite(client, receipt.site_id);
       const actorName = (actor.fullName || 'Staf Gudang').slice(0, 100);
       const effectiveDeliveryNote = validated.delivery_note_no || receipt.delivery_note_no || null;
       const effectiveDriver = validated.driver_name || receipt.driver_name || null;
@@ -875,12 +885,19 @@ export class GoodsReceiptService {
       // Update info supir/plat/surat jalan pada header jika baru dilengkapi saat truk tiba
       await client.query(
         `UPDATE goods_receipts
-         SET delivery_note_no = COALESCE($1, delivery_note_no),
-             driver_name = COALESCE($2, driver_name),
-             vehicle_plate = COALESCE($3, vehicle_plate),
+         SET site_id = COALESCE(site_id, $1),
+             delivery_note_no = COALESCE($2, delivery_note_no),
+             driver_name = COALESCE($3, driver_name),
+             vehicle_plate = COALESCE($4, vehicle_plate),
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $4`,
-        [validated.delivery_note_no, validated.driver_name, validated.vehicle_plate, trimmedReceiptId]
+         WHERE id = $5`,
+        [
+          targetSite.id,
+          validated.delivery_note_no,
+          validated.driver_name,
+          validated.vehicle_plate,
+          trimmedReceiptId,
+        ]
       );
 
       const eventItemsSnapshot: any[] = [];
@@ -964,20 +981,9 @@ export class GoodsReceiptService {
         let movementId: string | null = null;
         const baseUnitName = String(itemRow.base_unit_name || itemRow.unit_name || 'Unit');
 
-        // PENTING: Hanya barang bagus (qty_received_base > 0) yang menambah stok rak.
+        // PENTING: Hanya barang bagus (qty_received_base > 0) yang menambah stok lokasi.
         // Barang rusak yang ditolak di truk (qty_rejected_base > 0) TIDAK mengurangi stok rak.
         if (reqItem.qty_received_base > 0) {
-          const prevStock = roundStockQty(Number(itemRow.current_stock || 0));
-          const newStock = roundStockQty(prevStock + reqItem.qty_received_base);
-
-          await client.query(
-            `UPDATE product_variants
-             SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $2`,
-            [newStock, itemRow.variant_id]
-          );
-
-          movementId = generateUUIDv7();
           const refText = effectiveDeliveryNote
             ? `${receipt.receipt_code} / ${effectiveDeliveryNote}`
             : receipt.receipt_code;
@@ -986,29 +992,24 @@ export class GoodsReceiptService {
               ? ` [Ditolak rusak di truk: ${reqItem.qty_rejected_base} ${baseUnitName} — ${reqItem.rejection_reason}]`
               : '';
           const movementNotes =
-            `Bongkar truk ${receipt.receipt_code} (${receipt.supplier_name}): +${reqItem.qty_received_base} ${baseUnitName} bagus` +
+            `Bongkar truk ${receipt.receipt_code} (${receipt.supplier_name}) ke ${targetSite.name}: +${reqItem.qty_received_base} ${baseUnitName} bagus` +
             rejectSuffix +
             (validated.notes ? ` • ${validated.notes}` : '');
 
-          await client.query(
-            `INSERT INTO stock_movements (
-              id, product_id, variant_id, movement_type,
-              previous_stock, quantity_change, current_stock,
-              reference_no, notes, created_by, user_id
-            ) VALUES ($1, $2, $3, 'PURCHASE_RESTOCK', $4, $5, $6, $7, $8, $9, $10)`,
-            [
-              movementId,
-              itemRow.product_id,
-              itemRow.variant_id,
-              prevStock,
-              reqItem.qty_received_base,
-              newStock,
-              refText.slice(0, 100),
-              movementNotes.slice(0, 1000),
-              actorName,
-              actor.userId || null,
-            ]
-          );
+          const mutation = await SiteStockService.mutateSiteStock(client, {
+            variantId: itemRow.variant_id,
+            targetSite,
+            currentDelta: reqItem.qty_received_base,
+            skipReservedFloorCheck: true,
+            movement: {
+              movementType: 'PURCHASE_RESTOCK',
+              referenceNo: refText.slice(0, 100),
+              notes: movementNotes.slice(0, 1000),
+              createdBy: actorName,
+              userId: actor.userId || null,
+            },
+          });
+          movementId = mutation.movementId;
         }
 
         const remainingAfter = roundStockQty(

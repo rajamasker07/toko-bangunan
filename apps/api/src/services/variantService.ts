@@ -5,6 +5,11 @@ import { PriceHistoryService } from './priceHistoryService.js';
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
+import {
+  SiteStockService,
+  buildVariantSiteStocksSubquerySql,
+  normalizeSiteStocksArray,
+} from './siteStockService.js';
 
 export class VariantService {
   /**
@@ -40,6 +45,7 @@ export class VariantService {
         COALESCE(pv.attributes, '{}'::jsonb) AS attributes,
         pv.created_at,
         pv.updated_at,
+        ${buildVariantSiteStocksSubquerySql('pv')} AS site_stocks,
         COALESCE(
           (
             SELECT json_agg(
@@ -156,6 +162,7 @@ export class VariantService {
       is_out_of_stock: availableStock <= 0,
       is_active: row.is_active,
       attributes: row.attributes || {},
+      site_stocks: normalizeSiteStocksArray(row.site_stocks, row.id),
       units: sanitizedUnits,
       locations,
       product: row.product,
@@ -196,6 +203,7 @@ export class VariantService {
       variant_name: string;
       sku?: string;
       barcode?: string;
+      site_id?: string;
       initial_stock?: number;
       min_stock?: number;
       attributes?: Record<string, string>;
@@ -272,15 +280,17 @@ export class VariantService {
         }
       }
 
-      if (initialStock > 0) {
-        const moveId = generateUUIDv7();
-        await client.query(
-          `INSERT INTO stock_movements (
-            id, product_id, variant_id, movement_type, previous_stock, quantity_change, current_stock, reference_no, notes, created_by, user_id
-          ) VALUES ($1, $2, $3, 'INITIAL_STOCK', 0, $4, $4, $5, 'Stok awal varian baru ditambahkan', $6, $7)`,
-          [moveId, productId, variantId, initialStock, `ADD-${sku}`, actorName, actorId]
-        );
-      }
+      await SiteStockService.initializeVariantSiteStock(client, {
+        productId,
+        variantId,
+        initialStock,
+        siteId: data.site_id,
+        recordMovementIfPositive: true,
+        referenceNo: `ADD-${sku}`,
+        notes: 'Stok awal varian baru ditambahkan',
+        createdBy: actorName,
+        userId: actorId,
+      });
 
       await client.query('COMMIT');
 

@@ -13,6 +13,7 @@ import {
 } from '@sahabat/shared/types';
 import { AppHttpError } from '../utils/errors.js';
 import { validateOptionalIdempotencyKey } from '../utils/idempotency.js';
+import { validateOptionalSiteIdentifier } from '../services/siteStockService.js';
 
 export {
   STOCK_ADJUSTMENT_MODES,
@@ -66,6 +67,7 @@ export type PriceUpdateOnRestock = z.infer<typeof priceUpdateOnRestockSchema>;
 
 export interface ValidatedAdjustStockInput {
   variant_id: string;
+  site_id?: string;
   adjustment_mode: StockAdjustmentMode;
   amount: number;
   movement_type: ManualStockActionType;
@@ -282,8 +284,12 @@ export function validateAdjustStockInput(raw: unknown): ValidatedAdjustStockInpu
     expectedPreviousStock = roundStockQty(parsedExpected);
   }
 
+  // 10. Validasi site_id opsional (UUID atau kode lokasi, fallback ke site default di service)
+  const siteId = validateOptionalSiteIdentifier(body.site_id);
+
   return {
     variant_id: variantId,
+    ...(siteId ? { site_id: siteId } : {}),
     adjustment_mode: adjustmentMode,
     amount: roundedAmount,
     movement_type: movementType,

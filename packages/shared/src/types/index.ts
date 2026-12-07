@@ -107,6 +107,9 @@ export type GoodsIssueItem = GoodsIssueItemRecord;
 export interface GoodsIssueDetailPayload {
   id: string;
   issue_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   issue_type: GoodsIssueType;
   status: GoodsIssueStatus;
   recipient_name: string | null;
@@ -135,6 +138,7 @@ export type GoodsIssueDetail = GoodsIssueDetailPayload;
 
 export interface GoodsIssueListFilters {
   status?: 'ALL' | GoodsIssueStatus;
+  siteId?: string;
   issueType?: 'ALL' | GoodsIssueType;
   search?: string;
   limit?: number;
@@ -150,6 +154,7 @@ export interface GoodsIssueListResponse {
 
 export interface CreateGoodsIssueRequest {
   issue_type: GoodsIssueType;
+  site_id?: string | null;
   recipient_name?: string;
   manual_invoice_no?: string;
   vehicle_plate?: string;
@@ -458,6 +463,9 @@ export interface GoodsReceiptDetailPayload<
 > {
   id: string;
   receipt_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   supplier_id: string;
   supplier_name: string;
   supplier_code?: string | null;
@@ -498,6 +506,7 @@ export type GoodsReceiptDetail<
 export interface GoodsReceiptListFilters {
   status?: string;
   supplierId?: string;
+  siteId?: string;
   hasRejection?: boolean;
   search?: string;
   limit?: number;
@@ -518,6 +527,7 @@ export interface CreateGoodsReceiptItemInput {
 
 export interface CreateGoodsReceiptRequest {
   supplier_id: string;
+  site_id?: string | null;
   supplier_invoice_id?: string;
   delivery_note_no?: string;
   purchase_order_no?: string;
@@ -606,6 +616,9 @@ export interface StockOpnameDashboardSummary {
 export interface StockOpnameSessionSummary {
   id: string;
   session_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
   title: string;
   scope_type: StockOpnameScopeType;
   category_id: string | null;
@@ -687,6 +700,7 @@ export interface StockOpnameSessionDetail<TUnit = SharedVariantUnitRecord>
 
 export interface StockOpnameListFilters {
   status?: string;
+  siteId?: string;
   scopeType?: string;
   categoryId?: string;
   search?: string;
@@ -703,8 +717,10 @@ export interface StockOpnameListResponse {
 
 export interface CreateStockOpnameSessionRequest {
   title: string;
+  site_id?: string | null;
   scope_type: StockOpnameScopeType;
   category_id?: string | null;
+  warehouse_location_id?: string | null;
   zone_name?: string | null;
   is_blind_count?: boolean;
   notes?: string | null;

@@ -16,6 +16,10 @@ export class GoodsIssueController {
   static async list(req: Request, res: Response) {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const siteId =
+        typeof (req.query.siteId ?? req.query.site_id) === 'string'
+          ? String(req.query.siteId ?? req.query.site_id)
+          : undefined;
       const issueType =
         typeof (req.query.issueType ?? req.query.issue_type) === 'string'
           ? String(req.query.issueType ?? req.query.issue_type)
@@ -34,6 +38,7 @@ export class GoodsIssueController {
 
       const data = await GoodsIssueService.listGoodsIssues({
         status,
+        siteId,
         issueType,
         dateFrom,
         dateTo,
