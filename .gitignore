@@ -46,3 +46,8 @@ apps/gudang-mobile/web-build/
 
 # Uploaded Proof-of-Delivery media files
 apps/api/uploads/
+
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json
