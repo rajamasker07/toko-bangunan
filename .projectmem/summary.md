@@ -21,7 +21,6 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - No decisions logged yet.
 
 ## Notes
-- feat(analytics): add empty/critical stock center, supplier restock & stock velocity (#23)
 - feat(web): add Goods Receipts monitoring & Stock Opname approval (#24)
 - feat(branding): rebrand web UI to Sahabat Admin & sync dynamic version badge (#25)
 - feat(ui): add collapsible sidebar submenus, badge aggregation & Ctrl+K switcher (#26)
@@ -31,12 +30,13 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - feat(mobile): add GitHub Releases in-app APK updater
 - chore(release): v1.3.1
 - chore(release): v1.3.2
+- New feature: add .gitignore [.antigravityignore]
 
 ## Key files
 - `backend/package.json`
 - `frontend/src/components/Sidebar.tsx`
-- `frontend/src/App.tsx`
 - `frontend/src/services/api.ts`
+- `frontend/src/App.tsx`
 - `package.json`
 - `frontend/src/types/index.ts`
 - `frontend/src/utils/rbac.ts`
@@ -48,11 +48,11 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - `apps/gudang-mobile/package.json`
 - `packages/shared/package.json`
 - `.github/workflows/release-mobile-apk.yml`
-- `mobile/src/types/index.ts`
-- `backend/src/routes/api.ts`
 - `backend/src/db/init.ts`
+- `mobile/app/(tabs)/index.tsx`
+- `backend/src/routes/api.ts`
 - `mobile/app/v/[id].tsx`
-- `mobile/app/_layout.tsx`
+- `mobile/src/types/index.ts`
 
 ## Open questions
 - None logged yet.
