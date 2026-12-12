@@ -21,7 +21,6 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - No decisions logged yet.
 
 ## Notes
-- feat(web): add Goods Receipts monitoring & Stock Opname approval (#24)
 - feat(branding): rebrand web UI to Sahabat Admin & sync dynamic version badge (#25)
 - feat(ui): add collapsible sidebar submenus, badge aggregation & Ctrl+K switcher (#26)
 - chore(release): v1.3.0
@@ -31,6 +30,7 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - chore(release): v1.3.1
 - chore(release): v1.3.2
 - New feature: add .gitignore [.antigravityignore]
+- New feature: add summarymem file
 
 ## Key files
 - `backend/package.json`
@@ -38,21 +38,21 @@ Sistem POS & Inventaris Toko Bahan Bangunan (Monorepo)
 - `frontend/src/services/api.ts`
 - `frontend/src/App.tsx`
 - `package.json`
-- `frontend/src/types/index.ts`
 - `frontend/src/utils/rbac.ts`
+- `frontend/src/types/index.ts`
 - `frontend/src/utils/whatsapp.ts`
-- `CHANGELOG.md`
 - `version.json`
-- `apps/admin-web/package.json`
+- `CHANGELOG.md`
 - `apps/api/package.json`
 - `apps/gudang-mobile/package.json`
+- `apps/admin-web/package.json`
 - `packages/shared/package.json`
 - `.github/workflows/release-mobile-apk.yml`
-- `backend/src/db/init.ts`
-- `mobile/app/(tabs)/index.tsx`
-- `backend/src/routes/api.ts`
 - `mobile/app/v/[id].tsx`
+- `backend/src/db/init.ts`
+- `mobile/src/services/apiClient.ts`
 - `mobile/src/types/index.ts`
+- `backend/src/routes/api.ts`
 
 ## Open questions
 - None logged yet.
