@@ -817,3 +817,44 @@ export interface SiteVariantStock {
   available_stock: number;
   updated_at?: string;
 }
+
+export type StockTransferStatus = 'IN_TRANSIT' | 'COMPLETED' | 'CANCELLED';
+
+export interface StockTransferItem {
+  id: string;
+  transfer_id: string;
+  variant_id: string;
+  product_id?: string;
+  product_name?: string;
+  variant_name?: string;
+  sku?: string;
+  base_unit?: string;
+  unit_name: string;
+  conversion_factor: number;
+  qty_unit: number;
+  qty_base: number;
+  created_at?: string;
+}
+
+export interface StockTransfer {
+  id: string;
+  transfer_code: string;
+  from_site_id: string;
+  from_site_code?: string;
+  from_site_name?: string;
+  to_site_id: string;
+  to_site_code?: string;
+  to_site_name?: string;
+  status: StockTransferStatus;
+  notes?: string | null;
+  sent_by?: string | null;
+  sent_by_name?: string | null;
+  received_by?: string | null;
+  received_by_name?: string | null;
+  receive_notes?: string | null;
+  sent_at: string;
+  received_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  items?: StockTransferItem[];
+}
