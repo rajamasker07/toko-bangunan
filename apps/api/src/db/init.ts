@@ -1635,6 +1635,44 @@ export async function initializeDatabase() {
       'CREATE INDEX IF NOT EXISTS idx_stock_opname_sessions_site ON stock_opname_sessions(site_id);'
     );
 
+    // 8p. Tabel transfer stok antar-lokasi (Issue #30: 1-langkah saat ini, skema siap 2-langkah)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS stock_transfers (
+        id UUID PRIMARY KEY,
+        transfer_code VARCHAR(50) NOT NULL UNIQUE,
+        from_site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        to_site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED'
+          CHECK (status IN ('IN_TRANSIT', 'COMPLETED', 'CANCELLED')),
+        notes TEXT,
+        sent_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        received_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        receive_notes TEXT,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        received_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT chk_stock_transfers_distinct_sites CHECK (from_site_id <> to_site_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_transfers_status ON stock_transfers(status);
+      CREATE INDEX IF NOT EXISTS idx_stock_transfers_from_site ON stock_transfers(from_site_id, sent_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_transfers_to_site ON stock_transfers(to_site_id, sent_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_stock_transfers_sent_at ON stock_transfers(sent_at DESC);
+
+      CREATE TABLE IF NOT EXISTS stock_transfer_items (
+        id UUID PRIMARY KEY,
+        transfer_id UUID NOT NULL REFERENCES stock_transfers(id) ON DELETE CASCADE,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL DEFAULT 1,
+        qty_unit NUMERIC(18, 6) NOT NULL CHECK (qty_unit > 0),
+        qty_base NUMERIC(18, 6) NOT NULL CHECK (qty_base > 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_transfer ON stock_transfer_items(transfer_id);
+      CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_variant ON stock_transfer_items(variant_id);
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 
