@@ -928,6 +928,18 @@ export type {
   SiteVariantStock,
   CreateStorageSiteRequest,
   UpdateStorageSiteRequest,
+  StockTransferStatus,
+  StockTransferItem,
+  StockTransfer,
+  StockTransferSummary,
+  StockTransferListFilters,
+  StockTransferListResponse,
+  CreateStockTransferItemRequest,
+  CreateStockTransferRequest,
+  StoreReplenishmentSeverity,
+  StoreReplenishmentWarehouseSource,
+  StoreReplenishmentAlertItem,
+  StoreReplenishmentAlertsResponse,
 } from '@sahabat/shared/types';
 
 export type GoodsReceiptItemRecord = SharedGoodsReceiptItemRecord<VariantUnit>;

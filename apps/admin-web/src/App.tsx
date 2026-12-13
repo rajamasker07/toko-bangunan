@@ -9,6 +9,7 @@ import {
   Category,
   Brand,
   Supplier,
+  StorageSite,
   DashboardSummary,
   ReservationAlertSummary,
   GoodsReceiptSummaryStats,
@@ -42,6 +43,8 @@ import { InventoryAnalyticsView } from './components/InventoryAnalyticsView';
 import { CategoryManagementView } from './components/CategoryManagementView';
 import { BrandManagementView } from './components/BrandManagementView';
 import { SupplierManagementView } from './components/SupplierManagementView';
+import { StorageSiteManagementView } from './components/StorageSiteManagementView';
+import { StockTransferView, type TransferPrefillPayload } from './components/StockTransferView';
 import { DocsView } from './components/DocsView';
 import { LoginView } from './components/LoginView';
 import { ProfileAccountModal } from './components/ProfileAccountModal';
@@ -97,6 +100,11 @@ export const App: React.FC = () => {
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loadingSuppliers, setLoadingSuppliers] = useState<boolean>(false);
+
+  const [storageSites, setStorageSites] = useState<StorageSite[]>([]);
+  const [loadingSites, setLoadingSites] = useState<boolean>(false);
+  const [inTransitTransferCount, setInTransitTransferCount] = useState<number>(0);
+  const [transferPrefill, setTransferPrefill] = useState<TransferPrefillPayload | null>(null);
 
   const [reservationAlerts, setReservationAlerts] = useState<ReservationAlertSummary | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState<boolean>(false);
@@ -198,6 +206,9 @@ export const App: React.FC = () => {
   const suppliersRef = useRef(suppliers);
   suppliersRef.current = suppliers;
 
+  const storageSitesRef = useRef(storageSites);
+  storageSitesRef.current = storageSites;
+
   const productsRef = useRef(products);
   productsRef.current = products;
 
@@ -256,6 +267,19 @@ export const App: React.FC = () => {
     }
   }, [showToast]);
 
+  const loadStorageSites = useCallback(async () => {
+    try {
+      setLoadingSites(true);
+      const siteData = await api.getSites();
+      setStorageSites(siteData);
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Gagal memuat daftar titik lokasi', 'error');
+    } finally {
+      setLoadingSites(false);
+    }
+  }, [showToast]);
+
   const loadReservationAlerts = useCallback(async () => {
     try {
       setLoadingAlerts(true);
@@ -271,12 +295,16 @@ export const App: React.FC = () => {
   const loadWarehouseMonitorSummaries = useCallback(async () => {
     if (!can('stock:read')) return;
     try {
-      const [grSum, opSum] = await Promise.all([
+      const [grSum, opSum, trfRes] = await Promise.all([
         api.getGoodsReceiptSummary().catch(() => null),
         api.getOpnameSummary().catch(() => null),
+        api.getStockTransfers({ limit: 1 }).catch(() => null),
       ]);
       if (grSum) setGoodsReceiptSummary(grSum);
       if (opSum) setOpnameSummary(opSum);
+      if (trfRes?.summary) {
+        setInTransitTransferCount(trfRes.summary.in_transit_count || 0);
+      }
     } catch {
       // Non-fatal badge refresh
     }
@@ -352,6 +380,9 @@ export const App: React.FC = () => {
       setCategoriesTree([]);
       setBrands([]);
       setSuppliers([]);
+      setStorageSites([]);
+      setInTransitTransferCount(0);
+      setTransferPrefill(null);
       setSelectedProduct(null);
       setSelectedVariant(null);
       setIsCreateOpen(false);
@@ -385,6 +416,7 @@ export const App: React.FC = () => {
     loadCategories,
     loadBrands,
     loadSuppliers,
+    loadStorageSites,
     canAccess,
     showToast,
   });
@@ -396,6 +428,7 @@ export const App: React.FC = () => {
     loadCategories,
     loadBrands,
     loadSuppliers,
+    loadStorageSites,
     canAccess,
     showToast,
   };
@@ -414,6 +447,7 @@ export const App: React.FC = () => {
       loadCategories: fetchCategories,
       loadBrands: fetchBrands,
       loadSuppliers: fetchSuppliers,
+      loadStorageSites: fetchStorageSites,
     } = tabHandlersRef.current;
 
     if (!checkAccess(activeTab)) {
@@ -428,6 +462,7 @@ export const App: React.FC = () => {
       fetchWarehouseMonitor();
     } else if (activeTab === 'products') {
       fetchProducts();
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
     } else if (activeTab === 'categories') {
       fetchCategories();
     } else if (activeTab === 'adjust') {
@@ -437,6 +472,12 @@ export const App: React.FC = () => {
       fetchBrands();
     } else if (activeTab === 'suppliers') {
       fetchSuppliers();
+    } else if (activeTab === 'storage-sites') {
+      fetchStorageSites();
+    } else if (activeTab === 'stock-transfers') {
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
+      if (productsRef.current.length === 0) fetchProducts();
+      fetchWarehouseMonitor();
     } else if (activeTab === 'reservations') {
       if (productsRef.current.length === 0) {
         fetchProducts();
@@ -456,6 +497,7 @@ export const App: React.FC = () => {
       if (categoriesRef.current.length === 0) fetchCategories();
       if (brandsRef.current.length === 0) fetchBrands();
       if (suppliersRef.current.length === 0) fetchSuppliers();
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
     }
   }, [activeTab, isAuthenticated]);
 
@@ -826,6 +868,7 @@ export const App: React.FC = () => {
           criticalMarginCount={summary?.critical_margin_count || 0}
           activeReceiptCount={goodsReceiptSummary?.active_count || 0}
           pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
+          inTransitTransferCount={inTransitTransferCount}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
         />
@@ -894,6 +937,7 @@ export const App: React.FC = () => {
                   products={products}
                   categories={categories}
                   brands={brands}
+                  storageSites={storageSites}
                   loading={loadingProducts}
                   onRefresh={loadProducts}
                   onOpenCreate={handleOpenCreateProduct}
@@ -936,6 +980,7 @@ export const App: React.FC = () => {
               ) : selectedProduct ? (
                 <ProductDetailView
                   product={selectedProduct}
+                  storageSites={storageSites}
                   onBackToCatalog={() => {
                     setSelectedVariant(null);
                     setSelectedProduct(null);
@@ -970,7 +1015,14 @@ export const App: React.FC = () => {
               categories={categories}
               brands={brands}
               suppliers={suppliers}
+              storageSites={storageSites}
               onOpenStockAdjust={handleOpenAdjust}
+              onOpenTransferPrefill={(prefill) => {
+                setTransferPrefill(prefill);
+                if (storageSites.length === 0) loadStorageSites();
+                if (products.length === 0) loadProducts();
+                setActiveTab('stock-transfers');
+              }}
               showToast={showToast}
             />
           )}
@@ -998,6 +1050,23 @@ export const App: React.FC = () => {
                 loadProducts();
                 loadSummary();
               }}
+            />
+          )}
+
+          {activeTab === 'stock-transfers' && canAccess('stock-transfers') && (
+            <StockTransferView
+              sites={storageSites}
+              products={products}
+              prefillTransfer={transferPrefill}
+              onClearPrefill={() => setTransferPrefill(null)}
+              onSummaryChange={(sum) => setInTransitTransferCount(sum.in_transit_count || 0)}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+                loadStorageSites();
+                loadWarehouseMonitorSummaries();
+              }}
+              showToast={showToast}
             />
           )}
 
@@ -1067,6 +1136,15 @@ export const App: React.FC = () => {
               loading={loadingSuppliers}
               onRefresh={() => loadSuppliers(true)}
               onOpenImport={() => handleOpenImport('suppliers', 'suppliers')}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'storage-sites' && canAccess('storage-sites') && (
+            <StorageSiteManagementView
+              sites={storageSites}
+              loading={loadingSites}
+              onRefresh={loadStorageSites}
               showToast={showToast}
             />
           )}
@@ -1293,6 +1371,7 @@ export const App: React.FC = () => {
           criticalMarginCount: summary?.critical_margin_count || 0,
           activeReceiptCount: goodsReceiptSummary?.active_count || 0,
           pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
+          inTransitTransferCount,
         }}
       />
     </div>

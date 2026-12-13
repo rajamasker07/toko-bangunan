@@ -1496,4 +1496,121 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Multi-Location Storage Sites (Issue #28 / #31)
+  getSites: (filters?: { search?: string; siteType?: string; isActive?: boolean }) => {
+    const query = new URLSearchParams();
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.siteType) query.set('siteType', filters.siteType);
+    if (filters?.isActive !== undefined) query.set('isActive', String(filters.isActive));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StorageSite[]>(`/sites${qStr ? `?${qStr}` : ''}`);
+  },
+
+  getSiteById: (idOrCode: string) =>
+    fetchJson<import('../types').StorageSite>(`/sites/${encodeURIComponent(idOrCode)}`),
+
+  getSiteStocks: (
+    siteIdOrCode: string,
+    filters?: { search?: string; onlyInStock?: boolean; limit?: number; offset?: number }
+  ) => {
+    const query = new URLSearchParams();
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.onlyInStock) query.set('onlyInStock', 'true');
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<{
+      site: import('../types').StorageSite;
+      total: number;
+      limit: number;
+      offset: number;
+      items: import('../types').SiteVariantStock[];
+    }>(`/sites/${encodeURIComponent(siteIdOrCode)}/stocks${qStr ? `?${qStr}` : ''}`);
+  },
+
+  createSite: (payload: import('../types').CreateStorageSiteRequest) =>
+    fetchJson<import('../types').StorageSite>('/sites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateSite: (idOrCode: string, payload: import('../types').UpdateStorageSiteRequest) =>
+    fetchJson<import('../types').StorageSite>(`/sites/${encodeURIComponent(idOrCode)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Store Replenishment Alerts ("Stok Toko Menipis (Cadangan Gudang Tersedia)" — Issue #31)
+  getStoreReplenishmentAlerts: (filters?: {
+    severity?: string;
+    warehouseSiteId?: string;
+    categoryId?: string;
+    brand?: string;
+    search?: string;
+    targetCoverDays?: number;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.warehouseSiteId) query.set('warehouseSiteId', filters.warehouseSiteId);
+    if (filters?.categoryId) query.set('categoryId', filters.categoryId);
+    if (filters?.brand) query.set('brand', filters.brand);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.targetCoverDays) query.set('targetCoverDays', String(filters.targetCoverDays));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StoreReplenishmentAlertsResponse>(
+      `/inventory-analytics/store-replenishment${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
+  // Stock Transfers (Transfer Stok Antar-Lokasi — Issue #30 / #31)
+  getStockTransfers: async (
+    filters?: import('../types').StockTransferListFilters
+  ): Promise<import('../types').StockTransferListResponse> => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.fromSiteId) query.set('fromSiteId', filters.fromSiteId);
+    if (filters?.toSiteId) query.set('toSiteId', filters.toSiteId);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.page) query.set('page', String(filters.page));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    const qStr = query.toString();
+    const res = await executeWithAuthRetry(
+      `/stock-transfers${qStr ? `?${qStr}` : ''}`,
+      (token) => {
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        return { headers };
+      }
+    );
+    const payload = await safeParseJson(res);
+    if (!res.ok || payload?.success === false) {
+      throwApiErrorFromPayload(res, payload);
+    }
+    return {
+      data: Array.isArray(payload?.data) ? payload.data : [],
+      total: Number(payload?.total || 0),
+      page: Number(payload?.page || 1),
+      limit: Number(payload?.limit || 20),
+      summary: payload?.summary || {
+        in_transit_count: 0,
+        completed_today_count: 0,
+        completed_count: 0,
+        cancelled_count: 0,
+      },
+    };
+  },
+
+  getStockTransferById: (id: string) =>
+    fetchJson<import('../types').StockTransfer>(`/stock-transfers/${encodeURIComponent(id)}`),
+
+  createStockTransfer: (payload: import('../types').CreateStockTransferRequest) =>
+    fetchJson<import('../types').StockTransfer>('/stock-transfers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

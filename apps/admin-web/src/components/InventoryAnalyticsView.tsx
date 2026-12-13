@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
+  ArrowLeftRight,
   BarChart3,
   Building2,
   Calendar,
@@ -17,8 +18,10 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Snowflake,
+  Store,
   Table2,
   TrendingUp,
+  Warehouse,
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -30,6 +33,8 @@ import type {
   MovementClass,
   StockAlertSeverity,
   StockAlertsResponse,
+  StorageSite,
+  StoreReplenishmentAlertsResponse,
   Supplier,
   SupplierRestockGroup,
   VariantVelocityDetailResponse,
@@ -42,13 +47,16 @@ import {
   buildWhatsAppUrl,
   pickBestSalesPhone,
 } from '../utils/whatsapp';
+import type { TransferPrefillPayload } from './StockTransferView';
 
 interface InventoryAnalyticsViewProps {
   categories: Category[];
   brands: Brand[];
   suppliers: Supplier[];
-  initialSubTab?: 'alerts' | 'velocity';
+  storageSites?: StorageSite[];
+  initialSubTab?: 'alerts' | 'replenishment' | 'velocity';
   onOpenStockAdjust: (variantId?: string) => void;
+  onOpenTransferPrefill?: (prefill: TransferPrefillPayload) => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -184,15 +192,18 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
   categories,
   brands,
   suppliers,
+  storageSites = [],
   initialSubTab = 'alerts',
   onOpenStockAdjust,
+  onOpenTransferPrefill,
   showToast,
 }) => {
   const { can } = useAuth();
   const canAdjustStock = can('stock:adjust');
   const canViewBuyPrice = can('products:view_buy_price');
+  const canCreateTransfer = can('transfers:create');
 
-  const [subTab, setSubTab] = useState<'alerts' | 'velocity'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'alerts' | 'replenishment' | 'velocity'>(initialSubTab);
 
   // Sync subTab when navigated externally (e.g. Navbar low-stock bell)
   useEffect(() => {
@@ -202,6 +213,7 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
   // Shared filters
   const [search, setSearch] = useState('');
   const [supplierId, setSupplierId] = useState('');
+  const [warehouseSiteId, setWarehouseSiteId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [brand, setBrand] = useState('');
   const [targetCoverDays, setTargetCoverDays] = useState<number>(14);
@@ -215,7 +227,12 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
   const [customOrderQty, setCustomOrderQty] = useState<Record<string, number>>({});
   const [selectedSalesBySupplier, setSelectedSalesBySupplier] = useState<Record<string, string>>({});
 
-  // Sub-tab 2: Velocity state
+  // Sub-tab 2: Store Replenishment Alerts ("Stok Toko Menipis (Cadangan Gudang Tersedia)")
+  const [replSeverity, setReplSeverity] = useState<'ALL' | 'STORE_OUT_OF_STOCK' | 'STORE_LOW_STOCK'>('ALL');
+  const [replData, setReplData] = useState<StoreReplenishmentAlertsResponse | null>(null);
+  const [loadingRepl, setLoadingRepl] = useState<boolean>(false);
+
+  // Sub-tab 3: Velocity state
   const [periodMode, setPeriodMode] = useState<'preset' | 'custom'>('preset');
   const [days, setDays] = useState<number>(30);
   const [dateFrom, setDateFrom] = useState<string>('');
@@ -292,13 +309,35 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
     showToast,
   ]);
 
+  const loadReplenishment = useCallback(async () => {
+    try {
+      setLoadingRepl(true);
+      const res = await api.getStoreReplenishmentAlerts({
+        severity: replSeverity,
+        warehouseSiteId: warehouseSiteId || undefined,
+        categoryId: categoryId || undefined,
+        brand: brand || undefined,
+        search: search.trim() || undefined,
+        targetCoverDays,
+        limit: 500,
+      });
+      setReplData(res);
+    } catch (err: any) {
+      showToast(err.message || 'Gagal memuat peringatan isi ulang rak toko', 'error');
+    } finally {
+      setLoadingRepl(false);
+    }
+  }, [replSeverity, warehouseSiteId, categoryId, brand, search, targetCoverDays, showToast]);
+
   useEffect(() => {
     if (subTab === 'alerts') {
       loadAlerts();
+    } else if (subTab === 'replenishment') {
+      loadReplenishment();
     } else {
       loadVelocity();
     }
-  }, [subTab, loadAlerts, loadVelocity]);
+  }, [subTab, loadAlerts, loadReplenishment, loadVelocity]);
 
   const handleOpenVariantDetail = async (variantId: string) => {
     setIsDetailModalOpen(true);
@@ -425,7 +464,7 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
         </div>
 
         {/* Sub-tab Switcher */}
-        <div className="inline-flex p-1 rounded-xl bg-slate-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start">
+        <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start gap-1">
           <button
             type="button"
             onClick={() => setSubTab('alerts')}
@@ -440,6 +479,23 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
             {alertsData && alertsData.summary.total_alerts > 0 && (
               <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
                 {alertsData.summary.total_alerts}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('replenishment')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${
+              subTab === 'replenishment'
+                ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Store className="w-4 h-4" />
+            Stok Toko Menipis (Cadangan Gudang Tersedia)
+            {replData && replData.summary.total_items > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                {replData.summary.total_items}
               </span>
             )}
           </button>
@@ -473,20 +529,37 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
             />
           </div>
 
-          {/* Supplier */}
-          <select
-            value={supplierId}
-            onChange={(e) => setSupplierId(e.target.value)}
-            className="px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-white"
-          >
-            <option value="">Semua Supplier</option>
-            <option value="UNASSIGNED">Belum Ada Supplier</option>
-            {suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+          {/* Supplier or Warehouse Source */}
+          {subTab === 'replenishment' ? (
+            <select
+              value={warehouseSiteId}
+              onChange={(e) => setWarehouseSiteId(e.target.value)}
+              className="px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-white"
+            >
+              <option value="">Semua Gudang Sumber</option>
+              {(replData?.warehouses ||
+                storageSites.filter((s) => s.site_type === 'WAREHOUSE' && s.is_active)
+              ).map((w) => (
+                <option key={w.id} value={w.id}>
+                  Gudang: {w.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-white"
+            >
+              <option value="">Semua Supplier</option>
+              <option value="UNASSIGNED">Belum Ada Supplier</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           {/* Category */}
           <select
@@ -608,6 +681,40 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
                 <RefreshCw className={`w-4 h-4 ${loadingAlerts ? 'animate-spin' : ''}`} />
               </button>
             </div>
+          </div>
+        ) : subTab === 'replenishment' ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua Rak Menipis' },
+                  { id: 'STORE_OUT_OF_STOCK', label: 'Habis di Toko (<= 0)' },
+                  { id: 'STORE_LOW_STOCK', label: 'Menipis di Toko (<= Min)' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setReplSeverity(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                    replSeverity === opt.id
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={loadReplenishment}
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Muat Ulang"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingRepl ? 'animate-spin' : ''}`} />
+            </button>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1078,7 +1185,205 @@ export const InventoryAnalyticsView: React.FC<InventoryAnalyticsViewProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* SUB-TAB 2: ANALISA KECEPATAN HABIS (VELOCITY) & DEAD STOCK        */}
+      {/* SUB-TAB 2: STOK TOKO MENIPIS (CADANGAN GUDANG TERSEDIA)           */}
+      {/* ================================================================= */}
+      {subTab === 'replenishment' && (
+        <>
+          {replData && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/50">
+                <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400">
+                  <span className="text-xs font-bold uppercase tracking-wider">Perlu Isi Ulang Rak</span>
+                  <Store className="w-4 h-4" />
+                </div>
+                <p className="text-2xl font-extrabold text-indigo-800 dark:text-indigo-300 mt-1">
+                  {replData.summary.total_items}
+                </p>
+                <p className="text-[11px] text-indigo-600/80 dark:text-indigo-400/80 mt-0.5">
+                  {replData.main_store_site
+                    ? `Target: ${replData.main_store_site.name}`
+                    : 'Toko Utama'}
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50">
+                <div className="flex items-center justify-between text-rose-600 dark:text-rose-400">
+                  <span className="text-xs font-bold uppercase tracking-wider">Habis di Toko</span>
+                  <PackageX className="w-4 h-4" />
+                </div>
+                <p className="text-2xl font-extrabold text-rose-700 dark:text-rose-300 mt-1">
+                  {replData.summary.store_out_of_stock_count}
+                </p>
+                <p className="text-[11px] text-rose-600/80 dark:text-rose-400/80 mt-0.5">
+                  Stok siap jual di toko &le; 0
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50">
+                <div className="flex items-center justify-between text-amber-600 dark:text-amber-400">
+                  <span className="text-xs font-bold uppercase tracking-wider">Menipis di Toko</span>
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <p className="text-2xl font-extrabold text-amber-700 dark:text-amber-300 mt-1">
+                  {replData.summary.store_low_stock_count}
+                </p>
+                <p className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">
+                  Di bawah batas min_stock varian
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50">
+                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+                  <span className="text-xs font-bold uppercase tracking-wider">Gudang Penyedia</span>
+                  <Warehouse className="w-4 h-4" />
+                </div>
+                <p className="text-2xl font-extrabold text-emerald-800 dark:text-emerald-300 mt-1">
+                  {replData.summary.warehouses_with_stock_count}
+                </p>
+                <p className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
+                  Gudang aktif punya cadangan bebas
+                </p>
+              </div>
+            </div>
+          )}
+
+          {loadingRepl && !replData ? (
+            <div className="flex items-center justify-center py-16 text-slate-500">
+              <Loader2 className="w-6 h-6 animate-spin mr-2 text-indigo-500" />
+              Memeriksa stok Toko Utama vs cadangan Gudang...
+            </div>
+          ) : !replData || replData.items.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center space-y-2">
+              <Layers className="w-10 h-10 text-emerald-500 mx-auto" />
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Tidak ada rak Toko Utama yang perlu diisi ulang dari Gudang
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Stok di {replData?.main_store_site?.name || 'Toko Utama'} aman atau belum ada cadangan tersedia di Gudang.
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-[11px] uppercase">
+                    <tr>
+                      <th className="py-3 px-4">Produk & Varian</th>
+                      <th className="py-3 px-3">Status Rak</th>
+                      <th className="py-3 px-3 text-right">
+                        Stok {replData.main_store_site?.name || 'Toko'}
+                      </th>
+                      <th className="py-3 px-3">Cadangan di Gudang</th>
+                      <th className="py-3 px-3 text-right">Laju / Hr</th>
+                      <th className="py-3 px-3 text-right">Saran Transfer</th>
+                      {canCreateTransfer && onOpenTransferPrefill && (
+                        <th className="py-3 px-4 text-right">Aksi</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {replData.items.map((item) => {
+                      const bestWarehouse = item.warehouse_sources[0];
+                      return (
+                        <tr
+                          key={item.variant_id}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {item.product_name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.variant_name}
+                              {item.sku ? ` • ${item.sku}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                item.severity === 'STORE_OUT_OF_STOCK'
+                                  ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60'
+                                  : 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60'
+                              }`}
+                            >
+                              {item.severity === 'STORE_OUT_OF_STOCK'
+                                ? 'Habis di Toko'
+                                : 'Menipis di Toko'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono">
+                            <div className="font-extrabold text-rose-600 dark:text-rose-400">
+                              {formatStock(item.store_available_stock)} {item.base_unit}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Fisik: {formatStock(item.store_current_stock)} • Min:{' '}
+                              {formatStock(item.min_stock)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex flex-wrap gap-1.5">
+                              {item.warehouse_sources.map((src) => (
+                                <span
+                                  key={src.site_id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-mono"
+                                >
+                                  <span className="font-sans font-semibold">{src.site_name}:</span>
+                                  <span className="font-extrabold">
+                                    {formatStock(src.available_stock)}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
+                            {item.avg_daily_outflow_30d > 0
+                              ? `${item.avg_daily_outflow_30d}/hr`
+                              : '-'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono font-extrabold text-indigo-700 dark:text-indigo-400">
+                            {formatStock(item.suggested_transfer_qty)} {item.base_unit}
+                          </td>
+                          {canCreateTransfer && onOpenTransferPrefill && (
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                disabled={!bestWarehouse}
+                                onClick={() => {
+                                  if (!bestWarehouse) return;
+                                  onOpenTransferPrefill({
+                                    fromSiteId: bestWarehouse.site_id,
+                                    toSiteId: item.main_store_site_id,
+                                    variantId: item.variant_id,
+                                    qtyUnit: Math.max(
+                                      1,
+                                      Math.min(
+                                        bestWarehouse.available_stock,
+                                        item.suggested_transfer_qty
+                                      )
+                                    ),
+                                    notes: `Isi ulang rak ${item.main_store_site_name} dari ${bestWarehouse.site_name}`,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-2xs disabled:opacity-50"
+                              >
+                                <ArrowLeftRight className="w-3 h-3" />
+                                <span>Transfer ke Toko</span>
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ================================================================= */}
+      {/* SUB-TAB 3: ANALISA KECEPATAN HABIS (VELOCITY) & DEAD STOCK        */}
       {/* ================================================================= */}
       {subTab === 'velocity' && (
         <>

@@ -621,6 +621,46 @@ export async function initializeDatabase() {
       ON CONFLICT (key) DO NOTHING;
     `);
 
+    // 4c-bis. Backfill satu kali izin modul multi-lokasi/transfer/orders untuk role bawaan lama (#28/#30)
+    const rbacV2Migrated = await client.query(
+      `SELECT 1 FROM store_settings WHERE key = 'rbac_migration_v2_sites_transfers' LIMIT 1`
+    );
+    if (rbacV2Migrated.rowCount === 0) {
+      const additionsByRole: Record<string, readonly string[]> = {
+        admin: [
+          'orders:read',
+          'orders:create',
+          'orders:confirm',
+          'orders:cancel',
+          'transfers:create',
+          'transfers:receive',
+        ],
+        gudang: ['orders:read', 'transfers:create', 'transfers:receive'],
+        kasir: ['orders:read', 'orders:create', 'orders:confirm', 'orders:cancel'],
+      };
+      for (const [roleCode, additions] of Object.entries(additionsByRole)) {
+        const roleRow = await client.query(
+          `SELECT id, permissions FROM roles WHERE LOWER(code) = $1 LIMIT 1`,
+          [roleCode]
+        );
+        if ((roleRow.rowCount ?? 0) > 0) {
+          const existing: string[] = Array.isArray(roleRow.rows[0].permissions)
+            ? roleRow.rows[0].permissions
+            : [];
+          const merged = Array.from(new Set([...existing, ...additions]));
+          await client.query(
+            `UPDATE roles SET permissions = $1::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [JSON.stringify(merged), roleRow.rows[0].id]
+          );
+        }
+      }
+      await client.query(
+        `INSERT INTO store_settings (key, value, description)
+         VALUES ('rbac_migration_v2_sites_transfers', '{"migrated": true}'::jsonb, 'Backfill satu kali izin transfer & pesanan pelayanan ke role sistem')
+         ON CONFLICT (key) DO NOTHING`
+      );
+    }
+
     // 4d. Snapshot baseline harga awal untuk varian yang sudah ada jika price_history masih kosong
     const priceHistCount = await client.query('SELECT COUNT(*)::int AS count FROM price_history');
     if (priceHistCount.rows[0].count === 0) {
@@ -1654,6 +1694,71 @@ export async function initializeDatabase() {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         CONSTRAINT chk_stock_transfers_distinct_sites CHECK (from_site_id <> to_site_id)
       );
+    `);
+
+    if (!(await columnExists(client, 'stock_transfers', 'status'))) {
+      await client.query(`
+        ALTER TABLE stock_transfers
+        ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED'
+          CHECK (status IN ('IN_TRANSIT', 'COMPLETED', 'CANCELLED'));
+      `);
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'sent_by'))) {
+      await client.query(
+        'ALTER TABLE stock_transfers ADD COLUMN sent_by UUID REFERENCES users(id) ON DELETE SET NULL;'
+      );
+      if (await columnExists(client, 'stock_transfers', 'transferred_by_user_id')) {
+        await client.query(
+          'UPDATE stock_transfers SET sent_by = transferred_by_user_id WHERE sent_by IS NULL;'
+        );
+      }
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'received_by'))) {
+      await client.query(
+        'ALTER TABLE stock_transfers ADD COLUMN received_by UUID REFERENCES users(id) ON DELETE SET NULL;'
+      );
+      await client.query(
+        "UPDATE stock_transfers SET received_by = sent_by WHERE status = 'COMPLETED' AND received_by IS NULL;"
+      );
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'receive_notes'))) {
+      await client.query('ALTER TABLE stock_transfers ADD COLUMN receive_notes TEXT;');
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'sent_at'))) {
+      await client.query(
+        'ALTER TABLE stock_transfers ADD COLUMN sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
+      );
+      if (await columnExists(client, 'stock_transfers', 'transferred_at')) {
+        await client.query(
+          'UPDATE stock_transfers SET sent_at = COALESCE(transferred_at, created_at, NOW());'
+        );
+      }
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'received_at'))) {
+      await client.query('ALTER TABLE stock_transfers ADD COLUMN received_at TIMESTAMPTZ;');
+      if (await columnExists(client, 'stock_transfers', 'transferred_at')) {
+        await client.query(
+          "UPDATE stock_transfers SET received_at = COALESCE(transferred_at, sent_at) WHERE status = 'COMPLETED' AND received_at IS NULL;"
+        );
+      }
+    }
+    if (!(await columnExists(client, 'stock_transfers', 'updated_at'))) {
+      await client.query(
+        'ALTER TABLE stock_transfers ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
+      );
+    }
+    if (await columnExists(client, 'stock_transfers', 'transferred_by_name')) {
+      await client.query(
+        'ALTER TABLE stock_transfers ALTER COLUMN transferred_by_name DROP NOT NULL;'
+      );
+    }
+    if (await columnExists(client, 'stock_transfers', 'transferred_at')) {
+      await client.query(
+        'ALTER TABLE stock_transfers ALTER COLUMN transferred_at DROP NOT NULL;'
+      );
+    }
+
+    await client.query(`
       CREATE INDEX IF NOT EXISTS idx_stock_transfers_status ON stock_transfers(status);
       CREATE INDEX IF NOT EXISTS idx_stock_transfers_from_site ON stock_transfers(from_site_id, sent_at DESC);
       CREATE INDEX IF NOT EXISTS idx_stock_transfers_to_site ON stock_transfers(to_site_id, sent_at DESC);
@@ -1669,6 +1774,26 @@ export async function initializeDatabase() {
         qty_base NUMERIC(18, 6) NOT NULL CHECK (qty_base > 0),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    if (!(await columnExists(client, 'stock_transfer_items', 'qty_unit'))) {
+      if (await columnExists(client, 'stock_transfer_items', 'qty_input')) {
+        await client.query(
+          'ALTER TABLE stock_transfer_items RENAME COLUMN qty_input TO qty_unit;'
+        );
+      } else {
+        await client.query(
+          'ALTER TABLE stock_transfer_items ADD COLUMN qty_unit NUMERIC(18, 6) NOT NULL DEFAULT 1 CHECK (qty_unit > 0);'
+        );
+      }
+    }
+    if (await columnExists(client, 'stock_transfer_items', 'product_id')) {
+      await client.query(
+        'ALTER TABLE stock_transfer_items ALTER COLUMN product_id DROP NOT NULL;'
+      );
+    }
+
+    await client.query(`
       CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_transfer ON stock_transfer_items(transfer_id);
       CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_variant ON stock_transfer_items(variant_id);
     `);

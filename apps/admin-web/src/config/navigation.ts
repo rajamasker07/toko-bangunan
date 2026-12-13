@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Award,
   BarChart3,
   BookOpen,
@@ -12,6 +13,7 @@ import {
   FolderTree,
   LayoutDashboard,
   LucideIcon,
+  MapPin,
   Package,
   PackageMinus,
   PackagePlus,
@@ -32,6 +34,7 @@ export interface NavBadgeCounts {
   criticalMarginCount?: number;
   activeReceiptCount?: number;
   pendingOpnameApprovalCount?: number;
+  inTransitTransferCount?: number;
 }
 
 export type BadgeSeverity = 'rose' | 'amber' | 'sky' | 'blue';
@@ -201,6 +204,22 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
         keywords: ['outbound', 'goods issue', 'pengiriman', 'proyek', 'penjualan'],
       },
       {
+        id: 'stock-transfers',
+        label: 'Transfer Lokasi',
+        icon: ArrowLeftRight,
+        keywords: ['transfer stok', 'pindah gudang', 'toko utama', 'in_transit', 'muatan', 'trf'],
+        getBadge: (c) =>
+          (c.inTransitTransferCount || 0) > 0
+            ? {
+                text: formatNavBadgeCount(c.inTransitTransferCount || 0),
+                count: c.inTransitTransferCount || 0,
+                severity: 'amber',
+                icon: ArrowLeftRight,
+                title: `${c.inTransitTransferCount} pengiriman transfer stok sedang IN_TRANSIT`,
+              }
+            : null,
+      },
+      {
         id: 'reservations',
         label: 'Titip Barang',
         icon: ShoppingBag,
@@ -264,6 +283,12 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
         label: 'Supplier',
         icon: Truck,
         keywords: ['pemasok', 'distributor', 'sales', 'hutang', 'faktur', 'invoice'],
+      },
+      {
+        id: 'storage-sites',
+        label: 'Titik Lokasi',
+        icon: MapPin,
+        keywords: ['lokasi', 'gudang', 'toko utama', 'warehouse', 'storage site', 'cabang'],
       },
     ],
   },

@@ -7,7 +7,10 @@ import { roundStockQty } from '../validators/stockValidator.js';
 import type {
   StockTransfer,
   StockTransferItem,
+  StockTransferListFilters,
+  StockTransferListResponse,
   StockTransferStatus,
+  StockTransferSummary,
 } from '@sahabat/shared/types';
 
 export interface CreateStockTransferItemInput {
@@ -23,13 +26,7 @@ export interface CreateStockTransferInput {
   items: CreateStockTransferItemInput[];
 }
 
-export interface ListStockTransfersFilters {
-  status?: StockTransferStatus;
-  fromSiteId?: string;
-  toSiteId?: string;
-  page?: number;
-  limit?: number;
-}
+export type ListStockTransfersFilters = StockTransferListFilters;
 
 export interface TransferActor {
   id: string;
@@ -121,16 +118,23 @@ export class StockTransferService {
           id: string;
           base_unit: string;
         }>(
-          `SELECT id, base_unit
-           FROM product_variants
-           WHERE id = $1 AND deleted_at IS NULL`,
+          `SELECT pv.id, COALESCE(bu.unit_name, 'Pcs') AS base_unit
+           FROM product_variants pv
+           LEFT JOIN LATERAL (
+             SELECT vu.unit_name
+             FROM variant_units vu
+             WHERE vu.variant_id = pv.id
+             ORDER BY vu.is_base_unit DESC, vu.conversion_factor ASC
+             LIMIT 1
+           ) bu ON TRUE
+           WHERE pv.id = $1`,
           [rawItem.variant_id]
         );
         if (variantRes.rows.length === 0) {
           throw new AppHttpError(404, `Varian produk tidak ditemukan: ${rawItem.variant_id}`);
         }
 
-        const baseUnit = variantRes.rows[0].base_unit || 'pcs';
+        const baseUnit = variantRes.rows[0].base_unit || 'Pcs';
         let unitName = rawItem.unit_name?.trim() || baseUnit;
         let conversionFactor = 1;
 
@@ -140,7 +144,7 @@ export class StockTransferService {
             conversion_factor: string;
           }>(
             `SELECT unit_name, conversion_factor
-             FROM product_units
+             FROM variant_units
              WHERE variant_id = $1 AND LOWER(unit_name) = LOWER($2)
              LIMIT 1`,
             [rawItem.variant_id, unitName]
@@ -209,12 +213,9 @@ export class StockTransferService {
     }
   }
 
-  static async listTransfers(filters: ListStockTransfersFilters = {}): Promise<{
-    data: StockTransfer[];
-    total: number;
-    page: number;
-    limit: number;
-  }> {
+  static async listTransfers(
+    filters: ListStockTransfersFilters = {}
+  ): Promise<StockTransferListResponse> {
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
@@ -222,7 +223,7 @@ export class StockTransferService {
     const conditions: string[] = [];
     const params: unknown[] = [];
 
-    if (filters.status) {
+    if (filters.status && filters.status !== 'ALL') {
       params.push(filters.status);
       conditions.push(`st.status = $${params.length}`);
     }
@@ -234,14 +235,66 @@ export class StockTransferService {
       params.push(filters.toSiteId);
       conditions.push(`st.to_site_id = $${params.length}`);
     }
+    if (filters.search && filters.search.trim()) {
+      params.push(`%${filters.search.trim().toLowerCase()}%`);
+      const idx = params.length;
+      conditions.push(`(
+        LOWER(st.transfer_code) LIKE $${idx}
+        OR LOWER(COALESCE(st.notes, '')) LIKE $${idx}
+        OR LOWER(COALESCE(fs.name, '')) LIKE $${idx}
+        OR LOWER(COALESCE(ts.name, '')) LIKE $${idx}
+        OR EXISTS (
+          SELECT 1
+          FROM stock_transfer_items sti_s
+          JOIN product_variants pv_s ON pv_s.id = sti_s.variant_id
+          JOIN products p_s ON p_s.id = pv_s.product_id
+          WHERE sti_s.transfer_id = st.id
+            AND (
+              LOWER(p_s.name) LIKE $${idx}
+              OR LOWER(pv_s.variant_name) LIKE $${idx}
+              OR LOWER(COALESCE(pv_s.sku, '')) LIKE $${idx}
+            )
+        )
+      )`);
+    }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const countRes = await pool.query<{ total: string }>(
-      `SELECT COUNT(*)::text AS total FROM stock_transfers st ${whereClause}`,
-      params
-    );
+    const [countRes, summaryRes] = await Promise.all([
+      pool.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total
+         FROM stock_transfers st
+         JOIN storage_sites fs ON fs.id = st.from_site_id
+         JOIN storage_sites ts ON ts.id = st.to_site_id
+         ${whereClause}`,
+        params
+      ),
+      pool.query<{
+        in_transit_count: string;
+        completed_today_count: string;
+        completed_count: string;
+        cancelled_count: string;
+      }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE status = 'IN_TRANSIT')::text AS in_transit_count,
+           COUNT(*) FILTER (
+             WHERE status = 'COMPLETED'
+               AND COALESCE(received_at, sent_at) >= DATE_TRUNC('day', NOW())
+           )::text AS completed_today_count,
+           COUNT(*) FILTER (WHERE status = 'COMPLETED')::text AS completed_count,
+           COUNT(*) FILTER (WHERE status = 'CANCELLED')::text AS cancelled_count
+         FROM stock_transfers`
+      ),
+    ]);
+
     const total = Number.parseInt(countRes.rows[0]?.total || '0', 10);
+    const sumRow = summaryRes.rows[0];
+    const summary: StockTransferSummary = {
+      in_transit_count: Number.parseInt(sumRow?.in_transit_count || '0', 10),
+      completed_today_count: Number.parseInt(sumRow?.completed_today_count || '0', 10),
+      completed_count: Number.parseInt(sumRow?.completed_count || '0', 10),
+      cancelled_count: Number.parseInt(sumRow?.cancelled_count || '0', 10),
+    };
 
     const listParams = [...params, limit, offset];
     const res = await pool.query<StockTransfer>(
@@ -257,21 +310,33 @@ export class StockTransferService {
         st.status,
         st.notes,
         st.sent_by,
-        su.name AS sent_by_name,
+        su.full_name AS sent_by_name,
         st.received_by,
-        ru.name AS received_by_name,
+        ru.full_name AS received_by_name,
         st.receive_notes,
         st.sent_at,
         st.received_at,
         st.created_at,
-        st.updated_at
+        st.updated_at,
+        COALESCE(agg.item_count, 0)::int AS item_count,
+        COALESCE(agg.total_qty_base, 0)::float8 AS total_qty_base
       FROM stock_transfers st
       JOIN storage_sites fs ON fs.id = st.from_site_id
       JOIN storage_sites ts ON ts.id = st.to_site_id
       LEFT JOIN users su ON su.id = st.sent_by
       LEFT JOIN users ru ON ru.id = st.received_by
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS item_count,
+          COALESCE(SUM(qty_base), 0) AS total_qty_base
+        FROM stock_transfer_items sti
+        WHERE sti.transfer_id = st.id
+      ) agg ON TRUE
       ${whereClause}
-      ORDER BY st.sent_at DESC, st.created_at DESC
+      ORDER BY
+        CASE WHEN st.status = 'IN_TRANSIT' THEN 0 ELSE 1 END ASC,
+        st.sent_at DESC,
+        st.created_at DESC
       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
       listParams
     );
@@ -281,6 +346,7 @@ export class StockTransferService {
       total,
       page,
       limit,
+      summary,
     };
   }
 
@@ -298,9 +364,9 @@ export class StockTransferService {
         st.status,
         st.notes,
         st.sent_by,
-        su.name AS sent_by_name,
+        su.full_name AS sent_by_name,
         st.received_by,
-        ru.name AS received_by_name,
+        ru.full_name AS received_by_name,
         st.receive_notes,
         st.sent_at,
         st.received_at,
@@ -328,7 +394,7 @@ export class StockTransferService {
         p.name AS product_name,
         pv.variant_name,
         pv.sku,
-        pv.base_unit,
+        COALESCE(bu.unit_name, 'Pcs') AS base_unit,
         sti.unit_name,
         sti.conversion_factor::float8 AS conversion_factor,
         sti.qty_unit::float8 AS qty_unit,
@@ -337,13 +403,24 @@ export class StockTransferService {
       FROM stock_transfer_items sti
       JOIN product_variants pv ON pv.id = sti.variant_id
       JOIN products p ON p.id = pv.product_id
+      LEFT JOIN LATERAL (
+        SELECT vu.unit_name
+        FROM variant_units vu
+        WHERE vu.variant_id = pv.id
+        ORDER BY vu.is_base_unit DESC, vu.conversion_factor ASC
+        LIMIT 1
+      ) bu ON TRUE
       WHERE sti.transfer_id = $1
       ORDER BY sti.created_at ASC`,
       [id]
     );
 
+    const totalQtyBase = itemsRes.rows.reduce((sum, it) => sum + Number(it.qty_base || 0), 0);
+
     return {
       ...headerRes.rows[0],
+      item_count: itemsRes.rows.length,
+      total_qty_base: totalQtyBase,
       items: itemsRes.rows,
     };
   }

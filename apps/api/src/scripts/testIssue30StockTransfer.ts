@@ -35,20 +35,27 @@ async function run() {
 
   const suffix = Date.now().toString().slice(-6);
   const userId = generateUUIDv7();
+  const sessId = generateUUIDv7();
   const username = `e2e_trf_${suffix}`;
   const passwordHash = await hashPassword('Test1234!');
 
   await query(
-    `INSERT INTO users (id, username, password_hash, name, role, is_active)
-     VALUES ($1, $2, $3, $4, 'gudang', true)`,
+    `INSERT INTO users (id, username, password_hash, full_name, role, is_active, token_version)
+     VALUES ($1, $2, $3, $4, 'gudang', true, 1)`,
     [userId, username, passwordHash, `E2E Transfer ${suffix}`]
   );
 
-  const token = signAccessToken({
-    id: userId,
-    username,
+  await query(
+    `INSERT INTO user_sessions (id, user_id, refresh_token_hash, expires_at)
+     VALUES ($1, $2, $3, CURRENT_TIMESTAMP + INTERVAL '1 day')`,
+    [sessId, userId, `ref-i30-${suffix}`]
+  );
+
+  const { token } = signAccessToken({
+    sub: userId,
+    sid: sessId,
+    tv: 1,
     role: 'gudang',
-    name: `E2E Transfer ${suffix}`,
   });
 
   const fromSite = await StorageSiteService.createSite({
@@ -59,24 +66,41 @@ async function run() {
   const toSite = await StorageSiteService.createSite({
     code: `TKO30_${suffix}`,
     name: `Toko E2E 30 ${suffix}`,
-    site_type: 'STORE',
+    site_type: 'MAIN_STORE',
   });
 
-  const createdProduct = await ProductService.createProduct({
-    name: `Produk Transfer E2E ${suffix}`,
-    category: 'Material',
-    base_unit: 'sak',
-    variants: [
-      {
-        variant_name: 'Standar',
-        sku: `SKU-TRF30-${suffix}`,
-        sell_price: 65000,
-        cost_price: 55000,
-        current_stock: 50,
-        site_id: fromSite.id,
-      },
-    ],
-  });
+  const createdProduct = await ProductService.createProduct(
+    {
+      name: `Produk Transfer E2E ${suffix}`,
+      has_variants: false,
+      variants: [
+        {
+          variant_name: 'Standar',
+          sku: `SKU-TRF30-${suffix}`,
+          initial_stock: 50,
+          min_stock: 5,
+          site_id: fromSite.id,
+          units: [
+            {
+              unit_name: 'sak',
+              conversion_factor: 1,
+              is_base_unit: true,
+              buy_price: 55000,
+              sell_price: 65000,
+            },
+            {
+              unit_name: 'palet',
+              conversion_factor: 10,
+              is_base_unit: false,
+              buy_price: 540000,
+              sell_price: 640000,
+            },
+          ],
+        },
+      ],
+    },
+    { userId, createdBy: `E2E Transfer ${suffix}`, allowBuyPrice: true }
+  );
   const variantId = createdProduct.variants[0].id;
 
   const app = express();
@@ -99,12 +123,12 @@ async function run() {
   let transferId: string | null = null;
 
   try {
-    // 1. Transfer 1-langkah berhasil (50 -> 35 di asal, 0 -> 15 di tujuan)
+    // 1. Transfer 1-langkah multi-satuan berhasil (1 palet = 10 sak + 5 sak = 15 sak; 50 -> 35 di asal, 0 -> 15 di tujuan)
     const createRes = await httpJson(baseUrl, 'POST', '/stock-transfers', token, {
       from_site_id: fromSite.id,
       to_site_id: toSite.id,
       notes: 'Transfer harian E2E',
-      items: [{ variant_id: variantId, qty_unit: 15 }],
+      items: [{ variant_id: variantId, unit_name: 'palet', qty_unit: 1.5 }],
     });
     assert.equal(createRes.status, 201, `Expected 201, got ${JSON.stringify(createRes.body)}`);
     assert.equal(createRes.body.success, true);
@@ -112,6 +136,7 @@ async function run() {
     assert.ok(createRes.body.data.transfer_code.startsWith('TRF-'));
     assert.equal(createRes.body.data.items.length, 1);
     assert.equal(createRes.body.data.items[0].qty_base, 15);
+    assert.equal(createRes.body.data.items[0].base_unit, 'sak');
     transferId = createRes.body.data.id;
 
     // Verifikasi stok per site & agregat
@@ -136,7 +161,7 @@ async function run() {
       `SELECT site_id, movement_type, quantity_change::float8 AS quantity_change
        FROM stock_movements
        WHERE variant_id = $1 AND reference_no = $2
-       ORDER BY created_at ASC`,
+       ORDER BY movement_type DESC`,
       [variantId, createRes.body.data.transfer_code]
     );
     assert.equal(movRes.rows.length, 2);

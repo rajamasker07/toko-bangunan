@@ -97,3 +97,22 @@ export const variantVelocityQuerySchema = z.object({
 });
 
 export type VariantVelocityQueryInput = z.infer<typeof variantVelocityQuerySchema>;
+
+export const storeReplenishmentSeverityValues = [
+  'ALL',
+  'STORE_OUT_OF_STOCK',
+  'STORE_LOW_STOCK',
+] as const;
+
+export const storeReplenishmentQuerySchema = z.object({
+  severity: z.enum(storeReplenishmentSeverityValues).optional().default('ALL'),
+  warehouseSiteId: optionalTrimmedString,
+  categoryId: optionalTrimmedString,
+  brand: optionalTrimmedString,
+  search: optionalTrimmedString,
+  targetCoverDays: z.coerce.number().int().min(1).max(180).optional().default(14),
+  limit: z.coerce.number().int().min(1).max(1000).optional().default(500),
+  offset: z.coerce.number().int().min(0).optional().default(0),
+});
+
+export type StoreReplenishmentQueryInput = z.infer<typeof storeReplenishmentQuerySchema>;

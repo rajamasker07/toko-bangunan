@@ -231,6 +231,72 @@ export interface StockAlertItem {
   base_buy_price: number | null;
   estimated_restock_cost: number | null;
   last_outbound_at: string | null;
+  site_stocks?: SiteVariantStock[];
+}
+
+export type StoreReplenishmentSeverity = 'STORE_OUT_OF_STOCK' | 'STORE_LOW_STOCK';
+
+export interface StoreReplenishmentWarehouseSource {
+  site_id: string;
+  site_code: string;
+  site_name: string;
+  current_stock: number;
+  reserved_stock: number;
+  soft_hold_stock: number;
+  available_stock: number;
+}
+
+export interface StoreReplenishmentAlertItem {
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  variant_name: string;
+  sku: string | null;
+  barcode: string | null;
+  brand: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  base_unit: string;
+  min_stock: number;
+  severity: StoreReplenishmentSeverity;
+  main_store_site_id: string;
+  main_store_site_code: string;
+  main_store_site_name: string;
+  store_current_stock: number;
+  store_reserved_stock: number;
+  store_soft_hold_stock: number;
+  store_available_stock: number;
+  warehouse_total_current_stock: number;
+  warehouse_total_available_stock: number;
+  warehouse_sources: StoreReplenishmentWarehouseSource[];
+  avg_daily_outflow_30d: number;
+  suggested_transfer_qty: number;
+}
+
+export interface StoreReplenishmentAlertsResponse {
+  generated_at: string;
+  target_cover_days: number;
+  main_store_site: {
+    id: string;
+    code: string;
+    name: string;
+    site_type: StorageSiteType;
+  } | null;
+  warehouses: Array<{
+    id: string;
+    code: string;
+    name: string;
+  }>;
+  summary: {
+    total_items: number;
+    store_out_of_stock_count: number;
+    store_low_stock_count: number;
+    warehouses_with_stock_count: number;
+  };
+  total: number;
+  limit: number;
+  offset: number;
+  items: StoreReplenishmentAlertItem[];
 }
 
 export interface SupplierRestockGroup {
@@ -856,5 +922,44 @@ export interface StockTransfer {
   received_at?: string | null;
   created_at?: string;
   updated_at?: string;
+  item_count?: number;
+  total_qty_base?: number;
   items?: StockTransferItem[];
+}
+
+export interface StockTransferSummary {
+  in_transit_count: number;
+  completed_today_count: number;
+  completed_count: number;
+  cancelled_count: number;
+}
+
+export interface StockTransferListFilters {
+  status?: 'ALL' | StockTransferStatus;
+  fromSiteId?: string;
+  toSiteId?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface StockTransferListResponse {
+  data: StockTransfer[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: StockTransferSummary;
+}
+
+export interface CreateStockTransferItemRequest {
+  variant_id: string;
+  unit_name?: string;
+  qty_unit: number;
+}
+
+export interface CreateStockTransferRequest {
+  from_site_id: string;
+  to_site_id: string;
+  notes?: string | null;
+  items: CreateStockTransferItemRequest[];
 }

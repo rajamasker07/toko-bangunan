@@ -1,7 +1,7 @@
 import React from 'react';
-import { FolderTree, Award, Truck } from 'lucide-react';
+import { FolderTree, Award, Truck, MapPin } from 'lucide-react';
 
-export type MasterDataTab = 'categories' | 'brands' | 'suppliers';
+export type MasterDataTab = 'categories' | 'brands' | 'suppliers' | 'storage-sites';
 
 interface MasterDataNavProps {
   activeTab: MasterDataTab;
@@ -9,6 +9,7 @@ interface MasterDataNavProps {
   categoryCount?: number;
   brandCount?: number;
   supplierCount?: number;
+  siteCount?: number;
 }
 
 export const MasterDataNav: React.FC<MasterDataNavProps> = ({
@@ -17,6 +18,7 @@ export const MasterDataNav: React.FC<MasterDataNavProps> = ({
   categoryCount,
   brandCount,
   supplierCount,
+  siteCount,
 }) => {
   const tabs = [
     {
@@ -36,6 +38,12 @@ export const MasterDataNav: React.FC<MasterDataNavProps> = ({
       label: 'Master Supplier (Pemasok)',
       icon: Truck,
       count: supplierCount,
+    },
+    {
+      id: 'storage-sites' as MasterDataTab,
+      label: 'Master Titik Lokasi',
+      icon: MapPin,
+      count: siteCount,
     },
   ];
 

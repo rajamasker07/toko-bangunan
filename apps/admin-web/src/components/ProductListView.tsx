@@ -1,6 +1,18 @@
 import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
-import { Product, Category, Brand, ProductSearchMode, EmbeddingStatusResponse } from '../types';
+import {
+  Product,
+  Category,
+  Brand,
+  ProductSearchMode,
+  EmbeddingStatusResponse,
+  StorageSite,
+} from '../types';
 import { formatRupiah, formatStock } from '../utils/format';
+import {
+  checkStoreLowWithWarehouseBackup,
+  getProductStockMetricsForSite,
+  sortStorageSites,
+} from '../utils/siteStock';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import { Pagination } from './common/Pagination';
@@ -28,13 +40,15 @@ import {
   RefreshCw,
   X,
   GitMerge,
-  Loader2
+  Loader2,
+  MapPin,
 } from 'lucide-react';
 
 interface ProductListViewProps {
   products: Product[];
   categories: Category[];
   brands?: Brand[];
+  storageSites?: StorageSite[];
   loading: boolean;
   onRefresh: () => void;
   onOpenCreate: () => void;
@@ -145,6 +159,7 @@ interface CatalogFilterState {
   searchMode: ProductSearchMode;
   selectedCategory: string;
   selectedBrand: string;
+  selectedSiteId: string;
   stockFilter: string;
   saleFilter: 'all' | 'active' | 'inactive';
   currentPage: number;
@@ -175,6 +190,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
   products,
   categories,
   brands = [],
+  storageSites = [],
   loading,
   onRefresh,
   onOpenCreate,
@@ -209,6 +225,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
   const [searchMode, setSearchMode] = useState<ProductSearchMode>(savedState.searchMode ?? 'keyword');
   const [selectedCategory, setSelectedCategory] = useState<string>(savedState.selectedCategory ?? '');
   const [selectedBrand, setSelectedBrand] = useState<string>(savedState.selectedBrand ?? '');
+  const [selectedSiteId, setSelectedSiteId] = useState<string>(savedState.selectedSiteId ?? '');
   const [stockFilter, setStockFilter] = useState<string>(
     initialStockFilter !== 'all' ? initialStockFilter : (savedState.stockFilter ?? initialStockFilter)
   );
@@ -228,6 +245,22 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
     }
   }, [initialStockFilter]);
 
+  const activeSortedSites = useMemo(
+    () => sortStorageSites(storageSites.filter((s) => s.is_active !== false)),
+    [storageSites]
+  );
+
+  // Reset selectedSiteId if site no longer exists
+  useEffect(() => {
+    if (
+      selectedSiteId &&
+      activeSortedSites.length > 0 &&
+      !activeSortedSites.some((s) => s.id === selectedSiteId)
+    ) {
+      setSelectedSiteId('');
+    }
+  }, [activeSortedSites, selectedSiteId]);
+
   // Simpan state filter ke sessionStorage agar tidak hilang saat navigasi
   useEffect(() => {
     storeFilterState({
@@ -235,12 +268,13 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
       searchMode,
       selectedCategory,
       selectedBrand,
+      selectedSiteId,
       stockFilter,
       saleFilter,
       currentPage,
       pageSize,
     });
-  }, [search, searchMode, selectedCategory, selectedBrand, stockFilter, saleFilter, currentPage, pageSize]);
+  }, [search, searchMode, selectedCategory, selectedBrand, selectedSiteId, stockFilter, saleFilter, currentPage, pageSize]);
 
   // Server Hybrid Search State
   const [serverSearchResults, setServerSearchResults] = useState<Product[] | null>(null);
@@ -363,13 +397,14 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
           );
       }
 
+      const siteMetrics = getProductStockMetricsForSite(p, selectedSiteId || undefined, storageSites);
       let matchStock = true;
       if (stockFilter === 'low') {
-        matchStock = Boolean(p.has_low_stock && Number(p.total_stock) > 0);
+        matchStock = siteMetrics.isLow;
       } else if (stockFilter === 'out') {
-        matchStock = Number(p.total_stock) <= 0;
+        matchStock = siteMetrics.isOut;
       } else if (stockFilter === 'normal') {
-        matchStock = !p.has_low_stock && Number(p.total_stock) > 0;
+        matchStock = !siteMetrics.isLow && !siteMetrics.isOut;
       }
 
       let matchSale = true;
@@ -395,7 +430,20 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
     }
 
     return filtered;
-  }, [products, serverSearchResults, deferredSearch, stockFilter, saleFilter]);
+  }, [products, serverSearchResults, deferredSearch, stockFilter, saleFilter, selectedSiteId, storageSites]);
+
+  const stockConditionCounts = useMemo(() => {
+    let low = 0;
+    let out = 0;
+    let normal = 0;
+    for (const p of products) {
+      const m = getProductStockMetricsForSite(p, selectedSiteId || undefined, storageSites);
+      if (m.isOut) out++;
+      else if (m.isLow) low++;
+      else normal++;
+    }
+    return { total: products.length, low, out, normal };
+  }, [products, selectedSiteId, storageSites]);
 
   // Searchable options Kategori: DIBATASI HANYA dari produk yang sedang tampil / cocok
   const categoryOptions = useMemo<SearchableOption[]>(() => {
@@ -483,7 +531,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
       return;
     }
     setCurrentPage(1);
-  }, [deferredSearch, searchMode, selectedCategory, selectedBrand, stockFilter, saleFilter]);
+  }, [deferredSearch, searchMode, selectedCategory, selectedBrand, selectedSiteId, stockFilter, saleFilter]);
 
   // Filter produk akhir untuk tabel (setelah filter kategori dan merek diaplikasikan)
   const filteredProducts = useMemo(() => {
@@ -705,7 +753,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           {/* Search Input */}
-          <div className="sm:col-span-5 relative">
+          <div className="sm:col-span-4 relative">
             {isSearchingServer ? (
               <Loader2
                 className={`w-4 h-4 absolute left-3.5 top-2.5 animate-spin ${
@@ -748,7 +796,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
           </div>
 
           {/* Category Filter */}
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-3">
             <SearchableSelect
               value={selectedCategory}
               onChange={(val) => setSelectedCategory(val)}
@@ -764,7 +812,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
           </div>
 
           {/* Brand Filter (Merek) */}
-          <div className="sm:col-span-3">
+          <div className="sm:col-span-2">
             <SearchableSelect
               value={selectedBrand}
               onChange={(val) => setSelectedBrand(val)}
@@ -777,6 +825,24 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               icon={Tag}
               className="w-full"
             />
+          </div>
+
+          {/* Location Filter (Titik Lokasi) */}
+          <div className="sm:col-span-3 relative">
+            <MapPin className="w-3.5 h-3.5 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <select
+              value={selectedSiteId}
+              onChange={(e) => setSelectedSiteId(e.target.value)}
+              aria-label="Filter Lokasi Penyimpanan"
+              className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+            >
+              <option value="">Semua Lokasi (Total)</option>
+              {activeSortedSites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.name} ({site.site_type === 'MAIN_STORE' ? 'Toko' : 'Gudang'})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -839,13 +905,14 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               </button>
             </div>
 
-            {(search || selectedCategory || selectedBrand || stockFilter !== 'all' || saleFilter !== 'active') && (
+            {(search || selectedCategory || selectedBrand || selectedSiteId || stockFilter !== 'all' || saleFilter !== 'active') && (
               <button
                 type="button"
                 onClick={() => {
                   setSearch('');
                   setSelectedCategory('');
                   setSelectedBrand('');
+                  setSelectedSiteId('');
                   setStockFilter('all');
                   setSaleFilter('active');
                   setServerSearchResults(null);
@@ -865,7 +932,9 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
 
           {/* Stock Condition */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-dashed border-slate-100 dark:border-slate-800/60">
-            <span className="text-slate-400 font-semibold text-[11px] mr-1">Kondisi Stok:</span>
+            <span className="text-slate-400 font-semibold text-[11px] mr-1">
+              Kondisi Stok{selectedSiteId ? ` (${activeSortedSites.find((s) => s.id === selectedSiteId)?.name || 'Lokasi'})` : ''}:
+            </span>
             <button
               type="button"
               onClick={() => setStockFilter('all')}
@@ -875,7 +944,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              Semua ({products.length})
+              Semua ({stockConditionCounts.total})
             </button>
             <button
               type="button"
@@ -887,7 +956,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               }`}
             >
               <AlertTriangle className="w-3 h-3" />
-              <span>Stok Kritis ({products.filter((p) => p.has_low_stock && Number(p.total_stock) > 0).length})</span>
+              <span>Stok Kritis ({stockConditionCounts.low})</span>
             </button>
             <button
               type="button"
@@ -899,7 +968,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               }`}
             >
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block"></span>
-              <span>Stok Habis ({products.filter((p) => Number(p.total_stock) <= 0).length})</span>
+              <span>Stok Habis ({stockConditionCounts.out})</span>
             </button>
             <button
               type="button"
@@ -911,7 +980,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               }`}
             >
               <ShieldCheck className="w-3 h-3" />
-              <span>Stok Aman ({products.filter((p) => !p.has_low_stock && Number(p.total_stock) > 0).length})</span>
+              <span>Stok Aman ({stockConditionCounts.normal})</span>
             </button>
           </div>
         </div>
@@ -1007,13 +1076,14 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
             Coba ubah kata kunci pencarian, kategori, merek, atau filter stok.
           </p>
           <div className="flex items-center justify-center gap-2 pt-1">
-            {(search || selectedCategory || selectedBrand || stockFilter !== 'all' || saleFilter !== 'active') && (
+            {(search || selectedCategory || selectedBrand || selectedSiteId || stockFilter !== 'all' || saleFilter !== 'active') && (
               <button
                 type="button"
                 onClick={() => {
                   setSearch('');
                   setSelectedCategory('');
                   setSelectedBrand('');
+                  setSelectedSiteId('');
                   setStockFilter('all');
                   setSaleFilter('active');
                 }}
@@ -1106,7 +1176,11 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                   <th className="py-3 px-4">Nama Produk & SKU</th>
                   <th className="py-3 px-4">Kategori & Brand</th>
                   <th className="py-3 px-4">Varian & Satuan</th>
-                  <th className="py-3 px-4">Total Stok</th>
+                  <th className="py-3 px-4">
+                    {selectedSiteId
+                      ? `Stok (${activeSortedSites.find((s) => s.id === selectedSiteId)?.name || 'Lokasi'})`
+                      : 'Total & Rincian Stok'}
+                  </th>
                   <th className="py-3 px-4">Harga Acuan</th>
                   <th className="py-3 px-4 text-right">Aksi</th>
                 </tr>
@@ -1119,18 +1193,18 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                 {paginatedProducts.map((product) => {
                   const firstVariant = product.variants?.[0];
                   const primaryUnit = firstVariant?.units?.find((u) => u.is_base_unit) || firstVariant?.units?.[0];
-                  const isLow = product.has_low_stock && Number(product.total_stock) > 0;
-                  const isOut = Number(product.total_stock) <= 0;
-                  const reservedStock = Number(
-                    (product as any).total_reserved_stock ??
-                    (product as any).reserved_stock ??
-                    product.variants?.reduce((sum, v) => sum + Number((v as any).reserved_stock || 0), 0) ??
-                    0
+                  const siteMetrics = getProductStockMetricsForSite(
+                    product,
+                    selectedSiteId || undefined,
+                    storageSites
                   );
-                  const availableStock = Number(
-                    (product as any).total_available_stock ??
-                    (product as any).available_stock ??
-                    Math.max(0, Number(product.total_stock) - reservedStock)
+                  const isLow = siteMetrics.isLow;
+                  const isOut = siteMetrics.isOut;
+                  const reservedStock = siteMetrics.reserved;
+                  const availableStock = siteMetrics.available;
+                  const storeWarning = checkStoreLowWithWarehouseBackup(
+                    siteMetrics.breakdown,
+                    siteMetrics.minAlert
                   );
 
                   return (
@@ -1265,7 +1339,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
-                            {formatStock(product.total_stock)}
+                            {formatStock(siteMetrics.current)}
                           </span>
 
                           {isOut ? (
@@ -1282,6 +1356,38 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                             </span>
                           )}
                         </div>
+                        {siteMetrics.breakdown.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {siteMetrics.breakdown.map((entry) => (
+                              <span
+                                key={entry.site_id}
+                                className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                  selectedSiteId === entry.site_id
+                                    ? 'bg-amber-500/15 border-amber-400 text-amber-800 dark:text-amber-300 font-bold'
+                                    : entry.site_type === 'MAIN_STORE'
+                                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                      : 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200/70 dark:border-indigo-900/50 text-indigo-700 dark:text-indigo-300'
+                                }`}
+                              >
+                                <span className="font-sans font-semibold">{entry.site_name}:</span>
+                                <span className="font-bold">{formatStock(entry.current_stock)}</span>
+                              </span>
+                            ))}
+                            {selectedSiteId && (
+                              <span className="text-[10px] font-mono text-slate-400 ml-0.5">
+                                (Total: {formatStock(product.total_stock)})
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {storeWarning.hasStoreLowWarning && (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-md border border-amber-300/70 dark:border-amber-800">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              Rak {storeWarning.mainStoreName} menipis • Cadangan Gudang: {formatStock(storeWarning.warehouseAvailable)}
+                            </span>
+                          </div>
+                        )}
                         {reservedStock > 0 && (
                           <div className="mt-1">
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800">

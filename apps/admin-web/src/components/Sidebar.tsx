@@ -48,6 +48,7 @@ interface SidebarProps {
   criticalMarginCount?: number;
   activeReceiptCount?: number;
   pendingOpnameApprovalCount?: number;
+  inTransitTransferCount?: number;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
@@ -66,6 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   criticalMarginCount = 0,
   activeReceiptCount = 0,
   pendingOpnameApprovalCount = 0,
+  inTransitTransferCount = 0,
   isCollapsed = false,
   onToggleCollapse,
 }) => {
@@ -87,6 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           criticalMarginCount,
           activeReceiptCount,
           pendingOpnameApprovalCount,
+          inTransitTransferCount,
         },
       }),
     [
@@ -97,6 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       criticalMarginCount,
       activeReceiptCount,
       pendingOpnameApprovalCount,
+      inTransitTransferCount,
     ]
   );
 

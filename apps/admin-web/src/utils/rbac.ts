@@ -29,12 +29,14 @@ export type AppTab =
   | 'price-analytics'
   | 'goods-receipts'
   | 'goods-issues'
+  | 'stock-transfers'
   | 'stock-opnames'
   | 'adjust'
   | 'reservations'
   | 'categories'
   | 'brands'
   | 'suppliers'
+  | 'storage-sites'
   | 'import'
   | 'export'
   | 'users'
@@ -240,10 +242,18 @@ export function canAccessTab(
     case 'stock-opnames':
     case 'adjust':
       return hasAnyPermission(permissions, role, ['stock:adjust', 'stock:read']);
+    case 'stock-transfers':
+      return hasAnyPermission(permissions, role, [
+        'stock:adjust',
+        'stock:read',
+        'transfers:create',
+        'transfers:receive',
+      ]);
     case 'reservations':
       return hasPermission(permissions, role, 'reservations:read');
     case 'categories':
     case 'brands':
+    case 'storage-sites':
       return hasAnyPermission(permissions, role, ['master:write', 'products:create']);
     case 'suppliers':
       return hasPermission(permissions, role, 'suppliers:read');

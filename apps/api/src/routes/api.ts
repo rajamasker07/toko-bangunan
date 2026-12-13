@@ -27,6 +27,7 @@ import { PriceHistoryController } from '../controllers/priceHistoryController.js
 import { LogController } from '../controllers/logController.js';
 import { StorageSiteController } from '../controllers/storageSiteController.js';
 import { AppUpdateController } from '../controllers/appUpdateController.js';
+import { sendErrorResponse } from '../utils/errors.js';
 import { getAppVersionInfo } from '../utils/version.js';
 import {
   requireAnyPermission,
@@ -122,6 +123,11 @@ router.get(
   '/inventory-analytics/stock-alerts',
   requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
   InventoryAnalyticsController.getStockAlerts
+);
+router.get(
+  '/inventory-analytics/store-replenishment',
+  requireAnyPermission('stock:read', 'dashboard:read', 'products:read'),
+  InventoryAnalyticsController.getStoreReplenishmentAlerts
 );
 router.get(
   '/inventory-analytics/velocity',
@@ -433,22 +439,23 @@ router.post('/goods-issues', requirePermission('stock:adjust'), GoodsIssueContro
 router.post('/goods-issues/:id/void', requirePermission('stock:adjust'), GoodsIssueController.voidIssue);
 
 // Stock Transfers (1-langkah saat ini; skema siap 2-langkah)
-router.get('/stock-transfers', requirePermission('stock:read'), async (req, res, next) => {
+router.get('/stock-transfers', requirePermission('stock:read'), async (req, res) => {
   try {
     const result = await StockTransferService.listTransfers({
       status: req.query.status as any,
       fromSiteId: req.query.fromSiteId as string | undefined,
       toSiteId: req.query.toSiteId as string | undefined,
+      search: req.query.search as string | undefined,
       page: req.query.page ? Number(req.query.page) : undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined,
     });
     res.json({ success: true, ...result });
   } catch (error) {
-    next(error);
+    sendErrorResponse(res, error);
   }
 });
 
-router.get('/stock-transfers/:id', requirePermission('stock:read'), async (req, res, next) => {
+router.get('/stock-transfers/:id', requirePermission('stock:read'), async (req, res) => {
   try {
     const transfer = await StockTransferService.getTransferById(String(req.params.id));
     if (!transfer) {
@@ -457,20 +464,20 @@ router.get('/stock-transfers/:id', requirePermission('stock:read'), async (req, 
     }
     res.json({ success: true, data: transfer });
   } catch (error) {
-    next(error);
+    sendErrorResponse(res, error);
   }
 });
 
-router.post('/stock-transfers', requirePermission('transfers:create'), async (req, res, next) => {
+router.post('/stock-transfers', requirePermission('transfers:create'), async (req, res) => {
   try {
     const user = (req as any).user;
     const transfer = await StockTransferService.createTransfer(req.body, {
       id: user.id,
-      name: user.name || user.username || null,
+      name: user.full_name || user.username || null,
     });
     res.status(201).json({ success: true, data: transfer });
   } catch (error) {
-    next(error);
+    sendErrorResponse(res, error);
   }
 });
 

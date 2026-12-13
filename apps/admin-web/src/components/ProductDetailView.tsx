@@ -1,7 +1,14 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { Product, ProductVariant, ProductPriceAnalytics } from '../types';
+import { Product, ProductVariant, ProductPriceAnalytics, StorageSite } from '../types';
 import { api } from '../services/api';
 import { formatRupiah, formatStock } from '../utils/format';
+import {
+  checkStoreLowWithWarehouseBackup,
+  getProductSiteStockBreakdown,
+  getVariantSiteStockBreakdown,
+  getVariantStockMetricsForSite,
+  sortStorageSites,
+} from '../utils/siteStock';
 import { useAuth } from '../context/AuthContext';
 import { Pagination } from './common/Pagination';
 import { MarginTrendChart } from './common/MarginTrendChart';
@@ -41,10 +48,12 @@ import {
   BookmarkPlus,
   TrendingUp,
   RefreshCw,
+  MapPin,
 } from 'lucide-react';
 
 interface ProductDetailViewProps {
   product: Product;
+  storageSites?: StorageSite[];
   onBackToCatalog: () => void;
   onSelectVariant: (variant: ProductVariant) => void;
   onOpenAdjust: (variantId: string) => void;
@@ -63,6 +72,7 @@ interface ProductDetailViewProps {
 
 export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   product,
+  storageSites = [],
   onBackToCatalog,
   onSelectVariant,
   onOpenAdjust,
@@ -92,7 +102,23 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   // Search & Faceted Filter states
   const [variantSearch, setVariantSearch] = useState<string>('');
+  const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedAttributes, setSelectedAttributes] = useState<Record<string, string>>({});
+
+  const activeSortedSites = useMemo(
+    () => sortStorageSites(storageSites.filter((s) => s.is_active !== false)),
+    [storageSites]
+  );
+
+  const productSiteBreakdown = useMemo(
+    () => getProductSiteStockBreakdown(product, storageSites),
+    [product, storageSites]
+  );
+
+  const productStoreWarning = useMemo(
+    () => checkStoreLowWithWarehouseBackup(productSiteBreakdown, Number(product.min_stock_alert || 0)),
+    [productSiteBreakdown, product.min_stock_alert]
+  );
 
   // View Mode: 'list' (default) vs 'matrix' (2D Grid) vs 'analytics'
   const [viewMode, setViewMode] = useState<'list' | 'matrix' | 'analytics'>('list');
@@ -202,11 +228,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   const handleClearAllFilters = () => {
     setVariantSearch('');
+    setSelectedSiteId('');
     setSelectedAttributes({});
     setCurrentPage(1);
   };
 
-  const isFilteringActive = variantSearch.trim() !== '' || Object.keys(selectedAttributes).length > 0;
+  const isFilteringActive =
+    variantSearch.trim() !== '' || selectedSiteId !== '' || Object.keys(selectedAttributes).length > 0;
 
   // Filtered variants based on search text and selected attribute facets
   const filteredVariants = useMemo(() => {
@@ -486,14 +514,41 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
 
           {/* Quick Metrics */}
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 text-right min-w-[150px] shrink-0 self-start lg:self-center shadow-sm">
-            <span className="text-[11px] text-slate-400 block font-medium">Total Stok Seluruh Varian</span>
-            <span className="text-2xl font-black font-mono text-slate-900 dark:text-white">
-              {formatStock(product.total_stock)}
-            </span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">
-              Batas Min Alert: {formatStock(product.min_stock_alert)}
-            </span>
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 text-right min-w-[200px] max-w-md shrink-0 self-start lg:self-center shadow-sm space-y-1.5">
+            <div>
+              <span className="text-[11px] text-slate-400 block font-medium">Total Stok Seluruh Varian</span>
+              <span className="text-2xl font-black font-mono text-slate-900 dark:text-white">
+                {formatStock(product.total_stock)}
+              </span>
+              <span className="text-[10px] text-slate-400 block mt-0.5">
+                Batas Min Alert: {formatStock(product.min_stock_alert)}
+              </span>
+            </div>
+            {productSiteBreakdown.length > 0 && (
+              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700 flex flex-wrap justify-end gap-1.5">
+                {productSiteBreakdown.map((entry) => (
+                  <span
+                    key={entry.site_id}
+                    className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md border ${
+                      entry.site_type === 'MAIN_STORE'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                        : 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300'
+                    }`}
+                  >
+                    <span className="font-sans font-semibold">{entry.site_name}:</span>
+                    <span className="font-extrabold">{formatStock(entry.current_stock)}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {productStoreWarning.hasStoreLowWarning && (
+              <div className="pt-1 flex justify-end">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-md border border-amber-300/70 dark:border-amber-800">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  Rak {productStoreWarning.mainStoreName} menipis • Gudang: {formatStock(productStoreWarning.warehouseAvailable)}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -795,6 +850,29 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 )}
               </div>
 
+              {/* Location Dropdown Filter */}
+              {activeSortedSites.length > 0 && (
+                <div className="relative sm:w-56 shrink-0">
+                  <MapPin className="w-3.5 h-3.5 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <select
+                    value={selectedSiteId}
+                    onChange={(e) => {
+                      setSelectedSiteId(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    aria-label="Filter Lokasi Varian"
+                    className="w-full pl-8 pr-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 text-slate-900 dark:text-white"
+                  >
+                    <option value="">Semua Lokasi (Total)</option>
+                    {activeSortedSites.map((site) => (
+                      <option key={site.id} value={site.id}>
+                        {site.name} ({site.site_type === 'MAIN_STORE' ? 'Toko' : 'Gudang'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Reset All Filters Button */}
               {isFilteringActive && (
                 <button
@@ -902,8 +980,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <div>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {paginatedVariants.map((v) => {
-                    const isLow = Number(v.current_stock) <= Number(v.min_stock);
-                    const isOut = Number(v.current_stock) <= 0;
+                    const siteMetrics = getVariantStockMetricsForSite(v, selectedSiteId || undefined);
+                    const variantBreakdown = getVariantSiteStockBreakdown(v, storageSites);
+                    const variantStoreWarning = checkStoreLowWithWarehouseBackup(
+                      variantBreakdown,
+                      siteMetrics.minStock
+                    );
+                    const isLow = siteMetrics.isLow;
+                    const isOut = siteMetrics.isOut;
 
                     return (
                       <div
@@ -985,7 +1069,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                               </div>
                             )}
 
-                            {/* Units Pills */}
+                              {/* Units Pills */}
                             <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 pt-0.5">
                               <span>Pilihan Satuan:</span>
                               {v.units?.map((u) => (
@@ -1001,19 +1085,64 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                                 </span>
                               ))}
                             </div>
+
+                            {/* Site Stock Breakdown Pills */}
+                            {variantBreakdown.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  Stok per Lokasi:
+                                </span>
+                                {variantBreakdown.map((entry) => (
+                                  <span
+                                    key={entry.site_id}
+                                    className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md border ${
+                                      selectedSiteId === entry.site_id
+                                        ? 'bg-amber-500/15 border-amber-400 text-amber-800 dark:text-amber-300 font-bold'
+                                        : entry.site_type === 'MAIN_STORE'
+                                          ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                          : 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200/70 dark:border-indigo-900/50 text-indigo-700 dark:text-indigo-300'
+                                    }`}
+                                  >
+                                    <span className="font-sans font-semibold">{entry.site_name}:</span>
+                                    <span className="font-extrabold">{formatStock(entry.current_stock)}</span>
+                                    {entry.reserved_stock + entry.soft_hold_stock > 0 && (
+                                      <span className="text-[9px] text-amber-600 dark:text-amber-400">
+                                        (Siap: {formatStock(entry.available_stock)})
+                                      </span>
+                                    )}
+                                  </span>
+                                ))}
+                                {variantStoreWarning.hasStoreLowWarning && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-md border border-amber-300/70 dark:border-amber-800">
+                                    <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                    Toko menipis (Gudang: {formatStock(variantStoreWarning.warehouseAvailable)})
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         {/* Stock & Navigation Link */}
                         <div className="flex items-center gap-3 self-end md:self-auto shrink-0">
                           <div className="text-right mr-1">
-                            <span className="text-[10px] text-slate-400 block font-medium">Stok Varian</span>
+                            <span className="text-[10px] text-slate-400 block font-medium">
+                              {selectedSiteId
+                                ? `Stok (${activeSortedSites.find((s) => s.id === selectedSiteId)?.name || 'Lokasi'})`
+                                : 'Total Stok Varian'}
+                            </span>
                             <span className="font-mono font-bold text-base text-slate-900 dark:text-white">
-                              {formatStock(v.current_stock)}
+                              {formatStock(siteMetrics.current)}
                             </span>
-                            <span className="text-[10px] text-slate-400 block">
-                              Min: {formatStock(v.min_stock)}
-                            </span>
+                            {selectedSiteId ? (
+                              <span className="text-[10px] text-slate-400 block">
+                                Total: {formatStock(v.current_stock)} • Min: {formatStock(v.min_stock)}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 block">
+                                Min: {formatStock(v.min_stock)}
+                              </span>
+                            )}
                           </div>
 
                           {/* Variant Action Toolbar */}
@@ -1264,8 +1393,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                                   );
                                 }
 
-                                const isLow = Number(matchedVariant.current_stock) <= Number(matchedVariant.min_stock);
-                                const isOut = Number(matchedVariant.current_stock) <= 0;
+                                const matchedMetrics = getVariantStockMetricsForSite(
+                                  matchedVariant,
+                                  selectedSiteId || undefined
+                                );
+                                const isLow = matchedMetrics.isLow;
+                                const isOut = matchedMetrics.isOut;
                                 const baseUnit = matchedVariant.units?.find((u) => u.is_base_unit) || matchedVariant.units?.[0];
 
                                 return (
@@ -1293,28 +1426,30 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                                         SKU: {matchedVariant.sku}
                                       </div>
 
-                                      {/* Stock Indicator */}
-                                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-700/60">
-                                        <span className="text-[10px] text-slate-500">Stok:</span>
-                                        <div className="flex items-center gap-1.5 font-mono">
-                                          <span
-                                            className={`font-black text-xs ${
-                                              isOut
-                                                ? 'text-rose-600'
-                                                : isLow
-                                                ? 'text-amber-600'
-                                                : 'text-emerald-600 dark:text-emerald-400'
-                                            }`}
-                                          >
-                                            {formatStock(matchedVariant.current_stock)}
+                                        {/* Stock Indicator */}
+                                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-700/60">
+                                          <span className="text-[10px] text-slate-500">
+                                            {selectedSiteId ? 'Stok Lokasi:' : 'Stok:'}
                                           </span>
-                                          {baseUnit?.unit_name && (
-                                            <span className="text-[10px] text-slate-400">
-                                              {baseUnit.unit_name}
+                                          <div className="flex items-center gap-1.5 font-mono">
+                                            <span
+                                              className={`font-black text-xs ${
+                                                isOut
+                                                  ? 'text-rose-600'
+                                                  : isLow
+                                                  ? 'text-amber-600'
+                                                  : 'text-emerald-600 dark:text-emerald-400'
+                                              }`}
+                                            >
+                                              {formatStock(matchedMetrics.current)}
                                             </span>
-                                          )}
+                                            {baseUnit?.unit_name && (
+                                              <span className="text-[10px] text-slate-400">
+                                                {baseUnit.unit_name}
+                                              </span>
+                                            )}
+                                          </div>
                                         </div>
-                                      </div>
 
                                       {/* Base Sell Price */}
                                       {baseUnit && (

@@ -1,8 +1,15 @@
 import ExcelJS from 'exceljs';
+import type {
+  StoreReplenishmentAlertItem,
+  StoreReplenishmentAlertsResponse,
+  StoreReplenishmentSeverity,
+  StoreReplenishmentWarehouseSource,
+} from '@sahabat/shared/types';
 import { query } from '../config/db.js';
 import { AppHttpError } from '../utils/errors.js';
 import type {
   StockAlertsQueryInput,
+  StoreReplenishmentQueryInput,
   VariantVelocityQueryInput,
   VelocityQueryInput,
 } from '../validators/inventoryAnalyticsValidator.js';
@@ -747,6 +754,310 @@ export class InventoryAnalyticsService {
       offset: filters.offset,
       items: paginatedItems,
       supplier_groups: supplierGroups,
+    };
+  }
+
+  /**
+   * Peringatan "Stok Toko Menipis (Cadangan Gudang Tersedia)" (Issue #31)
+   * Mendeteksi varian aktif yang stok bebasnya di Toko Utama habis/<= min_stock
+   * namun masih memiliki stok bebas di satu atau lebih Gudang aktif.
+   */
+  static async getStoreReplenishmentAlerts(
+    filters: StoreReplenishmentQueryInput
+  ): Promise<StoreReplenishmentAlertsResponse> {
+    const targetCoverDays = filters.targetCoverDays ?? 14;
+    const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * MS_PER_DAY);
+
+    const [mainSiteRes, warehouseSitesRes] = await Promise.all([
+      query(
+        `SELECT id, code, name, site_type
+         FROM storage_sites
+         WHERE is_active = TRUE
+         ORDER BY (site_type = 'MAIN_STORE') DESC, is_default DESC, created_at ASC
+         LIMIT 1`
+      ),
+      query(
+        `SELECT id, code, name
+         FROM storage_sites
+         WHERE is_active = TRUE AND site_type = 'WAREHOUSE'
+         ORDER BY name ASC`
+      ),
+    ]);
+
+    const mainStoreSite = (mainSiteRes.rows[0] as {
+      id: string;
+      code: string;
+      name: string;
+      site_type: 'MAIN_STORE' | 'WAREHOUSE';
+    }) || null;
+    const rawWarehouses = warehouseSitesRes.rows as Array<{ id: string; code: string; name: string }>;
+    const warehouses = mainStoreSite
+      ? rawWarehouses.filter((w) => w.id !== mainStoreSite.id)
+      : rawWarehouses;
+
+    if (!mainStoreSite || warehouses.length === 0) {
+      return {
+        generated_at: now.toISOString(),
+        target_cover_days: targetCoverDays,
+        main_store_site: mainStoreSite,
+        warehouses,
+        summary: {
+          total_items: 0,
+          store_out_of_stock_count: 0,
+          store_low_stock_count: 0,
+          warehouses_with_stock_count: 0,
+        },
+        total: 0,
+        limit: filters.limit,
+        offset: filters.offset,
+        items: [],
+      };
+    }
+
+    const params: any[] = [mainStoreSite.id, thirtyDaysAgo.toISOString()];
+    const warehouseFilterConditions: string[] = [
+      "ws.site_type = 'WAREHOUSE'",
+      'ws.is_active = TRUE',
+      'ws.id <> $1',
+      '(wsvs.current_stock - wsvs.reserved_stock - wsvs.soft_hold_stock) > 0',
+    ];
+    if (filters.warehouseSiteId) {
+      params.push(filters.warehouseSiteId);
+      warehouseFilterConditions.push(`ws.id = $${params.length}`);
+    }
+
+    const storeAvailableExpr =
+      '(COALESCE(msvs.current_stock, 0) - COALESCE(msvs.reserved_stock, 0) - COALESCE(msvs.soft_hold_stock, 0))';
+
+    const conditions: string[] = [
+      'p.is_active = TRUE',
+      'pv.is_active = TRUE',
+      'COALESCE(wh.warehouse_total_available_stock, 0) > 0',
+      `(${storeAvailableExpr} <= 0 OR (pv.min_stock > 0 AND ${storeAvailableExpr} <= pv.min_stock))`,
+    ];
+
+    if (filters.severity === 'STORE_OUT_OF_STOCK') {
+      conditions.push(`${storeAvailableExpr} <= 0`);
+    } else if (filters.severity === 'STORE_LOW_STOCK') {
+      conditions.push(
+        `${storeAvailableExpr} > 0 AND pv.min_stock > 0 AND ${storeAvailableExpr} <= pv.min_stock`
+      );
+    }
+
+    if (filters.categoryId) {
+      params.push(filters.categoryId);
+      conditions.push(`p.category_id = $${params.length}`);
+    }
+
+    if (filters.brand) {
+      params.push(filters.brand.toLowerCase());
+      conditions.push(`LOWER(COALESCE(b.name, '')) = $${params.length}`);
+    }
+
+    if (filters.search) {
+      params.push(`%${filters.search.toLowerCase()}%`);
+      const idx = params.length;
+      conditions.push(`(
+        LOWER(p.name) LIKE $${idx}
+        OR LOWER(pv.variant_name) LIKE $${idx}
+        OR LOWER(COALESCE(pv.sku, '')) LIKE $${idx}
+        OR LOWER(COALESCE(pv.barcode, '')) LIKE $${idx}
+        OR LOWER(COALESCE(b.name, '')) LIKE $${idx}
+      )`);
+    }
+
+    const sql = `
+      WITH warehouse_stock_agg AS (
+        SELECT
+          wsvs.variant_id,
+          COALESCE(SUM(wsvs.current_stock), 0) AS warehouse_total_current_stock,
+          COALESCE(
+            SUM(GREATEST(wsvs.current_stock - wsvs.reserved_stock - wsvs.soft_hold_stock, 0)),
+            0
+          ) AS warehouse_total_available_stock,
+          json_agg(
+            json_build_object(
+              'site_id', ws.id,
+              'site_code', ws.code,
+              'site_name', ws.name,
+              'current_stock', wsvs.current_stock::float8,
+              'reserved_stock', wsvs.reserved_stock::float8,
+              'soft_hold_stock', wsvs.soft_hold_stock::float8,
+              'available_stock', GREATEST(wsvs.current_stock - wsvs.reserved_stock - wsvs.soft_hold_stock, 0)::float8
+            )
+            ORDER BY GREATEST(wsvs.current_stock - wsvs.reserved_stock - wsvs.soft_hold_stock, 0) DESC, ws.name ASC
+          ) AS warehouse_sources
+        FROM site_variant_stocks wsvs
+        JOIN storage_sites ws ON ws.id = wsvs.site_id
+        WHERE ${warehouseFilterConditions.join(' AND ')}
+        GROUP BY wsvs.variant_id
+      ),
+      recent_demand AS (
+        SELECT
+          sm.variant_id,
+          COALESCE(SUM(CASE WHEN sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS gross_demand_30d,
+          COALESCE(SUM(CASE
+            WHEN sm.movement_type = 'GOODS_ISSUE_VOID'
+             AND gi.issue_type IN ('SALE_MANUAL', 'PROJECT_DELIVERY')
+            THEN ABS(sm.quantity_change)
+            ELSE 0
+          END), 0) AS void_reversal_30d
+        FROM stock_movements sm
+        LEFT JOIN goods_issue_items gii ON gii.void_stock_movement_id = sm.id
+        LEFT JOIN goods_issues gi ON gi.id = gii.goods_issue_id
+        WHERE sm.created_at >= $2
+          AND sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP', 'GOODS_ISSUE_VOID')
+        GROUP BY sm.variant_id
+      )
+      SELECT
+        pv.id AS variant_id,
+        p.id AS product_id,
+        p.name AS product_name,
+        pv.variant_name,
+        pv.sku,
+        pv.barcode,
+        b.name AS brand,
+        p.category_id,
+        c.name AS category_name,
+        COALESCE(bu.unit_name, 'Pcs') AS base_unit,
+        pv.min_stock,
+        COALESCE(msvs.current_stock, 0) AS store_current_stock,
+        COALESCE(msvs.reserved_stock, 0) AS store_reserved_stock,
+        COALESCE(msvs.soft_hold_stock, 0) AS store_soft_hold_stock,
+        ${storeAvailableExpr} AS store_available_stock,
+        wh.warehouse_total_current_stock,
+        wh.warehouse_total_available_stock,
+        wh.warehouse_sources,
+        COALESCE(rd.gross_demand_30d, 0) AS gross_demand_30d,
+        COALESCE(rd.void_reversal_30d, 0) AS void_reversal_30d
+      FROM product_variants pv
+      JOIN products p ON p.id = pv.product_id
+      JOIN warehouse_stock_agg wh ON wh.variant_id = pv.id
+      LEFT JOIN site_variant_stocks msvs
+        ON msvs.variant_id = pv.id AND msvs.site_id = $1
+      LEFT JOIN LATERAL (
+        SELECT vu.unit_name
+        FROM variant_units vu
+        WHERE vu.variant_id = pv.id
+        ORDER BY vu.is_base_unit DESC, vu.conversion_factor ASC
+        LIMIT 1
+      ) bu ON TRUE
+      LEFT JOIN brands b ON b.id = p.brand_id
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN recent_demand rd ON rd.variant_id = pv.id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY
+        CASE WHEN ${storeAvailableExpr} <= 0 THEN 0 ELSE 1 END ASC,
+        ${storeAvailableExpr} ASC,
+        wh.warehouse_total_available_stock DESC,
+        p.name ASC,
+        pv.variant_name ASC
+    `;
+
+    const res = await query(sql, params);
+
+    const allItems: StoreReplenishmentAlertItem[] = [];
+    let storeOutCount = 0;
+    let storeLowCount = 0;
+    const activeSourceWarehouseIds = new Set<string>();
+
+    for (const row of res.rows) {
+      const storeCurrent = roundTo(toNum(row.store_current_stock), 2);
+      const storeReserved = roundTo(toNum(row.store_reserved_stock), 2);
+      const storeSoftHold = roundTo(toNum(row.store_soft_hold_stock), 2);
+      const storeAvailable = roundTo(toNum(row.store_available_stock), 2);
+      const minStock = roundTo(toNum(row.min_stock), 2);
+      const warehouseTotalCurrent = roundTo(toNum(row.warehouse_total_current_stock), 2);
+      const warehouseTotalAvailable = roundTo(toNum(row.warehouse_total_available_stock), 2);
+
+      const severity: StoreReplenishmentSeverity =
+        storeAvailable <= 0 ? 'STORE_OUT_OF_STOCK' : 'STORE_LOW_STOCK';
+      if (severity === 'STORE_OUT_OF_STOCK') {
+        storeOutCount++;
+      } else {
+        storeLowCount++;
+      }
+
+      const sources: StoreReplenishmentWarehouseSource[] = Array.isArray(row.warehouse_sources)
+        ? row.warehouse_sources.map((src: any) => {
+            if (src?.site_id) activeSourceWarehouseIds.add(String(src.site_id));
+            return {
+              site_id: String(src.site_id),
+              site_code: String(src.site_code),
+              site_name: String(src.site_name),
+              current_stock: roundTo(toNum(src.current_stock), 2),
+              reserved_stock: roundTo(toNum(src.reserved_stock), 2),
+              soft_hold_stock: roundTo(toNum(src.soft_hold_stock), 2),
+              available_stock: roundTo(toNum(src.available_stock), 2),
+            };
+          })
+        : [];
+
+      const netDemand30d = Math.max(
+        0,
+        toNum(row.gross_demand_30d) - toNum(row.void_reversal_30d)
+      );
+      const avgDailyOutflow30d = roundTo(netDemand30d / 30, 2);
+
+      const desiredQty = computeSuggestedReorderQty({
+        availableStock: storeAvailable,
+        minStock,
+        dailyBurnRate: avgDailyOutflow30d,
+        targetCoverDays,
+        isOutOfStock: severity === 'STORE_OUT_OF_STOCK',
+      });
+      const fallbackMinimum = Math.max(1, Math.ceil(Math.max(minStock, 1) - Math.max(storeAvailable, 0)));
+      const suggestedTransferQty = roundTo(
+        Math.min(warehouseTotalAvailable, Math.max(desiredQty, fallbackMinimum)),
+        2
+      );
+
+      allItems.push({
+        variant_id: row.variant_id,
+        product_id: row.product_id,
+        product_name: row.product_name,
+        variant_name: row.variant_name,
+        sku: row.sku || null,
+        barcode: row.barcode || null,
+        brand: row.brand || null,
+        category_id: row.category_id || null,
+        category_name: row.category_name || null,
+        base_unit: row.base_unit,
+        min_stock: minStock,
+        severity,
+        main_store_site_id: mainStoreSite.id,
+        main_store_site_code: mainStoreSite.code,
+        main_store_site_name: mainStoreSite.name,
+        store_current_stock: storeCurrent,
+        store_reserved_stock: storeReserved,
+        store_soft_hold_stock: storeSoftHold,
+        store_available_stock: storeAvailable,
+        warehouse_total_current_stock: warehouseTotalCurrent,
+        warehouse_total_available_stock: warehouseTotalAvailable,
+        warehouse_sources: sources,
+        avg_daily_outflow_30d: avgDailyOutflow30d,
+        suggested_transfer_qty: suggestedTransferQty,
+      });
+    }
+
+    const paginatedItems = allItems.slice(filters.offset, filters.offset + filters.limit);
+
+    return {
+      generated_at: now.toISOString(),
+      target_cover_days: targetCoverDays,
+      main_store_site: mainStoreSite,
+      warehouses,
+      summary: {
+        total_items: allItems.length,
+        store_out_of_stock_count: storeOutCount,
+        store_low_stock_count: storeLowCount,
+        warehouses_with_stock_count: activeSourceWarehouseIds.size,
+      },
+      total: allItems.length,
+      limit: filters.limit,
+      offset: filters.offset,
+      items: paginatedItems,
     };
   }
 
