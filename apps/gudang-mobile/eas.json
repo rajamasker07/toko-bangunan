@@ -28,7 +28,7 @@
         "EXPO_PUBLIC_ALLOW_CLEARTEXT": "false"
       },
       "android": {
-        "buildType": "app-bundle"
+        "buildType": "apk"
       }
     }
   }

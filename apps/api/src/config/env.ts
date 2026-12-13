@@ -133,6 +133,11 @@ export const env = {
         ? Math.min(Math.floor(mediaSignedTtlRaw), 7 * 86400)
         : 86400,
   },
+  githubReleases: {
+    repo: (process.env.GITHUB_RELEASE_REPO || 'rajamasker07/toko-bangunan').trim(),
+    token: process.env.GITHUB_RELEASE_TOKEN?.trim() || null,
+    minSupportedMobileVersion: process.env.MIN_SUPPORTED_MOBILE_VERSION?.trim() || null,
+  },
   bootstrapOwner: {
     username: (process.env.BOOTSTRAP_OWNER_USERNAME || 'owner').trim().toLowerCase(),
     fullName: (process.env.BOOTSTRAP_OWNER_NAME || 'Pemilik Toko').trim(),

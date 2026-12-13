@@ -8,8 +8,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { OfflineSyncProvider } from '../src/context/OfflineSyncContext';
+import { AppUpdateProvider } from '../src/context/AppUpdateContext';
 import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
+import { AppUpdateModal } from '../src/components/update/AppUpdateModal';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
 import { FieldButton } from '../src/components/ui/FieldButton';
 import {
@@ -290,7 +292,10 @@ export default function RootLayout() {
         <ThemeProvider>
           <AuthProvider>
             <OfflineSyncProvider>
-              <RootNavigator />
+              <AppUpdateProvider>
+                <RootNavigator />
+                <AppUpdateModal />
+              </AppUpdateProvider>
             </OfflineSyncProvider>
           </AuthProvider>
         </ThemeProvider>
