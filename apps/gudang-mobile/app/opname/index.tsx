@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { mobileApi } from '../../src/services/apiClient';
 import { FieldButton } from '../../src/components/ui/FieldButton';
@@ -75,6 +76,7 @@ export default function StockOpnameListScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, permissions, can } = useAuth();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   const canAdjustStock = can('stock:adjust');
@@ -105,10 +107,11 @@ export default function StockOpnameListScreen() {
     isFetching: listFetching,
     refetch: refetchList,
   } = useQuery({
-    queryKey: ['stock-opnames-list', statusFilter, searchText.trim()],
+    queryKey: ['stock-opnames-list', statusFilter, searchText.trim(), activeSiteId],
     queryFn: () =>
       mobileApi.getOpnameSessions({
         status: statusFilter,
+        siteId: activeSiteId || undefined,
         search: searchText.trim() || undefined,
         limit: 50,
       }),

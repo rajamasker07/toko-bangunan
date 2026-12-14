@@ -16,6 +16,7 @@ import type {
   CreateGoodsReceiptRequest,
   CreateGoodsIssueRequest,
   CreateStockOpnameSessionRequest,
+  CreateStockTransferRequest,
   CreateWarehouseLocationRequest,
   DashboardSummaryPayload,
   GoodsIssueDetailPayload,
@@ -55,6 +56,11 @@ import type {
   StockOpnameListFilters,
   StockOpnameListResponse,
   StockOpnameSessionDetail,
+  StockTransfer,
+  StockTransferListFilters,
+  StockTransferListResponse,
+  StorageSite,
+  StorageSiteListFilters,
   SubmitStockOpnameRequest,
   SupplierOptionItem,
   SupplierSalesItem,
@@ -580,6 +586,7 @@ export function buildMovementsQueryString(filters?: StockMovementsFilters): stri
   const params = new URLSearchParams();
   if (filters.variantId) params.set('variantId', filters.variantId);
   if (filters.productId) params.set('productId', filters.productId);
+  if (filters.siteId) params.set('siteId', filters.siteId);
   if (filters.type && filters.type !== 'ALL') params.set('type', filters.type);
   const q = filters.search?.trim();
   if (q) params.set('search', q);
@@ -597,6 +604,7 @@ export function buildReservationsQueryString(filters?: ReservationListFilters): 
   if (!filters) return '';
   const params = new URLSearchParams();
   if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
+  if (filters.siteId) params.set('siteId', filters.siteId);
   const q = filters.search?.trim();
   if (q) params.set('search', q);
   if (filters.deadlineStatus && filters.deadlineStatus !== 'all') {
@@ -621,6 +629,9 @@ export function buildGoodsReceiptsQueryString(filters?: GoodsReceiptListFilters)
   if (filters.supplierId) {
     params.set('supplierId', filters.supplierId);
   }
+  if (filters.siteId) {
+    params.set('siteId', filters.siteId);
+  }
   if (typeof filters.hasRejection === 'boolean') {
     params.set('hasRejection', String(filters.hasRejection));
   }
@@ -643,6 +654,9 @@ export function buildOpnameSessionsQueryString(filters?: StockOpnameListFilters)
   const params = new URLSearchParams();
   if (filters.status && filters.status !== 'ALL') {
     params.set('status', filters.status);
+  }
+  if (filters.siteId) {
+    params.set('siteId', filters.siteId);
   }
   if (filters.scopeType && filters.scopeType !== 'ALL') {
     params.set('scopeType', filters.scopeType);
@@ -1190,6 +1204,7 @@ export const mobileApi = {
   getGoodsIssues: (filters?: GoodsIssueListFilters) => {
     const qs = new URLSearchParams();
     if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.siteId) qs.set('siteId', filters.siteId);
     if (filters?.issueType && filters.issueType !== 'ALL') qs.set('issueType', filters.issueType);
     if (filters?.search) qs.set('search', filters.search);
     if (filters?.limit) qs.set('limit', String(filters.limit));
@@ -1249,4 +1264,58 @@ export const mobileApi = {
       `/inventory-analytics/variants/${encodeURIComponent(variantId.trim())}${suffix}`
     );
   },
+
+  // Issue #32: Titik Lokasi Penyimpanan & Transfer Stok Antar-Lokasi
+  getSites: (filters?: StorageSiteListFilters) => {
+    const qs = new URLSearchParams();
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.siteType) qs.set('siteType', filters.siteType);
+    if (typeof filters?.isActive === 'boolean') qs.set('isActive', String(filters.isActive));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<StorageSite[]>(`/sites${suffix}`);
+  },
+
+  getStockTransfers: async (filters?: StockTransferListFilters): Promise<StockTransferListResponse> => {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.fromSiteId) qs.set('fromSiteId', filters.fromSiteId);
+    if (filters?.toSiteId) qs.set('toSiteId', filters.toSiteId);
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.page) qs.set('page', String(filters.page));
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const response = await executeWithAuthRetry(`/stock-transfers${suffix}`, (token) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return { headers };
+    });
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      throwApiErrorFromPayload(response, json);
+    }
+    return {
+      data: Array.isArray(json?.data) ? (json.data as StockTransfer[]) : [],
+      total: Number(json?.total || 0),
+      page: Number(json?.page || 1),
+      limit: Number(json?.limit || 20),
+      summary: json?.summary || {
+        in_transit_count: 0,
+        completed_today_count: 0,
+        completed_count: 0,
+        cancelled_count: 0,
+      },
+    };
+  },
+
+  getStockTransferById: (id: string) =>
+    fetchJson<StockTransfer>(`/stock-transfers/${encodeURIComponent(id.trim())}`),
+
+  createStockTransfer: (payload: CreateStockTransferRequest, idempotencyKey?: string) =>
+    fetchJson<StockTransfer>('/stock-transfers', {
+      method: 'POST',
+      idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
 };

@@ -7,10 +7,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { ActiveSiteProvider } from '../src/context/ActiveSiteContext';
 import { OfflineSyncProvider } from '../src/context/OfflineSyncContext';
 import { AppUpdateProvider } from '../src/context/AppUpdateContext';
 import { getServerOrigin } from '../src/services/apiClient';
 import { LockScreen } from '../src/components/LockScreen';
+import { SitePickerModal } from '../src/components/operations/SitePickerModal';
 import { AppUpdateModal } from '../src/components/update/AppUpdateModal';
 import { NetworkStatusBanner } from '../src/components/ui/NetworkStatusBanner';
 import { FieldButton } from '../src/components/ui/FieldButton';
@@ -278,8 +280,27 @@ const RootNavigator: React.FC = () => {
             headerTintColor: colors.text,
           }}
         />
+        <Stack.Screen
+          name="transfers/index"
+          options={{
+            headerShown: true,
+            title: 'Transfer Stok Antar-Lokasi',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
+          name="transfers/create"
+          options={{
+            headerShown: true,
+            title: 'Kirim Transfer Stok',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
       </Stack>
 
+      {isAuthenticated && !isLocked ? <SitePickerModal /> : null}
       {isAuthenticated && isLocked ? <LockScreen /> : null}
     </View>
   );
@@ -291,12 +312,14 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <AuthProvider>
-            <OfflineSyncProvider>
-              <AppUpdateProvider>
-                <RootNavigator />
-                <AppUpdateModal />
-              </AppUpdateProvider>
-            </OfflineSyncProvider>
+            <ActiveSiteProvider>
+              <OfflineSyncProvider>
+                <AppUpdateProvider>
+                  <RootNavigator />
+                  <AppUpdateModal />
+                </AppUpdateProvider>
+              </OfflineSyncProvider>
+            </ActiveSiteProvider>
           </AuthProvider>
         </ThemeProvider>
       </QueryClientProvider>

@@ -62,7 +62,12 @@ import {
 } from '../utils/podImageCompressor';
 import { encodeStrokesToPngDataUri } from '../utils/signaturePngEncoder';
 import { hasExpoNativeModule } from '../utils/optionalNative';
-import { appUpdateCacheStore } from '../storage/preferences';
+import { appUpdateCacheStore, preferencesStore } from '../storage/preferences';
+import {
+  getVariantSiteStock,
+  sortStoreFirstSites,
+  sortWarehouseFirstSites,
+} from '../utils/siteStock';
 import {
   buildCachedApkFilename,
   compareSemver,
@@ -866,6 +871,108 @@ async function runTests() {
   assert.equal(formatFileSizeLabel(44_040_192), '42.0 MB');
   assert.equal(buildCachedApkFilename('1.4.2', 'arm64-v8a'), 'ud-sahabat-gudang-v1.4.2-arm64-v8a.apk');
   console.log('   ✓ Evaluator GitHub Releases, seleksi ABI, SHA-256, & proteksi Force Update lintas versi akurat.');
+
+  // 20. Uji Pemilih Gudang Aktif (MMKV), helper siteStock, & query builder siteId (Issue #32)
+  console.log('20. Menguji preferensi gudang aktif, getVariantSiteStock, & query builder siteId (Issue #32)...');
+  preferencesStore.setActiveSiteId('site-gudang-1');
+  assert.equal(preferencesStore.getActiveSiteId(), 'site-gudang-1');
+  preferencesStore.setActiveSiteId(null);
+  assert.equal(preferencesStore.getActiveSiteId(), null);
+
+  const mockSites = [
+    { id: 'site-store', code: 'TOKO-UTAMA', name: 'Toko Utama', site_type: 'MAIN_STORE', is_default: true },
+    { id: 'site-g2', code: 'GUDANG-2', name: 'Gudang 2', site_type: 'WAREHOUSE', is_default: false },
+    { id: 'site-g1', code: 'GUDANG-1', name: 'Gudang 1', site_type: 'WAREHOUSE', is_default: false },
+  ];
+  const whSorted = sortWarehouseFirstSites(mockSites);
+  assert.deepEqual(
+    whSorted.map((s) => s.code),
+    ['GUDANG-1', 'GUDANG-2', 'TOKO-UTAMA'],
+    'Lokasi gudang tugas wajib diprioritaskan di depan Toko Utama'
+  );
+  const storeSorted = sortStoreFirstSites(mockSites);
+  assert.equal(storeSorted[0].code, 'TOKO-UTAMA', 'Tujuan transfer wajib memprioritaskan Toko Utama');
+
+  const multiSiteVariant = {
+    current_stock: 50,
+    reserved_stock: 4,
+    available_stock: 46,
+    site_stocks: [
+      {
+        site_id: 'site-store',
+        site_code: 'TOKO-UTAMA',
+        variant_id: 'var-1',
+        current_stock: 5,
+        reserved_stock: 4,
+        soft_hold_stock: 0,
+        available_stock: 1,
+      },
+      {
+        site_id: 'site-g1',
+        site_code: 'GUDANG-1',
+        variant_id: 'var-1',
+        current_stock: 45,
+        reserved_stock: 0,
+        soft_hold_stock: 0,
+        available_stock: 45,
+      },
+    ],
+  };
+
+  const g1Stock = getVariantSiteStock(multiSiteVariant, 'site-g1');
+  assert.equal(g1Stock.currentStock, 45);
+  assert.equal(g1Stock.availableStock, 45);
+  const storeStock = getVariantSiteStock(multiSiteVariant, 'site-store');
+  assert.equal(storeStock.currentStock, 5);
+  assert.equal(storeStock.availableStock, 1);
+  const g2Stock = getVariantSiteStock(multiSiteVariant, 'site-g2');
+  assert.equal(g2Stock.currentStock, 0);
+  assert.equal(g2Stock.availableStock, 0);
+
+  const mockCatalogProduct: CatalogProductItem = {
+    id: 'prod-site-1',
+    name: 'Semen Gresik',
+    sku: 'SMN-GR',
+    barcode: null,
+    category_id: null,
+    category_name: null,
+    brand_id: null,
+    brand: null,
+    supplier_id: null,
+    supplier_name: null,
+    has_variants: false,
+    variant_count: 1,
+    is_active: true,
+    total_stock: 50,
+    total_reserved_stock: 4,
+    total_available_stock: 46,
+    has_low_stock: false,
+    has_out_of_stock: false,
+    variants: [
+      {
+        id: 'var-1',
+        variant_name: '40 Kg',
+        sku: 'SMN-GR-40',
+        barcode: null,
+        min_stock: 10,
+        is_active: true,
+        units: [{ id: 'u1', unit_name: 'Sak', conversion_factor: 1, is_base_unit: true, buy_price: null, sell_price: 62000, wholesale_price: null }],
+        ...multiSiteVariant,
+      },
+    ],
+  };
+  const dispStore = getCatalogDisplayVariants(mockCatalogProduct, 'all', 'site-store');
+  assert.equal(dispStore[0].availableStock, 1);
+  assert.equal(dispStore[0].isLowStock, true);
+  const dispG1 = getCatalogDisplayVariants(mockCatalogProduct, 'all', 'site-g1');
+  assert.equal(dispG1[0].availableStock, 45);
+  assert.equal(dispG1[0].isLowStock, false);
+
+  assert.ok(buildMovementsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
+  assert.ok(buildReservationsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
+  assert.ok(buildGoodsReceiptsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
+  assert.ok(buildOpnameSessionsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
+  console.log('   ✓ Preferensi MMKV activeSiteId, helper stok per lokasi, & query builder siteId akurat.');
 
   console.log('\n✅ Semua pengujian Mobile Expo (termasuk In-App APK Updater) LULUS 100%!');
 }

@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { mobileApi } from '../../src/services/apiClient';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
@@ -65,6 +66,7 @@ const QUICK_ZONE_SUGGESTIONS = [
 export default function CreateStockOpnameScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   const [scopeType, setScopeType] = useState<StockOpnameScopeType>('CATEGORY');
@@ -105,6 +107,7 @@ export default function CreateStockOpnameScreen() {
     setSubmitting(true);
     try {
       const created = await mobileApi.createOpnameSession({
+        site_id: activeSiteId || undefined,
         scope_type: scopeType,
         title: title.trim() || undefined,
         category_id:

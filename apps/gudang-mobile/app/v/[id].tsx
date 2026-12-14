@@ -12,12 +12,14 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
 import { catalogRepository } from '../../src/offline/catalogRepository';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
+import { getVariantSiteStock } from '../../src/utils/siteStock';
 import { convertFromUnit } from '../../src/utils/unitConversion';
 import { MultiUnitCalculator } from '../../src/components/variant/MultiUnitCalculator';
 import { LogisticsEstimateCard } from '../../src/components/variant/LogisticsEstimateCard';
@@ -41,6 +43,7 @@ export default function VariantDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { can, canAny } = useAuth();
+  const { activeSiteId, activeSite, openSitePicker } = useActiveSite();
   const { colors } = useAppTheme();
   const { isOffline, outboxItems } = useOfflineSync();
   const [fromLocalMirror, setFromLocalMirror] = useState(false);
@@ -84,7 +87,8 @@ export default function VariantDetailScreen() {
         void catalogRepository.updateVariantStockFromServer(
           live.id,
           parseDecimal(live.current_stock, 0),
-          parseDecimal(live.reserved_stock, 0)
+          parseDecimal(live.reserved_stock, 0),
+          live.site_stocks
         );
         return live;
       } catch (err) {
@@ -103,8 +107,14 @@ export default function VariantDetailScreen() {
 
   const canReadMovements = can('stock:read');
   const { data: variantMovementsRes, refetch: refetchMovements } = useQuery({
-    queryKey: ['variant-movements', variantId],
-    queryFn: () => mobileApi.getStockMovements({ variantId, limit: 5, offset: 0 }),
+    queryKey: ['variant-movements', variantId, activeSiteId],
+    queryFn: () =>
+      mobileApi.getStockMovements({
+        variantId,
+        siteId: activeSiteId || undefined,
+        limit: 5,
+        offset: 0,
+      }),
     enabled: Boolean(variantId) && canReadMovements && !isOffline,
   });
 
@@ -113,9 +123,14 @@ export default function VariantDetailScreen() {
     return data.units.find((u) => u.is_base_unit) || data.units[0];
   }, [data?.units]);
 
-  const currentStock = parseDecimal(data?.current_stock, 0);
-  const reservedStock = parseDecimal(data?.reserved_stock, 0);
-  const availableStock = parseDecimal(data?.available_stock, 0);
+  const resolvedSiteStock = useMemo(
+    () => getVariantSiteStock(data, activeSiteId),
+    [data, activeSiteId]
+  );
+
+  const currentStock = resolvedSiteStock.currentStock;
+  const reservedStock = resolvedSiteStock.reservedStock;
+  const availableStock = resolvedSiteStock.availableStock;
 
   const stockLargestHighlight = useMemo(() => {
     if (!data?.units?.length || !baseUnit) return null;
@@ -157,19 +172,27 @@ export default function VariantDetailScreen() {
     ([, val]) => val !== null && val !== undefined && String(val).trim() !== ''
   );
   const isUnbarcoded = !data.barcode && !data.product.barcode;
-  const stockBadgeColor = data.is_out_of_stock
+  const isSiteOutOfStock =
+    activeSiteId && resolvedSiteStock.hasSiteBreakdown
+      ? currentStock <= 0
+      : data.is_out_of_stock;
+  const isSiteLowStock =
+    activeSiteId && resolvedSiteStock.hasSiteBreakdown
+      ? !isSiteOutOfStock && currentStock <= parseDecimal(data.min_stock, 0)
+      : data.is_low_stock;
+  const stockBadgeColor = isSiteOutOfStock
     ? colors.danger
-    : data.is_low_stock
+    : isSiteLowStock
       ? colors.warning
       : colors.success;
-  const stockBadgeBg = data.is_out_of_stock
+  const stockBadgeBg = isSiteOutOfStock
     ? colors.dangerSoft
-    : data.is_low_stock
+    : isSiteLowStock
       ? colors.warningSoft
       : colors.successSoft;
-  const stockBadgeBorder = data.is_out_of_stock
+  const stockBadgeBorder = isSiteOutOfStock
     ? colors.dangerBorder
-    : data.is_low_stock
+    : isSiteLowStock
       ? colors.warningBorder
       : colors.successBorder;
 
@@ -284,9 +307,9 @@ export default function VariantDetailScreen() {
               ]}
             >
               <Text style={[styles.badgeText, { color: stockBadgeColor }]}>
-                {data.is_out_of_stock
+                {isSiteOutOfStock
                   ? 'Stok Habis'
-                  : data.is_low_stock
+                  : isSiteLowStock
                     ? 'Stok Menipis'
                     : 'Stok Aman'}
               </Text>
@@ -481,8 +504,8 @@ export default function VariantDetailScreen() {
             style={[
               styles.kpiCard,
               {
-                backgroundColor: data.is_out_of_stock ? colors.dangerSoft : colors.successSoft,
-                borderColor: data.is_out_of_stock ? colors.dangerBorder : colors.successBorder,
+                backgroundColor: isSiteOutOfStock ? colors.dangerSoft : colors.successSoft,
+                borderColor: isSiteOutOfStock ? colors.dangerBorder : colors.successBorder,
                 borderWidth: colors.borderWidth,
               },
             ]}
@@ -490,7 +513,7 @@ export default function VariantDetailScreen() {
             <Text
               style={[
                 styles.kpiLabel,
-                { color: data.is_out_of_stock ? colors.danger : colors.success },
+                { color: isSiteOutOfStock ? colors.danger : colors.success },
               ]}
             >
               Bebas Jual
@@ -498,7 +521,7 @@ export default function VariantDetailScreen() {
             <Text
               style={[
                 styles.kpiValue,
-                { color: data.is_out_of_stock ? colors.danger : colors.success },
+                { color: isSiteOutOfStock ? colors.danger : colors.success },
               ]}
             >
               {formatQty(availableStock)}
@@ -506,13 +529,39 @@ export default function VariantDetailScreen() {
             <Text
               style={[
                 styles.kpiUnit,
-                { color: data.is_out_of_stock ? colors.danger : colors.success },
+                { color: isSiteOutOfStock ? colors.danger : colors.success },
               ]}
             >
               {baseUnitName}
             </Text>
           </View>
         </View>
+
+        {Array.isArray(data.site_stocks) && data.site_stocks.length > 0 ? (
+          <Pressable
+            onPress={openSitePicker}
+            style={[
+              styles.highlightStrip,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons name="business-outline" size={16} color={colors.primary} />
+            <Text style={[styles.highlightText, { color: colors.textSecondary }]}>
+              {activeSite ? `Lokasi Aktif (${activeSite.name}) • ` : 'Stok per Lokasi: '}
+              {data.site_stocks
+                .map(
+                  (s) =>
+                    `${s.site_name || s.site_code || 'Lokasi'}: ${formatQty(s.available_stock)}`
+                )
+                .join(' • ')}
+            </Text>
+            <Ionicons name="swap-horizontal" size={15} color={colors.primary} />
+          </Pressable>
+        ) : null}
 
         {stockLargestHighlight ? (
           <View

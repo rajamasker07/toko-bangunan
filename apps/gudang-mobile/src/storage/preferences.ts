@@ -273,6 +273,8 @@ export const PREF_KEYS = {
   UPDATE_LAST_CHECKED_AT: 'pref_update_last_checked_at',
   UPDATE_DISMISSED_VERSION: 'pref_update_dismissed_version',
   UPDATE_DISMISSED_UNTIL: 'pref_update_dismissed_until',
+  ACTIVE_SITE_ID: 'pref_active_site_id',
+  CACHED_SITES_JSON: 'pref_cached_sites_json',
 } as const;
 
 export const DEFAULT_PREFERENCES: MobilePreferences = {
@@ -341,6 +343,34 @@ export const preferencesStore = {
 
   setKeepAwakeEnabled(enabled: boolean): void {
     getKVStore().set(PREF_KEYS.KEEP_AWAKE_ENABLED, enabled);
+  },
+
+  getActiveSiteId(): string | null {
+    const raw = getKVStore().getString(PREF_KEYS.ACTIVE_SITE_ID)?.trim();
+    return raw ? raw : null;
+  },
+
+  setActiveSiteId(siteId: string | null): void {
+    const kv = getKVStore();
+    const clean = siteId?.trim();
+    if (clean) {
+      kv.set(PREF_KEYS.ACTIVE_SITE_ID, clean);
+    } else {
+      kv.delete(PREF_KEYS.ACTIVE_SITE_ID);
+    }
+  },
+
+  getCachedSitesJson(): string | null {
+    return getKVStore().getString(PREF_KEYS.CACHED_SITES_JSON) ?? null;
+  },
+
+  setCachedSitesJson(rawJson: string | null): void {
+    const kv = getKVStore();
+    if (rawJson) {
+      kv.set(PREF_KEYS.CACHED_SITES_JSON, rawJson);
+    } else {
+      kv.delete(PREF_KEYS.CACHED_SITES_JSON);
+    }
   },
 };
 
