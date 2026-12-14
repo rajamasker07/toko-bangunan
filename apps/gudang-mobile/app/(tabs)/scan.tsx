@@ -15,6 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
@@ -46,6 +47,7 @@ export default function OmniSearchAndScanScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string; openScanner?: string }>();
   const { colors } = useAppTheme();
+  const { activeSiteId, activeSite, openSitePicker } = useActiveSite();
   const { isOffline, mirrorStats } = useOfflineSync();
   const [usingLocalMirror, setUsingLocalMirror] = useState(false);
 
@@ -596,15 +598,42 @@ export default function OmniSearchAndScanScreen() {
                           : ''
                   }`}
             </Text>
-            {isFetching && !isLoading ? (
-              <ActivityIndicator size="small" color={colors.primary} />
-            ) : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {activeSite ? (
+                <Pressable
+                  onPress={() => {
+                    triggerFieldFeedback('tap');
+                    openSitePicker();
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: RADII.pill,
+                    backgroundColor: colors.primarySoft,
+                    borderColor: colors.primaryBorder,
+                    borderWidth: 1,
+                  }}
+                >
+                  <Ionicons name="location-outline" size={12} color={colors.primary} />
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: colors.primary }}>
+                    {activeSite.name}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {isFetching && !isLoading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : null}
+            </View>
           </View>
         }
         renderItem={({ item }) => (
           <ProductSearchCard
             product={item}
             segment={segment}
+            activeSiteId={activeSiteId}
             onSelectVariant={(variantId) =>
               router.push(`/v/${encodeURIComponent(variantId)}` as any)
             }

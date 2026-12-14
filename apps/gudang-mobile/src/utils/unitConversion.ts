@@ -11,6 +11,7 @@ import {
   type UnitConversionSummary as SharedUnitConversionSummary,
 } from '@sahabat/shared/unit-conversion';
 import { parseDecimal, roundQty } from './decimal';
+import { getVariantSiteStock } from './siteStock';
 import type {
   CatalogProductItem,
   CatalogProductVariant,
@@ -51,18 +52,17 @@ export interface DisplayCatalogVariant {
  */
 export function getCatalogDisplayVariants(
   product: CatalogProductItem,
-  segment: CatalogSegment
+  segment: CatalogSegment,
+  activeSiteId?: string | null
 ): DisplayCatalogVariant[] {
   const rawVariants = Array.isArray(product.variants) ? product.variants : [];
   const parentHasBarcode = Boolean(product.barcode && String(product.barcode).trim());
 
   const mapped: DisplayCatalogVariant[] = rawVariants.map((variant) => {
-    const currentStock = parseDecimal(variant.current_stock, 0);
-    const reservedStock = parseDecimal(variant.reserved_stock, 0);
-    const availableStock = parseDecimal(
-      variant.available_stock,
-      roundQty(currentStock - reservedStock)
-    );
+    const resolved = getVariantSiteStock(variant, activeSiteId);
+    const currentStock = resolved.currentStock;
+    const reservedStock = resolved.reservedStock;
+    const availableStock = resolved.availableStock;
     const minStock = parseDecimal(variant.min_stock, 0);
     const isOutOfStock = currentStock <= 0;
     const isLowStock = !isOutOfStock && currentStock <= minStock;

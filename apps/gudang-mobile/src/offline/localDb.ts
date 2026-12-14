@@ -12,6 +12,7 @@ import type {
   CatalogProductItem,
   OfflineStorageEngine,
   OutboxStatus,
+  SiteVariantStock,
   SyncOutboxItem,
 } from '../types';
 
@@ -106,7 +107,8 @@ export interface OfflineDatabaseAdapter {
     variantId: string,
     currentStock: number,
     reservedStock: number,
-    updatedAt: string
+    updatedAt: string,
+    siteStocks?: SiteVariantStock[]
   ): Promise<void>;
   getMirrorCounts(): Promise<{ productCount: number; variantCount: number }>;
   clearCatalogMirror(): Promise<void>;
@@ -452,7 +454,8 @@ class ExpoSQLiteAdapter implements OfflineDatabaseAdapter {
     variantId: string,
     currentStock: number,
     reservedStock: number,
-    updatedAt: string
+    updatedAt: string,
+    siteStocks?: SiteVariantStock[]
   ): Promise<void> {
     const db = await this.ensureDb();
     const available = Math.round((currentStock - reservedStock) * 100) / 100;
@@ -465,6 +468,9 @@ class ExpoSQLiteAdapter implements OfflineDatabaseAdapter {
       parsed.reserved_stock = reservedStock;
       parsed.available_stock = available;
       parsed.updated_at = updatedAt;
+      if (Array.isArray(siteStocks)) {
+        parsed.site_stocks = siteStocks;
+      }
     }
 
     await db.runAsync(
@@ -501,6 +507,7 @@ class ExpoSQLiteAdapter implements OfflineDatabaseAdapter {
                   reserved_stock: reservedStock,
                   available_stock: available,
                   updated_at: updatedAt,
+                  ...(Array.isArray(siteStocks) ? { site_stocks: siteStocks } : {}),
                 }
               : v;
           const cs = Number(next.current_stock) || 0;
@@ -841,7 +848,8 @@ export class FallbackOfflineAdapter implements OfflineDatabaseAdapter {
     variantId: string,
     currentStock: number,
     reservedStock: number,
-    updatedAt: string
+    updatedAt: string,
+    siteStocks?: SiteVariantStock[]
   ): Promise<void> {
     await this.init();
     const row = this.variants.get(variantId);
@@ -853,6 +861,9 @@ export class FallbackOfflineAdapter implements OfflineDatabaseAdapter {
       parsed.reserved_stock = reservedStock;
       parsed.available_stock = available;
       parsed.updated_at = updatedAt;
+      if (Array.isArray(siteStocks)) {
+        parsed.site_stocks = siteStocks;
+      }
     }
     this.variants.set(variantId, {
       ...row,
@@ -880,6 +891,7 @@ export class FallbackOfflineAdapter implements OfflineDatabaseAdapter {
                   reserved_stock: reservedStock,
                   available_stock: available,
                   updated_at: updatedAt,
+                  ...(Array.isArray(siteStocks) ? { site_stocks: siteStocks } : {}),
                 }
               : v;
           const cs = Number(next.current_stock) || 0;

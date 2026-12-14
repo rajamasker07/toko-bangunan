@@ -14,17 +14,25 @@ import type { CatalogProductItem } from '../../types';
 interface ProductSearchCardProps {
   product: CatalogProductItem;
   segment: CatalogSegment;
+  activeSiteId?: string | null;
   onSelectVariant: (variantId: string) => void;
 }
 
 export const ProductSearchCard: React.FC<ProductSearchCardProps> = ({
   product,
   segment,
+  activeSiteId,
   onSelectVariant,
 }) => {
   const { colors } = useAppTheme();
-  const variants = getCatalogDisplayVariants(product, segment);
+  const variants = getCatalogDisplayVariants(product, segment, activeSiteId);
   const singleVariant = variants.length === 1 ? variants[0] : null;
+  const hasOutBadge = activeSiteId
+    ? variants.some((v) => v.isOutOfStock)
+    : Boolean(product.has_out_of_stock);
+  const hasLowBadge = activeSiteId
+    ? variants.some((v) => v.isLowStock)
+    : Boolean(product.has_low_stock);
 
   const renderMatchBadge = () => {
     if (!product.match_type) return null;
@@ -92,11 +100,11 @@ export const ProductSearchCard: React.FC<ProductSearchCardProps> = ({
             <Text style={[styles.badgeText, { color: colors.primary }]}>Curah / Non-Barcode</Text>
           </View>
         ) : null}
-        {product.has_out_of_stock ? (
+        {hasOutBadge ? (
           <View style={[styles.badge, { backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder }]}>
             <Text style={[styles.badgeText, { color: colors.danger }]}>Ada Varian Habis</Text>
           </View>
-        ) : product.has_low_stock ? (
+        ) : hasLowBadge ? (
           <View style={[styles.badge, { backgroundColor: colors.warningSoft, borderColor: colors.warningBorder }]}>
             <Text style={[styles.badgeText, { color: colors.warning }]}>Stok Menipis</Text>
           </View>

@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
@@ -52,6 +53,7 @@ interface DraftReceiptLineItem {
 
 export default function CreateGoodsReceiptScreen() {
   const router = useRouter();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
   const queryClient = useQueryClient();
 
@@ -292,6 +294,7 @@ export default function CreateGoodsReceiptScreen() {
 
     const payload = {
       supplier_id: selectedSupplier.id,
+      site_id: activeSiteId || undefined,
       delivery_note_no: deliveryNoteNo.trim() || undefined,
       purchase_order_no: purchaseOrderNo.trim() || undefined,
       driver_name: driverName.trim() || undefined,

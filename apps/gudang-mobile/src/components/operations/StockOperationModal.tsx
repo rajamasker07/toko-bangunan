@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
+import { useActiveSite } from '../../context/ActiveSiteContext';
 import { useOfflineSync } from '../../context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../hooks/useWarehouseKeepAwake';
 import { isNetworkOfflineError, mobileApi } from '../../services/apiClient';
@@ -22,6 +23,7 @@ import { ConflictResolutionModal } from '../offline/ConflictResolutionModal';
 import { QuantityStepper } from '../ui/QuantityStepper';
 import { FieldButton } from '../ui/FieldButton';
 import { formatQty, parseDecimal, roundQty } from '../../utils/decimal';
+import { getVariantSiteStock } from '../../utils/siteStock';
 import { convertFromUnit, sumMixedUnitQuantities } from '../../utils/unitConversion';
 import { generateIdempotencyKey } from '../../utils/idempotency';
 import { triggerFieldFeedback } from '../../utils/feedback';
@@ -101,6 +103,7 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   onQueuedOffline,
 }) => {
   const { colors } = useAppTheme();
+  const { activeSiteId, activeSite } = useActiveSite();
   const { isOffline, enqueueStockAdjust, enqueueGoodsIssueCreate, resolveConflict } =
     useOfflineSync();
   const queryClient = useQueryClient();
@@ -123,8 +126,12 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
   );
   const baseUnitName = baseUnit?.unit_name || 'Unit';
 
-  const currentStock = parseDecimal(variant.current_stock, 0);
-  const reservedStock = parseDecimal(variant.reserved_stock, 0);
+  const resolvedSiteStock = useMemo(
+    () => getVariantSiteStock(variant, activeSiteId),
+    [variant, activeSiteId]
+  );
+  const currentStock = resolvedSiteStock.currentStock;
+  const reservedStock = resolvedSiteStock.reservedStock;
 
   const [activeTab, setActiveTab] = useState<StockOperationTab>(initialTab);
   const [outboundType, setOutboundType] = useState<GoodsIssueType>('SALE_MANUAL');
@@ -321,6 +328,7 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
       const convFactor = parseDecimal(chosenUnit?.conversion_factor, 1);
       const outPayload: CreateGoodsIssueRequest = {
         issue_type: outboundType,
+        site_id: activeSiteId || undefined,
         recipient_name: recipientName.trim() || undefined,
         manual_invoice_no: referenceNo.trim() || undefined,
         notes: finalNotes || undefined,
@@ -396,6 +404,7 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
 
     const payload: AdjustStockRequest = {
       variant_id: variant.id,
+      site_id: activeSiteId || undefined,
       adjustment_mode: adjustmentMode,
       amount: baseAmount,
       movement_type: movementType,
@@ -529,7 +538,7 @@ export const StockOperationModal: React.FC<StockOperationModalProps> = ({
                 {variant.product.name} — {variant.variant_name}
               </Text>
               <Text style={[styles.headerSub, { color: colors.textMuted }]}>
-                Fisik: {formatQty(currentStock)} • Ditahan: {formatQty(reservedStock)} {baseUnitName}
+                {activeSite ? `${activeSite.name} • ` : ''}Fisik: {formatQty(currentStock)} • Ditahan: {formatQty(reservedStock)} {baseUnitName}
               </Text>
             </View>
             <Pressable

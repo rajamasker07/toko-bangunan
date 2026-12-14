@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../src/context/ThemeContext';
+import { useActiveSite } from '../src/context/ActiveSiteContext';
 import { useDebouncedValue } from '../src/hooks/useDebouncedValue';
 import { mobileApi } from '../src/services/apiClient';
 import { MovementAuditCard } from '../src/components/audit/MovementAuditCard';
@@ -43,6 +44,7 @@ const PAGE_SIZE = 30;
 export default function StockMovementsAuditScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ variantId?: string }>();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   const [variantIdFilter, setVariantIdFilter] = useState<string>(
@@ -59,10 +61,11 @@ export default function StockMovementsAuditScreen() {
   }, [typeFilter, debouncedSearch, variantIdFilter]);
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ['stock-movements', variantIdFilter, typeFilter, debouncedSearch, limit],
+    queryKey: ['stock-movements', variantIdFilter, typeFilter, debouncedSearch, limit, activeSiteId],
     queryFn: () =>
       mobileApi.getStockMovements({
         variantId: variantIdFilter || undefined,
+        siteId: activeSiteId || undefined,
         type: typeFilter,
         search: debouncedSearch.trim() || undefined,
         limit,

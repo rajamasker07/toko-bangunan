@@ -515,6 +515,104 @@ async function runTests() {
   assert.equal(outCall.payload.signature_url, '/api/v1/media/m-GOODS_ISSUE_SIGNATURE/file');
 
   console.log('   ✅ FIFO outbox, head-of-line isolation, resolusi konflik, POD pickup & Goods Issue lulus.');
+
+  // 5. Uji propagasi site_id pada outbox offline (Issue #32)
+  console.log('5. Menguji propagasi site_id & update site_stocks di outbox offline (Issue #32)...');
+  await repo.applyDeltaSyncBatch(
+    {
+      server_time: '2026-12-03T02:00:00.000Z',
+      sync_mode: 'delta',
+      updated_since: '2026-12-03T01:00:00.000Z',
+      has_more: false,
+      next_cursor: null,
+      total_changed_products: 1,
+      products: [
+        makeProduct({
+          id: 'prod-site-offline',
+          name: 'Cat Tembok 5Kg',
+          sku: 'CAT-5',
+          total_stock: 30,
+          total_reserved_stock: 0,
+          total_available_stock: 30,
+          variants: [
+            {
+              id: 'var-site-offline',
+              variant_name: 'Putih',
+              sku: 'CAT-5-W',
+              barcode: null,
+              current_stock: 30,
+              reserved_stock: 0,
+              available_stock: 30,
+              min_stock: 5,
+              is_active: true,
+              site_stocks: [
+                {
+                  site_id: 'site-g1',
+                  site_code: 'GUDANG-1',
+                  variant_id: 'var-site-offline',
+                  current_stock: 20,
+                  reserved_stock: 0,
+                  soft_hold_stock: 0,
+                  available_stock: 20,
+                },
+                {
+                  site_id: 'site-store',
+                  site_code: 'TOKO-UTAMA',
+                  variant_id: 'var-site-offline',
+                  current_stock: 10,
+                  reserved_stock: 0,
+                  soft_hold_stock: 0,
+                  available_stock: 10,
+                },
+              ],
+              units: [{ id: 'u-cat', unit_name: 'Pail', conversion_factor: 1, is_base_unit: true, buy_price: null, sell_price: 120000, wholesale_price: null }],
+            },
+          ],
+        }),
+      ],
+      deleted_product_ids: [],
+      deleted_variant_ids: [],
+    },
+    { serverOrigin: 'http://192.168.1.10:5000', canViewBuyPrice: false, isFinalPage: true }
+  );
+
+  const qSiteAdj = await engine.enqueueStockAdjust({
+    payload: {
+      variant_id: 'var-site-offline',
+      site_id: 'site-g1',
+      adjustment_mode: 'ADD',
+      amount: 7,
+      movement_type: 'PURCHASE_RESTOCK',
+      notes: 'Restock ke Gudang 1 offline',
+    },
+    idempotencyKey: 'idem-site-adj-1',
+    entityLabel: 'Cat Tembok 5Kg — Putih',
+    summaryText: '+7 Pail di Gudang 1',
+    localSnapshot: {
+      current_stock: 20,
+      reserved_stock: 0,
+      base_unit_name: 'Pail',
+      product_name: 'Cat Tembok 5Kg',
+      variant_name: 'Putih',
+      sku: 'CAT-5-W',
+    },
+  });
+
+  const localOverlayAfterAdj = await repo.getLocalVariantById('var-site-offline');
+  const g1Overlay = localOverlayAfterAdj?.site_stocks?.find((s) => s.site_id === 'site-g1');
+  const storeOverlay = localOverlayAfterAdj?.site_stocks?.find((s) => s.site_id === 'site-store');
+  assert.equal(g1Overlay?.current_stock, 27, 'Stok lokal site_g1 wajib optimistik +7 menjadi 27');
+  assert.equal(storeOverlay?.current_stock, 10, 'Stok site_store tidak boleh ikut berubah');
+
+  const flushSite = await engine.flushOutbox({ ignoreBackoff: true });
+  assert.equal(flushSite.synced, 1);
+  assert.equal((await db.getOutboxById(qSiteAdj.id))?.status, 'SYNCED');
+  const siteAdjCall = executedCalls.find(
+    (c) => c.op === 'STOCK_ADJUST' && c.payload?.variant_id === 'var-site-offline'
+  );
+  assert.equal(siteAdjCall?.payload?.site_id, 'site-g1', 'site_id wajib ikut terkirim saat flush');
+  console.log('   ✅ Propagasi site_id & update site_stocks di outbox offline lulus.');
+
   console.log('\n🎉 SEMUA PENGUJIAN MOBILE OFFLINE-FIRST ENGINE ISSUE #20 LULUS 100%!');
 }
 

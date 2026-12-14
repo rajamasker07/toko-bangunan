@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
@@ -24,6 +25,7 @@ import { SwitchOperatorModal } from '../../src/components/operations/SwitchOpera
 import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { getRoleDisplayLabel } from '../../src/utils/rbac';
+import { getSiteTypeLabel } from '../../src/utils/siteStock';
 import type { ThemeMode } from '../../src/storage/preferences';
 
 /**
@@ -33,6 +35,7 @@ import type { ThemeMode } from '../../src/storage/preferences';
 export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
+  const { activeSite, openSitePicker } = useActiveSite();
   const { colors, mode, setThemeMode } = useAppTheme();
   const { isOffline, mirrorStats, pendingCount, conflictCount, failedCount } = useOfflineSync();
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
@@ -269,6 +272,54 @@ export default function HomeDashboardScreen() {
             ) : null}
           </View>
         </View>
+
+        {/* Active Storage Site Selector Chip (Issue #32) */}
+        <Pressable
+          onPress={() => {
+            triggerFieldFeedback('tap');
+            openSitePicker();
+          }}
+          accessibilityLabel="Pilih lokasi gudang aktif"
+          style={[
+            styles.siteChipBar,
+            {
+              backgroundColor: activeSite ? colors.primarySoft : colors.warningSoft,
+              borderColor: activeSite ? colors.primaryBorder : colors.warningBorder,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <Ionicons
+            name={activeSite?.site_type === 'MAIN_STORE' ? 'storefront-outline' : 'location'}
+            size={18}
+            color={activeSite ? colors.primary : colors.warning}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.siteChipLabel, { color: colors.textMuted }]}>
+              Lokasi Tugas Aktif
+            </Text>
+            <Text
+              style={[
+                styles.siteChipValue,
+                { color: activeSite ? colors.primary : colors.warning },
+              ]}
+              numberOfLines={1}
+            >
+              {activeSite
+                ? `${activeSite.name} (${activeSite.code} • ${getSiteTypeLabel(activeSite.site_type)})`
+                : 'Belum Dipilih — Ketuk untuk memilih gudang'}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.siteSwitchBadge,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.siteSwitchText, { color: colors.text }]}>Ganti</Text>
+            <Ionicons name="chevron-down" size={14} color={colors.text} />
+          </View>
+        </Pressable>
 
         {/* Compact Theme Switcher */}
         <View style={styles.themeRow}>
@@ -582,6 +633,15 @@ export default function HomeDashboardScreen() {
           </View>
           {canReadMovements ? (
             <FieldButton
+              label="Transfer Stok Antar-Lokasi"
+              variant="primary"
+              compact
+              onPress={() => router.push('/transfers' as any)}
+              icon={<Ionicons name="swap-horizontal-outline" size={18} color={colors.primaryText} />}
+            />
+          ) : null}
+          {canReadMovements ? (
+            <FieldButton
               label={
                 (giSummary?.today_count ?? 0) > 0
                   ? `Barang Keluar / Outbound (${giSummary?.today_count} Hari Ini)`
@@ -854,6 +914,39 @@ const styles = StyleSheet.create({
   },
   lockPillText: {
     fontSize: 13,
+    fontWeight: '800',
+  },
+  siteChipBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: RADII.lg,
+    minHeight: MIN_TOUCH_SIZE,
+  },
+  siteChipLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  siteChipValue: {
+    fontSize: 13,
+    fontWeight: '800',
+    marginTop: 1,
+  },
+  siteSwitchBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  siteSwitchText: {
+    fontSize: 11,
     fontWeight: '800',
   },
   themeRow: {

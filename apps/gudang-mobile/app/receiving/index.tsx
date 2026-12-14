@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
@@ -39,6 +40,7 @@ export default function GoodsReceiptsListScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ filter?: string }>();
   const { can } = useAuth();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   useWarehouseKeepAwake('goods-receipts-list-screen', true);
@@ -60,6 +62,7 @@ export default function GoodsReceiptsListScreen() {
 
   const queryFilters = useMemo<GoodsReceiptListFilters>(() => {
     const f: GoodsReceiptListFilters = {
+      siteId: activeSiteId || undefined,
       search: debouncedSearch.trim() || undefined,
       limit: 40,
       offset: 0,
@@ -81,7 +84,7 @@ export default function GoodsReceiptsListScreen() {
     }
 
     return f;
-  }, [selectedChip, debouncedSearch]);
+  }, [selectedChip, debouncedSearch, activeSiteId]);
 
   const {
     data: summary,

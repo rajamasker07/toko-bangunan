@@ -16,6 +16,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi } from '../../src/services/apiClient';
@@ -55,6 +56,7 @@ export default function WarehouseLocationDetailScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { can, canAny } = useAuth();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   useWarehouseKeepAwake('warehouse-location-detail', true);
@@ -236,6 +238,7 @@ export default function WarehouseLocationDetailScreen() {
     setStartingOpname(true);
     try {
       const session = await mobileApi.createOpnameSession({
+        site_id: activeSiteId || undefined,
         scope_type: 'ZONE',
         warehouse_location_id: location.id,
         zone_name: `${location.code} — ${location.name}`,

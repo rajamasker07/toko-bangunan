@@ -17,11 +17,13 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
 import { catalogRepository } from '../../src/offline/catalogRepository';
 import { formatQty, parseDecimal, roundQty } from '../../src/utils/decimal';
+import { getVariantSiteStock } from '../../src/utils/siteStock';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import {
@@ -73,6 +75,7 @@ const ISSUE_TYPES: Array<{ key: GoodsIssueType; label: string }> = [
 export default function CreateGoodsIssueScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
   const { isOffline, enqueueGoodsIssueCreate } = useOfflineSync();
 
@@ -177,13 +180,14 @@ export default function CreateGoodsIssueScreen() {
         return;
       }
 
+      const siteStock = getVariantSiteStock(matched, activeSiteId);
       addVariantLine({
         productName: lookup.product.name,
         variantId: matched.id,
         variantName: matched.variant_name || 'Default',
         sku: matched.sku || '',
-        currentStock: parseDecimal(matched.current_stock, 0),
-        reservedStock: parseDecimal(matched.reserved_stock, 0),
+        currentStock: siteStock.currentStock,
+        reservedStock: siteStock.reservedStock,
         units: matched.units || [],
       });
       triggerFieldFeedback('success');
@@ -270,6 +274,7 @@ export default function CreateGoodsIssueScreen() {
 
     const basePayload: CreateGoodsIssueRequest = {
       issue_type: issueType,
+      site_id: activeSiteId || undefined,
       recipient_name: recipientName.trim() || undefined,
       manual_invoice_no: manualInvoiceNo.trim() || undefined,
       vehicle_plate: vehiclePlate.trim().toUpperCase() || undefined,
@@ -735,9 +740,10 @@ export default function CreateGoodsIssueScreen() {
           <ScrollView contentContainerStyle={{ padding: 14, paddingTop: 0, gap: 10 }}>
             {catalogResults.map((prod) =>
               (prod.variants || []).map((v) => {
-                const cur = parseDecimal(v.current_stock, 0);
-                const resv = parseDecimal(v.reserved_stock, 0);
-                const avail = roundQty(Math.max(0, cur - resv));
+                const siteStock = getVariantSiteStock(v, activeSiteId);
+                const cur = siteStock.currentStock;
+                const resv = siteStock.reservedStock;
+                const avail = siteStock.availableStock;
                 return (
                   <Pressable
                     key={v.id}

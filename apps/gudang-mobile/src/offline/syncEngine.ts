@@ -28,6 +28,7 @@ import type {
   OutboxLocalMediaAttachment,
   PickupReservationRequest,
   RecordOpnameItemCountRequest,
+  SiteVariantStock,
   StockOpnameConflictDetails,
   SubmitStockOpnameRequest,
   SyncOutboxItem,
@@ -151,6 +152,53 @@ export function createSyncEngine(deps?: {
     deps?.onChange?.();
   };
 
+  function computeUpdatedSiteStocks(
+    rawJson: string | undefined,
+    siteId: string | null | undefined,
+    mode: 'SET' | 'ADD' | 'SUBTRACT',
+    amount: number,
+    explicitSiteStock?: { current_stock: number; reserved_stock?: number; available_stock?: number }
+  ): { siteStocks: SiteVariantStock[] | undefined; delta: number } {
+    if (!rawJson || !siteId) return { siteStocks: undefined, delta: 0 };
+    try {
+      const parsed = JSON.parse(rawJson) as { site_stocks?: SiteVariantStock[] };
+      if (!Array.isArray(parsed?.site_stocks) || parsed.site_stocks.length === 0) {
+        return { siteStocks: undefined, delta: 0 };
+      }
+      let delta = 0;
+      const next = parsed.site_stocks.map((entry) => {
+        if (entry.site_id !== siteId && entry.site_code !== siteId) return entry;
+        const oldCur = parseDecimal(entry.current_stock, 0);
+        const resv = explicitSiteStock?.reserved_stock ?? parseDecimal(entry.reserved_stock, 0);
+        const soft = parseDecimal(entry.soft_hold_stock, 0);
+        let newCur = oldCur;
+        if (explicitSiteStock) {
+          newCur = roundQty(explicitSiteStock.current_stock);
+        } else if (mode === 'SET') {
+          newCur = roundQty(amount);
+        } else if (mode === 'ADD') {
+          newCur = roundQty(oldCur + amount);
+        } else {
+          newCur = Math.max(0, roundQty(oldCur - amount));
+        }
+        delta = roundQty(newCur - oldCur);
+        const newAvail =
+          explicitSiteStock?.available_stock !== undefined
+            ? roundQty(explicitSiteStock.available_stock)
+            : roundQty(newCur - resv - soft);
+        return {
+          ...entry,
+          current_stock: newCur,
+          reserved_stock: roundQty(resv),
+          available_stock: newAvail,
+        };
+      });
+      return { siteStocks: next, delta };
+    } catch {
+      return { siteStocks: undefined, delta: 0 };
+    }
+  }
+
   async function applyOptimisticStockUpdate(
     variantId: string,
     payload: AdjustStockRequest,
@@ -161,8 +209,17 @@ export function createSyncEngine(deps?: {
     const cur = existing ? existing.current_stock : fallbackCurrentStock;
     const resv = existing ? existing.reserved_stock : fallbackReservedStock;
 
+    const { siteStocks, delta } = computeUpdatedSiteStocks(
+      existing?.raw_json,
+      payload.site_id,
+      payload.adjustment_mode,
+      payload.amount
+    );
+
     let nextStock = cur;
-    if (payload.adjustment_mode === 'SET') {
+    if (siteStocks) {
+      nextStock = Math.max(0, roundQty(cur + delta));
+    } else if (payload.adjustment_mode === 'SET') {
       nextStock = roundQty(payload.amount);
     } else if (payload.adjustment_mode === 'ADD') {
       nextStock = roundQty(cur + payload.amount);
@@ -170,7 +227,13 @@ export function createSyncEngine(deps?: {
       nextStock = Math.max(0, roundQty(cur - payload.amount));
     }
 
-    await db.updateVariantStockLocal(variantId, nextStock, resv, new Date().toISOString());
+    await db.updateVariantStockLocal(
+      variantId,
+      nextStock,
+      resv,
+      new Date().toISOString(),
+      siteStocks
+    );
   }
 
   return {
@@ -394,12 +457,19 @@ export function createSyncEngine(deps?: {
           line.qty_base !== undefined
             ? roundQty(line.qty_base)
             : roundQty(line.qty_input * (line.conversion_factor ?? 1));
+        const { siteStocks } = computeUpdatedSiteStocks(
+          existing.raw_json,
+          input.payload.site_id,
+          'SUBTRACT',
+          qtyBase
+        );
         const nextStock = Math.max(0, roundQty(existing.current_stock - qtyBase));
         await db.updateVariantStockLocal(
           line.variant_id,
           nextStock,
           existing.reserved_stock,
-          new Date().toISOString()
+          new Date().toISOString(),
+          siteStocks
         );
       }
 
@@ -469,10 +539,26 @@ export function createSyncEngine(deps?: {
             if (item.operation_type === 'STOCK_ADJUST') {
               const reqPayload = item.payload as unknown as AdjustStockRequest;
               const res = await api.adjustStock(reqPayload, item.idempotency_key);
+              const existingVar = await db.getVariantById(res.variant_id);
+              const { siteStocks } =
+                res.site_id && res.site_current_stock !== undefined
+                  ? computeUpdatedSiteStocks(existingVar?.raw_json, res.site_id, 'SET', res.site_current_stock, {
+                      current_stock: parseDecimal(res.site_current_stock, 0),
+                      reserved_stock:
+                        res.site_reserved_stock !== undefined
+                          ? parseDecimal(res.site_reserved_stock, 0)
+                          : undefined,
+                      available_stock:
+                        res.site_available_stock !== undefined
+                          ? parseDecimal(res.site_available_stock, 0)
+                          : undefined,
+                    })
+                  : { siteStocks: undefined };
               await repo.updateVariantStockFromServer(
                 res.variant_id,
                 parseDecimal(res.current_stock, 0),
-                parseDecimal(res.reserved_stock, 0)
+                parseDecimal(res.reserved_stock, 0),
+                siteStocks
               );
             } else if (item.operation_type === 'OPNAME_RECORD_ITEM') {
               const sessionId = String(item.payload.session_id || '');

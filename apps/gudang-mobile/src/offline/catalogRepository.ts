@@ -24,6 +24,7 @@ import type {
   CategoryTreeNode,
   OfflineMirrorStats,
   ProductListFilters,
+  SiteVariantStock,
   SyncOutboxItem,
   VariantDetailPayload,
 } from '../types';
@@ -569,6 +570,7 @@ export function createCatalogRepository(db: OfflineDatabaseAdapter) {
         is_out_of_stock: currentStock <= 0,
         is_active: varRow.is_active === 1,
         attributes: parsedVar.attributes || {},
+        site_stocks: parsedVar.site_stocks || [],
         units: parsedVar.units || [],
         locations: parsedVar.locations || [],
         product: {
@@ -618,13 +620,15 @@ export function createCatalogRepository(db: OfflineDatabaseAdapter) {
     async updateVariantStockFromServer(
       variantId: string,
       currentStock: number,
-      reservedStock: number
+      reservedStock: number,
+      siteStocks?: SiteVariantStock[]
     ): Promise<void> {
       await db.updateVariantStockLocal(
         variantId,
         roundQty(currentStock),
         roundQty(reservedStock),
-        new Date().toISOString()
+        new Date().toISOString(),
+        siteStocks
       );
     },
 

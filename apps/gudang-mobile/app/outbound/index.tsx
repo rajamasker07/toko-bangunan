@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
@@ -58,6 +59,7 @@ function formatShortDate(iso: string): string {
 export default function GoodsIssuesListScreen() {
   const router = useRouter();
   const { can } = useAuth();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
   const { isOffline, outboxItems } = useOfflineSync();
 
@@ -81,6 +83,7 @@ export default function GoodsIssuesListScreen() {
 
   const filters = useMemo<GoodsIssueListFilters>(() => {
     const f: GoodsIssueListFilters = {
+      siteId: activeSiteId || undefined,
       search: debouncedSearch.trim() || undefined,
       limit: 40,
       offset: 0,
@@ -90,7 +93,7 @@ export default function GoodsIssuesListScreen() {
     else if (chip === 'internal') f.issueType = 'INTERNAL_USE';
     else if (chip === 'voided') f.status = 'VOIDED';
     return f;
-  }, [chip, debouncedSearch]);
+  }, [chip, debouncedSearch, activeSiteId]);
 
   const { data: summary, refetch: refetchSummary } = useQuery({
     queryKey: ['goods-issues-summary'],

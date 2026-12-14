@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { mobileApi } from '../../src/services/apiClient';
@@ -44,6 +45,7 @@ const FILTER_TABS: Array<{ key: ReservationQueueFilter; label: string }> = [
 export default function ReservationsQueueScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ filter?: string }>();
+  const { activeSiteId } = useActiveSite();
   const { colors } = useAppTheme();
 
   useWarehouseKeepAwake('reservations-queue-screen', true);
@@ -68,7 +70,11 @@ export default function ReservationsQueueScreen() {
   }, [params.filter]);
 
   const queryFilters = useMemo<ReservationListFilters>(() => {
-    const f: ReservationListFilters = { limit: 60, offset: 0 };
+    const f: ReservationListFilters = {
+      siteId: activeSiteId || undefined,
+      limit: 60,
+      offset: 0,
+    };
     if (debouncedSearch.trim()) {
       f.search = debouncedSearch.trim();
     }
@@ -82,7 +88,7 @@ export default function ReservationsQueueScreen() {
       f.status = 'COMPLETED';
     }
     return f;
-  }, [debouncedSearch, filter]);
+  }, [debouncedSearch, filter, activeSiteId]);
 
   const { data: alerts, refetch: refetchAlerts } = useQuery({
     queryKey: ['reservation-alerts'],
