@@ -963,3 +963,184 @@ export interface CreateStockTransferRequest {
   notes?: string | null;
   items: CreateStockTransferItemRequest[];
 }
+
+// ============================================================
+// Service Orders (Nota Pesanan Pelayanan P-...) & Pickup Tickets (PKP-...) (Issue #33)
+// ============================================================
+
+export const SERVICE_ORDER_STATUSES = [
+  'WAITING_CASHIER',
+  'CONFIRMED',
+  'CANCELLED',
+  'EXPIRED',
+] as const;
+export type ServiceOrderStatus = (typeof SERVICE_ORDER_STATUSES)[number];
+
+export const SERVICE_ORDER_FULFILLMENT_MODES = ['PICKUP_NOW', 'RESERVATION'] as const;
+export type ServiceOrderFulfillmentMode = (typeof SERVICE_ORDER_FULFILLMENT_MODES)[number];
+
+export const WAREHOUSE_PICKUP_TICKET_STATUSES = [
+  'PENDING_PICKUP',
+  'COMPLETED',
+  'CANCELLED',
+] as const;
+export type WarehousePickupTicketStatus = (typeof WAREHOUSE_PICKUP_TICKET_STATUSES)[number];
+
+export interface ServiceOrderConfig {
+  soft_hold_ttl_minutes: number;
+}
+
+export const DEFAULT_SERVICE_ORDER_CONFIG: ServiceOrderConfig = {
+  soft_hold_ttl_minutes: 120,
+};
+
+export interface ServiceOrderItem {
+  id: string;
+  order_id: string;
+  variant_id: string;
+  product_id?: string;
+  product_name?: string;
+  variant_name?: string;
+  sku?: string | null;
+  barcode?: string | null;
+  base_unit?: string;
+  fulfillment_site_id: string;
+  fulfillment_site_code?: string;
+  fulfillment_site_name?: string;
+  fulfillment_site_type?: StorageSiteType;
+  unit_name: string;
+  conversion_factor: number;
+  qty_unit: number;
+  qty_base: number;
+  sell_price?: number | null;
+  notes?: string | null;
+  created_at?: string;
+}
+
+export interface WarehousePickupTicketItem {
+  order_item_id: string;
+  variant_id: string;
+  product_id?: string;
+  product_name?: string;
+  variant_name?: string;
+  sku?: string | null;
+  unit_name: string;
+  base_unit?: string;
+  conversion_factor: number;
+  qty_unit: number;
+  qty_base: number;
+  notes?: string | null;
+}
+
+export interface WarehousePickupTicket {
+  id: string;
+  ticket_code: string;
+  order_id: string;
+  queue_code?: string;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  site_id: string;
+  site_code?: string;
+  site_name?: string;
+  status: WarehousePickupTicketStatus;
+  items: WarehousePickupTicketItem[];
+  notes?: string | null;
+  picked_up_at?: string | null;
+  handed_by?: string | null;
+  handed_by_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceOrderReservationRef {
+  id: string;
+  reservation_code: string;
+  site_id: string;
+  site_code?: string;
+  site_name?: string;
+}
+
+export interface ServiceOrder {
+  id: string;
+  queue_code: string;
+  queue_date: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  status: ServiceOrderStatus;
+  fulfillment_mode: ServiceOrderFulfillmentMode | null;
+  expires_at: string;
+  notes: string | null;
+  cancel_reason?: string | null;
+  reservation_refs?: ServiceOrderReservationRef[];
+  created_by: string | null;
+  created_by_name?: string | null;
+  confirmed_by: string | null;
+  confirmed_by_name?: string | null;
+  confirmed_at: string | null;
+  cancelled_by: string | null;
+  cancelled_by_name?: string | null;
+  cancelled_at: string | null;
+  expired_at: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count?: number;
+  total_qty_base?: number;
+  items?: ServiceOrderItem[];
+  pickup_tickets?: WarehousePickupTicket[];
+}
+
+export interface CreateServiceOrderItemInput {
+  variant_id: string;
+  fulfillment_site_id: string;
+  unit_name?: string;
+  qty_unit: number;
+  notes?: string | null;
+}
+
+export interface CreateServiceOrderRequest {
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  notes?: string | null;
+  items: CreateServiceOrderItemInput[];
+}
+
+export interface UpdateServiceOrderRequest {
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  notes?: string | null;
+  items?: CreateServiceOrderItemInput[];
+}
+
+export interface ConfirmServiceOrderRequest {
+  mode: ServiceOrderFulfillmentMode;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  customer_address?: string | null;
+  pickup_deadline?: string | null;
+  notes?: string | null;
+  items?: CreateServiceOrderItemInput[];
+}
+
+export interface ServiceOrderListFilters {
+  status?: 'ALL' | ServiceOrderStatus;
+  search?: string;
+  queueDate?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface ServiceOrderSummaryStats {
+  waiting_cashier_count: number;
+  confirmed_today_count: number;
+  cancelled_today_count: number;
+  expired_today_count: number;
+  pending_pickup_tickets_count: number;
+}
+
+export interface ServiceOrderListResponse {
+  data: ServiceOrder[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: ServiceOrderSummaryStats;
+}

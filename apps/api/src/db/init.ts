@@ -619,6 +619,14 @@ export async function initializeDatabase() {
         'Ambang batas selisih stock opname yang memerlukan approval admin/owner'
       )
       ON CONFLICT (key) DO NOTHING;
+
+      INSERT INTO store_settings (key, value, description)
+      VALUES (
+        'service_order_config',
+        '{"soft_hold_ttl_minutes": 120}'::jsonb,
+        'Durasi masa berlaku soft-hold stok (menit) untuk nota pesanan pelayanan (P-...)'
+      )
+      ON CONFLICT (key) DO NOTHING;
     `);
 
     // 4c-bis. Backfill satu kali izin modul multi-lokasi/transfer/orders untuk role bawaan lama (#28/#30)
@@ -1796,6 +1804,76 @@ export async function initializeDatabase() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_transfer ON stock_transfer_items(transfer_id);
       CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_variant ON stock_transfer_items(variant_id);
+    `);
+
+    // 8q. Nota Pesanan Pelayanan (P-...), Soft-Hold Auto-Expire & Tiket Ambil Gudang (PKP-...) (Issue #33)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS service_orders (
+        id UUID PRIMARY KEY,
+        queue_code VARCHAR(30) NOT NULL,
+        queue_date DATE NOT NULL DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date),
+        customer_name VARCHAR(150),
+        customer_phone VARCHAR(50),
+        status VARCHAR(25) NOT NULL DEFAULT 'WAITING_CASHIER'
+          CHECK (status IN ('WAITING_CASHIER', 'CONFIRMED', 'CANCELLED', 'EXPIRED')),
+        fulfillment_mode VARCHAR(25)
+          CHECK (fulfillment_mode IN ('PICKUP_NOW', 'RESERVATION')),
+        expires_at TIMESTAMPTZ NOT NULL,
+        notes TEXT,
+        cancel_reason TEXT,
+        reservation_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        confirmed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        confirmed_at TIMESTAMPTZ,
+        cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        cancelled_at TIMESTAMPTZ,
+        expired_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_service_orders_daily_queue_code UNIQUE (queue_date, queue_code)
+      );
+      CREATE INDEX IF NOT EXISTS idx_service_orders_status_expires
+        ON service_orders(status, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_service_orders_queue_date_created
+        ON service_orders(queue_date DESC, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS service_order_items (
+        id UUID PRIMARY KEY,
+        order_id UUID NOT NULL REFERENCES service_orders(id) ON DELETE CASCADE,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        fulfillment_site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL DEFAULT 1,
+        qty_unit NUMERIC(18, 6) NOT NULL CHECK (qty_unit > 0),
+        qty_base NUMERIC(12, 2) NOT NULL CHECK (qty_base > 0),
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_service_order_items_order
+        ON service_order_items(order_id);
+      CREATE INDEX IF NOT EXISTS idx_service_order_items_variant_site
+        ON service_order_items(variant_id, fulfillment_site_id);
+
+      CREATE TABLE IF NOT EXISTS warehouse_pickup_tickets (
+        id UUID PRIMARY KEY,
+        ticket_code VARCHAR(50) NOT NULL UNIQUE,
+        order_id UUID NOT NULL REFERENCES service_orders(id) ON DELETE RESTRICT,
+        site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        status VARCHAR(25) NOT NULL DEFAULT 'PENDING_PICKUP'
+          CHECK (status IN ('PENDING_PICKUP', 'COMPLETED', 'CANCELLED')),
+        items JSONB NOT NULL DEFAULT '[]'::jsonb,
+        notes TEXT,
+        picked_up_at TIMESTAMPTZ,
+        handed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouse_pickup_tickets_code_upper
+        ON warehouse_pickup_tickets (UPPER(BTRIM(ticket_code)));
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_order
+        ON warehouse_pickup_tickets(order_id);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_site_status
+        ON warehouse_pickup_tickets(site_id, status, created_at DESC);
     `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong

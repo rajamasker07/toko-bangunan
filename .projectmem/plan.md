@@ -11,12 +11,21 @@
 _Loose thoughts, not yet committed to._
 
 ## Active plans
-_What we're working toward now. Use `- [ ]` / `- [x]` checklists._
+_No active plan yet._
 
 ## Next
-_Queued, but not started._
+- Issue #34 — [Tahap 3.2][Kasir App] Inisialisasi Proyek Mandiri `apps/kasir-mobile`
+- Issue #35 — [Tahap 3.3][Kasir App] Workspace Mode Kasir (`P-...`, `PKP-...`, `TTP-...`)
+- Issue #36 — [Tahap 3.4][Gudang Mobile & Web Admin] Scan QR Struk Ambil Kasir (`PKP-...`)
+- Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth
 
 ## Someday / maybe
 
 ## Shipped
-_Move completed plans here so the top stays about the future._
+### Issue #33 — [Tahap 3.1][Backend] Modul Nota Pesanan Pelayanan (`P-...`), Soft-Hold Auto-Expire & Konfirmasi Kasir
+- [x] Buat branch fitur `feat/issue-33-service-orders` dari `110921c`.
+- [x] Tambah kontrak tipe & DTO `ServiceOrder` dan `WarehousePickupTicket` di `packages/shared/src/types/index.ts` lalu build `@sahabat/shared`.
+- [x] Tambah skema DB idempoten di `apps/api/src/db/init.ts`: seed `store_settings` (`service_order_config` default 120 menit), tabel `service_orders`, `service_order_items`, dan `warehouse_pickup_tickets`.
+- [x] Ekstrak helper transaksional `ReservationService.createReservationWithClient(client, input)` di `apps/api/src/services/reservationService.ts`.
+- [x] Implementasi `ServiceOrderService`, `ServiceOrderScheduler` (1 menit + lazy sweep `FOR UPDATE SKIP LOCKED`), `ServiceOrderController`, dan rute `/service-orders` & `/pickup-tickets`.
+- [x] Tulis dan jalankan pengujian E2E `apps/api/src/scripts/testIssue33ServiceOrders.ts` (`test:issue33`).

@@ -1,0 +1,50 @@
+import { logger } from '../utils/logger.js';
+import { ServiceOrderService } from './serviceOrderService.js';
+
+const SWEEP_INTERVAL_MS = 60 * 1000;
+
+class ServiceOrderSchedulerImpl {
+  private timer: NodeJS.Timeout | null = null;
+  private isRunning = false;
+
+  start(): void {
+    if (process.env.SERVICE_ORDER_SCHEDULER_ENABLED === 'false') {
+      logger.info(
+        'SERVICE_ORDER',
+        'Scheduler auto-expire nota pelayanan dinonaktifkan melalui SERVICE_ORDER_SCHEDULER_ENABLED=false.'
+      );
+      return;
+    }
+    if (this.timer) return;
+
+    this.timer = setInterval(() => {
+      void this.tick();
+    }, SWEEP_INTERVAL_MS);
+    this.timer.unref();
+    logger.info('SERVICE_ORDER', 'Scheduler auto-expire nota pelayanan aktif (interval 1 menit).');
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  async tick(): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    try {
+      const result = await ServiceOrderService.releaseExpiredServiceOrders();
+      if (result.expired_count > 0) {
+        logger.info('SERVICE_ORDER', 'Melepaskan soft-hold nota pelayanan kadaluarsa', result);
+      }
+    } catch (err: any) {
+      logger.warn('SERVICE_ORDER', `Scheduler auto-expire nota pelayanan gagal: ${err?.message || err}`);
+    } finally {
+      this.isRunning = false;
+    }
+  }
+}
+
+export const ServiceOrderScheduler = new ServiceOrderSchedulerImpl();

@@ -103,10 +103,7 @@ export class ReservationService {
     return `TTP-${dateStr}-${randomSuffix}`;
   }
 
-  /**
-   * Create a new reservation with hold on variant stocks
-   */
-  static async createReservation(input: CreateReservationDto) {
+  private static validateCreateReservationInput(input: CreateReservationDto) {
     if (!input.customer_name || !input.customer_name.trim()) {
       throw new Error('Nama pelanggan wajib diisi');
     }
@@ -116,131 +113,148 @@ export class ReservationService {
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new Error('Daftar barang reservasi tidak boleh kosong');
     }
+  }
+
+  /**
+   * Create a new reservation using an existing PostgreSQL transaction client.
+   * Allows callers (e.g. ServiceOrderService confirmation) to compose hold release +
+   * reservation creation atomically without nested connection/lock deadlocks.
+   */
+  static async createReservationWithClient(client: PoolClient, input: CreateReservationDto) {
+    this.validateCreateReservationInput(input);
 
     const requestedSiteId = validateOptionalSiteIdentifier(input.site_id);
+    const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
+
+    const reservationId = generateUUIDv7();
+    let reservationCode = this.generateReservationCode();
+
+    // Check unique reservation code (in rare case of collision)
+    let codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
+    while ((codeExists.rowCount ?? 0) > 0) {
+      reservationCode = this.generateReservationCode();
+      codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
+    }
+
+    const creator = (input.created_by || 'Admin').trim().slice(0, 100) || 'Admin';
+    const actorUserId = input.user_id || null;
+
+    // 1. Insert reservation header (dengan site_id)
+    await client.query(
+      `INSERT INTO stock_reservations (
+        id, reservation_code, site_id, invoice_no, customer_name, customer_phone, customer_address,
+        status, pickup_deadline, notes, created_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, $9, $10)`,
+      [
+        reservationId,
+        reservationCode,
+        targetSite.id,
+        input.invoice_no?.trim() || null,
+        input.customer_name.trim(),
+        input.customer_phone?.trim() || null,
+        input.customer_address?.trim() || null,
+        new Date(input.pickup_deadline),
+        input.notes?.trim() || null,
+        creator
+      ]
+    );
+
+    // 2. Process and validate each item terhadap saldo lokasi targetSite
+    for (const item of input.items) {
+      if (!item.variant_id || !item.unit_name) {
+        throw new Error('Setiap item reservasi wajib memiliki variant_id dan unit_name');
+      }
+
+      const qtyOrdered = Number(item.qty_ordered_unit);
+      if (isNaN(qtyOrdered) || qtyOrdered <= 0) {
+        throw new Error(`Jumlah pesanan untuk ${item.unit_name} harus lebih besar dari 0`);
+      }
+
+      const convFactor = Number(item.conversion_factor) > 0 ? Number(item.conversion_factor) : 1;
+      const qtyReservedBase = roundStockQty(
+        item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
+          ? Number(item.qty_reserved_base)
+          : qtyOrdered * convFactor
+      );
+
+      let lockedInfo;
+      try {
+        lockedInfo = await SiteStockService.lockVariantAndGetSiteStock(
+          client,
+          item.variant_id,
+          targetSite.id
+        );
+      } catch (err) {
+        if (err instanceof AppHttpError && err.code === 'VARIANT_NOT_FOUND') {
+          throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
+        }
+        throw err;
+      }
+
+      const { variant, siteStock } = lockedInfo;
+      const productId = item.product_id || variant.product_id;
+      const currentStock = siteStock.current_stock;
+      const currentReserved = roundStockQty(
+        siteStock.reserved_stock + siteStock.soft_hold_stock
+      );
+      const availableStock = siteStock.available_stock;
+
+      if (availableStock < qtyReservedBase) {
+        throw new Error(
+          `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
+        );
+      }
+
+      // Insert reservation item
+      const itemId = generateUUIDv7();
+      await client.query(
+        `INSERT INTO stock_reservation_items (
+          id, reservation_id, product_id, variant_id, unit_name, conversion_factor,
+          qty_ordered_unit, qty_reserved_base, qty_picked_up_base
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)`,
+        [
+          itemId,
+          reservationId,
+          productId,
+          item.variant_id,
+          item.unit_name,
+          convFactor,
+          qtyOrdered,
+          qtyReservedBase
+        ]
+      );
+
+      // Tambah reserved_stock pada lokasi targetSite + sinkronkan agregat product_variants + log RESERVATION_HOLD
+      await SiteStockService.mutateSiteStock(client, {
+        variantId: item.variant_id,
+        targetSite,
+        reservedDelta: qtyReservedBase,
+        movement: {
+          movementType: 'RESERVATION_HOLD',
+          quantityChangeOverride: 0,
+          referenceNo: reservationCode,
+          notes: `Penahanan stok reservasi ${reservationCode} di ${targetSite.name} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
+          createdBy: creator,
+          userId: actorUserId,
+        },
+      });
+    }
+
+    return await this.getReservationById(reservationId, client);
+  }
+
+  /**
+   * Create a new reservation with hold on variant stocks
+   */
+  static async createReservation(input: CreateReservationDto) {
+    this.validateCreateReservationInput(input);
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-
-      const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
-
-      const reservationId = generateUUIDv7();
-      let reservationCode = this.generateReservationCode();
-
-      // Check unique reservation code (in rare case of collision)
-      let codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
-      while ((codeExists.rowCount ?? 0) > 0) {
-        reservationCode = this.generateReservationCode();
-        codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
-      }
-
-      const creator = (input.created_by || 'Admin').trim().slice(0, 100) || 'Admin';
-      const actorUserId = input.user_id || null;
-
-      // 1. Insert reservation header (dengan site_id)
-      await client.query(
-        `INSERT INTO stock_reservations (
-          id, reservation_code, site_id, invoice_no, customer_name, customer_phone, customer_address,
-          status, pickup_deadline, notes, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, $9, $10)`,
-        [
-          reservationId,
-          reservationCode,
-          targetSite.id,
-          input.invoice_no?.trim() || null,
-          input.customer_name.trim(),
-          input.customer_phone?.trim() || null,
-          input.customer_address?.trim() || null,
-          new Date(input.pickup_deadline),
-          input.notes?.trim() || null,
-          creator
-        ]
-      );
-
-      // 2. Process and validate each item terhadap saldo lokasi targetSite
-      for (const item of input.items) {
-        if (!item.variant_id || !item.unit_name) {
-          throw new Error('Setiap item reservasi wajib memiliki variant_id dan unit_name');
-        }
-
-        const qtyOrdered = Number(item.qty_ordered_unit);
-        if (isNaN(qtyOrdered) || qtyOrdered <= 0) {
-          throw new Error(`Jumlah pesanan untuk ${item.unit_name} harus lebih besar dari 0`);
-        }
-
-        const convFactor = Number(item.conversion_factor) > 0 ? Number(item.conversion_factor) : 1;
-        const qtyReservedBase = roundStockQty(
-          item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
-            ? Number(item.qty_reserved_base)
-            : qtyOrdered * convFactor
-        );
-
-        let lockedInfo;
-        try {
-          lockedInfo = await SiteStockService.lockVariantAndGetSiteStock(
-            client,
-            item.variant_id,
-            targetSite.id
-          );
-        } catch (err) {
-          if (err instanceof AppHttpError && err.code === 'VARIANT_NOT_FOUND') {
-            throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
-          }
-          throw err;
-        }
-
-        const { variant, siteStock } = lockedInfo;
-        const productId = item.product_id || variant.product_id;
-        const currentStock = siteStock.current_stock;
-        const currentReserved = roundStockQty(
-          siteStock.reserved_stock + siteStock.soft_hold_stock
-        );
-        const availableStock = siteStock.available_stock;
-
-        if (availableStock < qtyReservedBase) {
-          throw new Error(
-            `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
-          );
-        }
-
-        // Insert reservation item
-        const itemId = generateUUIDv7();
-        await client.query(
-          `INSERT INTO stock_reservation_items (
-            id, reservation_id, product_id, variant_id, unit_name, conversion_factor,
-            qty_ordered_unit, qty_reserved_base, qty_picked_up_base
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)`,
-          [
-            itemId,
-            reservationId,
-            productId,
-            item.variant_id,
-            item.unit_name,
-            convFactor,
-            qtyOrdered,
-            qtyReservedBase
-          ]
-        );
-
-        // Tambah reserved_stock pada lokasi targetSite + sinkronkan agregat product_variants + log RESERVATION_HOLD
-        await SiteStockService.mutateSiteStock(client, {
-          variantId: item.variant_id,
-          targetSite,
-          reservedDelta: qtyReservedBase,
-          movement: {
-            movementType: 'RESERVATION_HOLD',
-            quantityChangeOverride: 0,
-            referenceNo: reservationCode,
-            notes: `Penahanan stok reservasi ${reservationCode} di ${targetSite.name} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
-            createdBy: creator,
-            userId: actorUserId,
-          },
-        });
-      }
-
+      const created = await this.createReservationWithClient(client, input);
       await client.query('COMMIT');
-      return await this.getReservationById(reservationId);
+      return created;
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
