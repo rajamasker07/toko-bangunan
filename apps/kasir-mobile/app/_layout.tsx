@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useKeepAwake } from 'expo-keep-awake';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { resolveDefaultWorkspaceRoute } from '../src/utils/workspaceRoute';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -18,7 +19,7 @@ const queryClient = new QueryClient({
 
 function AuthGateLayout() {
   useKeepAwake('kasir-tablet-workspace');
-  const { isAuthenticated, isBootstrapping } = useAuth();
+  const { isAuthenticated, isBootstrapping, user, permissions } = useAuth();
   const segments = useSegments();
   const router = useRouter();
 
@@ -29,9 +30,9 @@ function AuthGateLayout() {
     if (!isAuthenticated && !inAuthGroup) {
       router.replace('/(auth)/login');
     } else if (isAuthenticated && inAuthGroup) {
-      router.replace('/(workspace)/pelayanan');
+      router.replace(resolveDefaultWorkspaceRoute(user?.role, permissions));
     }
-  }, [isAuthenticated, isBootstrapping, segments, router]);
+  }, [isAuthenticated, isBootstrapping, segments, router, user?.role, permissions]);
 
   if (isBootstrapping) {
     return (

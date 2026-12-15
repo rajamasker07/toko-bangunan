@@ -169,3 +169,102 @@ export interface OrderCartLine {
   fulfillmentSiteId: string;
   notes?: string;
 }
+
+export type ReservationStatus = 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+
+export interface CashierReservationItem {
+  id: string;
+  reservation_id: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  sku: string | null;
+  unit_name: string;
+  base_unit_name?: string | null;
+  conversion_factor: number;
+  qty_ordered_unit: number;
+  qty_reserved_base: number;
+  qty_picked_up_base: number;
+  remaining_base: number;
+  qty_remaining_base?: number;
+}
+
+export interface CashierReservationPickup {
+  id: string;
+  reservation_id: string;
+  receiver_name: string;
+  vehicle_plate?: string | null;
+  notes?: string | null;
+  handed_by?: string | null;
+  user_id?: string | null;
+  handed_by_username?: string | null;
+  picked_up_at: string;
+  items?: Array<{
+    item_id?: string;
+    product_name?: string;
+    variant_name?: string;
+    qty_picked_up_base?: number;
+    unit_name?: string;
+  }>;
+}
+
+export interface CashierReservation {
+  id: string;
+  reservation_code: string;
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
+  customer_name: string;
+  customer_phone?: string | null;
+  customer_address?: string | null;
+  invoice_no?: string | null;
+  status: ReservationStatus;
+  pickup_deadline: string;
+  notes?: string | null;
+  cancel_reason?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+  is_overdue?: boolean;
+  is_due_soon?: boolean;
+  days_overdue?: number;
+  days_remaining?: number;
+  total_items_count?: number;
+  total_reserved_base?: number;
+  total_picked_up_base?: number;
+  items?: CashierReservationItem[];
+  pickups?: CashierReservationPickup[];
+}
+
+export interface ReservationAlertStats {
+  total_active: number;
+  overdue_count: number;
+  due_soon_count: number;
+  total_items_held: number;
+}
+
+export interface ReservationListFilters {
+  status?: string;
+  siteId?: string;
+  search?: string;
+  deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
+  limit?: number;
+  offset?: number;
+}
+
+export interface ReservationListPayload {
+  total: number;
+  items: CashierReservation[];
+  reservations: CashierReservation[];
+}
+
+export interface PickupReservationInput {
+  receiver_name: string;
+  vehicle_plate?: string;
+  notes?: string;
+  items: Array<{
+    item_id: string;
+    qty_picked_up_base: number;
+  }>;
+}

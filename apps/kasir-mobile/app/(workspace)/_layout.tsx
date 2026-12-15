@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Slot, usePathname, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
@@ -8,16 +8,38 @@ import { getRoleDisplayLabel } from '@sahabat/shared/rbac';
 import { useAuth } from '../../src/context/AuthContext';
 import { kasirApi } from '../../src/services/apiClient';
 import { resolveMainStoreSite } from '../../src/utils/siteStock';
+import {
+  isWorkspaceRouteAllowed,
+  resolveDefaultWorkspaceRoute,
+} from '../../src/utils/workspaceRoute';
 import { PinSwitchModal } from '../../src/components/PinSwitchModal';
 
 export default function WorkspaceLayout() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, logout, can } = useAuth();
+  const { user, permissions, logout, can } = useAuth();
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [switchBanner, setSwitchBanner] = useState('');
 
+  const canConfirmOrders = can('orders:confirm');
+  const canCreateOrders = can('orders:create');
+  const canReadOrders = can('orders:read');
+  const canReadStock = can('stock:read');
+  const canReadReservations = can('reservations:read');
+
+  const isKasirTab = pathname.includes('/kasir');
+  const isPelayananTab = pathname.includes('/pelayanan');
+  const isStockTab = pathname.includes('/stock');
+  const isReservationsTab = pathname.includes('/reservations');
   const isTransfersTab = pathname.includes('/transfers');
+
+  // Auto-guard: jika operator berganti PIN atau akses rute di luar izin, arahkan ke default role-nya
+  useEffect(() => {
+    if (!user) return;
+    if (!isWorkspaceRouteAllowed(pathname, user.role, permissions)) {
+      router.replace(resolveDefaultWorkspaceRoute(user.role, permissions));
+    }
+  }, [pathname, user, permissions, router]);
 
   const { data: sites = [] } = useQuery({
     queryKey: ['sites'],
@@ -25,6 +47,32 @@ export default function WorkspaceLayout() {
   });
 
   const mainStore = useMemo(() => resolveMainStoreSite(sites), [sites]);
+
+  const { data: waitingQueueSummary } = useQuery({
+    queryKey: ['service-orders-badge'],
+    queryFn: () =>
+      kasirApi.listServiceOrders({
+        status: 'WAITING_CASHIER',
+        page: 1,
+        limit: 1,
+      }),
+    enabled: canConfirmOrders && canReadOrders,
+    refetchInterval: 10_000,
+  });
+
+  const waitingOrdersCount =
+    waitingQueueSummary?.summary?.waiting_cashier_count ?? waitingQueueSummary?.total ?? 0;
+
+  const { data: reservationAlerts } = useQuery({
+    queryKey: ['reservation-alerts-badge'],
+    queryFn: () => kasirApi.getReservationAlerts(),
+    enabled: canReadReservations,
+    refetchInterval: 30_000,
+  });
+
+  const activeReservationCount = reservationAlerts?.total_active ?? 0;
+  const urgentReservationCount =
+    (reservationAlerts?.overdue_count ?? 0) + (reservationAlerts?.due_soon_count ?? 0);
 
   const { data: transferSummaryRes } = useQuery({
     queryKey: ['stock-transfers-badge', mainStore?.id],
@@ -34,7 +82,7 @@ export default function WorkspaceLayout() {
         page: 1,
         limit: 1,
       }),
-    enabled: Boolean(mainStore?.id) && can('stock:read'),
+    enabled: Boolean(mainStore?.id) && canReadStock,
     refetchInterval: 30_000,
   });
 
@@ -50,43 +98,121 @@ export default function WorkspaceLayout() {
         <View style={styles.leftSection}>
           <View style={styles.brandChip}>
             <Ionicons name="storefront" size={16} color="#f59e0b" />
-            <Text style={styles.brandText}>UD Sahabat Kasir</Text>
+            <Text style={styles.brandText}>UD Sahabat</Text>
           </View>
 
-          <View style={styles.navTabs}>
-            <Pressable
-              onPress={() => router.replace('/(workspace)/pelayanan')}
-              style={[styles.navTab, !isTransfersTab && styles.navTabActive]}
-            >
-              <Ionicons
-                name="receipt-outline"
-                size={16}
-                color={!isTransfersTab ? '#0f172a' : '#cbd5e1'}
-              />
-              <Text style={[styles.navTabText, !isTransfersTab && styles.navTabTextActive]}>
-                Mode Pelayanan (P-...)
-              </Text>
-            </Pressable>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.navTabs}
+          >
+            {canConfirmOrders ? (
+              <Pressable
+                onPress={() => router.replace('/(workspace)/kasir')}
+                style={[styles.navTab, isKasirTab && styles.navTabActive]}
+              >
+                <Ionicons
+                  name="cash-outline"
+                  size={15}
+                  color={isKasirTab ? '#0f172a' : '#cbd5e1'}
+                />
+                <Text style={[styles.navTabText, isKasirTab && styles.navTabTextActive]}>
+                  Mode Kasir
+                </Text>
+                {waitingOrdersCount > 0 ? (
+                  <View style={[styles.badge, isKasirTab ? styles.badgeDark : styles.badgeAmber]}>
+                    <Text
+                      style={[
+                        styles.badgeText,
+                        !isKasirTab && { color: '#0f172a' },
+                      ]}
+                    >
+                      {waitingOrdersCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ) : null}
 
-            <Pressable
-              onPress={() => router.replace('/(workspace)/transfers')}
-              style={[styles.navTab, isTransfersTab && styles.navTabActive]}
-            >
-              <Ionicons
-                name="swap-horizontal-outline"
-                size={16}
-                color={isTransfersTab ? '#0f172a' : '#cbd5e1'}
-              />
-              <Text style={[styles.navTabText, isTransfersTab && styles.navTabTextActive]}>
-                Transfer Masuk Toko Utama
-              </Text>
-              {incomingTodayCount > 0 ? (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{incomingTodayCount}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-          </View>
+            {canCreateOrders ? (
+              <Pressable
+                onPress={() => router.replace('/(workspace)/pelayanan')}
+                style={[styles.navTab, isPelayananTab && styles.navTabActive]}
+              >
+                <Ionicons
+                  name="receipt-outline"
+                  size={15}
+                  color={isPelayananTab ? '#0f172a' : '#cbd5e1'}
+                />
+                <Text style={[styles.navTabText, isPelayananTab && styles.navTabTextActive]}>
+                  Pelayanan
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {canReadStock ? (
+              <Pressable
+                onPress={() => router.replace('/(workspace)/stock')}
+                style={[styles.navTab, isStockTab && styles.navTabActive]}
+              >
+                <Ionicons
+                  name="layers-outline"
+                  size={15}
+                  color={isStockTab ? '#0f172a' : '#cbd5e1'}
+                />
+                <Text style={[styles.navTabText, isStockTab && styles.navTabTextActive]}>
+                  Cek Stok
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {canReadReservations ? (
+              <Pressable
+                onPress={() => router.replace('/(workspace)/reservations')}
+                style={[styles.navTab, isReservationsTab && styles.navTabActive]}
+              >
+                <Ionicons
+                  name="bookmark-outline"
+                  size={15}
+                  color={isReservationsTab ? '#0f172a' : '#cbd5e1'}
+                />
+                <Text style={[styles.navTabText, isReservationsTab && styles.navTabTextActive]}>
+                  Reservasi (TTP)
+                </Text>
+                {activeReservationCount > 0 ? (
+                  <View
+                    style={[
+                      styles.badge,
+                      urgentReservationCount > 0 ? styles.badgeAlert : styles.badgeDark,
+                    ]}
+                  >
+                    <Text style={styles.badgeText}>{activeReservationCount}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ) : null}
+
+            {canReadStock ? (
+              <Pressable
+                onPress={() => router.replace('/(workspace)/transfers')}
+                style={[styles.navTab, isTransfersTab && styles.navTabActive]}
+              >
+                <Ionicons
+                  name="swap-horizontal-outline"
+                  size={15}
+                  color={isTransfersTab ? '#0f172a' : '#cbd5e1'}
+                />
+                <Text style={[styles.navTabText, isTransfersTab && styles.navTabTextActive]}>
+                  Terima Transfer
+                </Text>
+                {incomingTodayCount > 0 ? (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{incomingTodayCount}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ) : null}
+          </ScrollView>
         </View>
 
         <View style={styles.rightSection}>
@@ -174,6 +300,9 @@ const styles = StyleSheet.create({
     paddingVertical: 1,
     borderRadius: 999,
   },
+  badgeDark: { backgroundColor: '#0f172a' },
+  badgeAmber: { backgroundColor: '#f59e0b' },
+  badgeAlert: { backgroundColor: '#dc2626' },
   badgeText: { color: '#f8fafc', fontSize: 11, fontWeight: '800' },
   rightSection: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   userPill: {

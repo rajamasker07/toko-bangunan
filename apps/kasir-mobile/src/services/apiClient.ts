@@ -3,9 +3,15 @@ import type {
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
+  CashierReservation,
   CatalogProduct,
+  ConfirmServiceOrderRequest,
   CreateServiceOrderRequest,
+  PickupReservationInput,
   ProductListFilters,
+  ReservationAlertStats,
+  ReservationListFilters,
+  ReservationListPayload,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderListFilters,
@@ -16,6 +22,7 @@ import type {
   StockTransferListFilters,
   StockTransferListResponse,
   StorageSite,
+  UpdateServiceOrderRequest,
 } from '../types';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -362,6 +369,9 @@ export const kasirApi = {
   getProductByBarcode: (code: string) =>
     fetchJson<BarcodeLookupPayload>(`/products/by-barcode/${encodeURIComponent(code.trim())}`),
 
+  getProductById: (id: string) =>
+    fetchJson<CatalogProduct>(`/products/${encodeURIComponent(id.trim())}`),
+
   // Service Orders (P-...)
   getServiceOrderConfig: () => fetchJson<ServiceOrderConfig>('/service-orders/config'),
 
@@ -379,8 +389,29 @@ export const kasirApi = {
   getServiceOrderById: (id: string) =>
     fetchJson<ServiceOrder>(`/service-orders/${encodeURIComponent(id.trim())}`),
 
+  getServiceOrderByCode: (code: string, queueDate?: string) => {
+    const qs = new URLSearchParams();
+    if (queueDate?.trim()) qs.set('queueDate', queueDate.trim());
+    const qStr = qs.toString();
+    return fetchJson<ServiceOrder>(
+      `/service-orders/by-code/${encodeURIComponent(code.trim())}${qStr ? `?${qStr}` : ''}`
+    );
+  },
+
   createServiceOrder: (payload: CreateServiceOrderRequest) =>
     fetchJson<ServiceOrder>('/service-orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateServiceOrder: (id: string, payload: UpdateServiceOrderRequest) =>
+    fetchJson<ServiceOrder>(`/service-orders/${encodeURIComponent(id.trim())}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmServiceOrder: (id: string, payload: ConfirmServiceOrderRequest) =>
+    fetchJson<ServiceOrder>(`/service-orders/${encodeURIComponent(id.trim())}/confirm`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -389,6 +420,51 @@ export const kasirApi = {
     fetchJson<ServiceOrder>(`/service-orders/${encodeURIComponent(id.trim())}/cancel`, {
       method: 'POST',
       body: JSON.stringify(cancelReason ? { cancel_reason: cancelReason } : {}),
+    }),
+
+  // Reservations (TTP-...)
+  listReservations: (filters?: ReservationListFilters) => {
+    const qs = new URLSearchParams();
+    if (filters?.status) qs.set('status', filters.status);
+    if (filters?.siteId) qs.set('siteId', filters.siteId);
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.deadlineStatus) qs.set('deadlineStatus', filters.deadlineStatus);
+    if (filters?.limit !== undefined) qs.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) qs.set('offset', String(filters.offset));
+    const qStr = qs.toString();
+    return fetchJson<ReservationListPayload>(`/reservations${qStr ? `?${qStr}` : ''}`);
+  },
+
+  getReservationAlerts: () => fetchJson<ReservationAlertStats>('/reservations/alerts'),
+
+  getReservationById: (id: string) =>
+    fetchJson<CashierReservation>(`/reservations/${encodeURIComponent(id.trim())}`),
+
+  getReservationByCode: (code: string) =>
+    fetchJson<CashierReservation>(`/reservations/by-code/${encodeURIComponent(code.trim())}`),
+
+  pickupReservation: (id: string, payload: PickupReservationInput) =>
+    fetchJson<CashierReservation>(`/reservations/${encodeURIComponent(id.trim())}/pickup`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  extendReservationDeadline: (id: string, pickupDeadline: string, notes?: string) =>
+    fetchJson<CashierReservation>(
+      `/reservations/${encodeURIComponent(id.trim())}/extend-deadline`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          pickup_deadline: pickupDeadline,
+          ...(notes?.trim() ? { notes: notes.trim() } : {}),
+        }),
+      }
+    ),
+
+  cancelReservation: (id: string, cancelReason: string) =>
+    fetchJson<CashierReservation>(`/reservations/${encodeURIComponent(id.trim())}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ cancel_reason: cancelReason }),
     }),
 
   // Stock Transfers (Transfer Masuk Toko Utama)
