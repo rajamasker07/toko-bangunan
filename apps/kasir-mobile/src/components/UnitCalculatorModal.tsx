@@ -28,7 +28,7 @@ interface UnitCalculatorModalProps {
   variant: CatalogVariant | null;
   sites: StorageSite[];
   onClose: () => void;
-  onAddToCart: (params: {
+  onAddToCart?: (params: {
     product: CatalogProduct;
     variant: CatalogVariant;
     unit: CatalogVariantUnit;
@@ -255,28 +255,30 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
             <Pressable onPress={onClose} style={styles.cancelBtn}>
               <Text style={styles.cancelBtnText}>Tutup</Text>
             </Pressable>
-            <Pressable
-              disabled={!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock}
-              onPress={() => {
-                if (!activeUnit || qtyNumber <= 0 || !selectedSiteId) return;
-                onAddToCart({
-                  product,
-                  variant,
-                  unit: activeUnit,
-                  qtyUnit: qtyNumber,
-                  fulfillmentSiteId: selectedSiteId,
-                });
-                onClose();
-              }}
-              style={[
-                styles.addBtn,
-                (!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock) &&
-                  styles.addBtnDisabled,
-              ]}
-            >
-              <Ionicons name="cart-outline" size={18} color="#ffffff" />
-              <Text style={styles.addBtnText}>Masukkan ke Nota</Text>
-            </Pressable>
+            {onAddToCart ? (
+              <Pressable
+                disabled={!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock}
+                onPress={() => {
+                  if (!activeUnit || qtyNumber <= 0 || !selectedSiteId) return;
+                  onAddToCart({
+                    product,
+                    variant,
+                    unit: activeUnit,
+                    qtyUnit: qtyNumber,
+                    fulfillmentSiteId: selectedSiteId,
+                  });
+                  onClose();
+                }}
+                style={[
+                  styles.addBtn,
+                  (!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock) &&
+                    styles.addBtnDisabled,
+                ]}
+              >
+                <Ionicons name="cart-outline" size={18} color="#ffffff" />
+                <Text style={styles.addBtnText}>Masukkan ke Nota</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>
