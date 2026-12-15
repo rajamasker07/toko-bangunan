@@ -20,6 +20,7 @@ function runTests() {
   const backendPkg = readJson('apps/api/package.json');
   const frontendPkg = readJson('apps/admin-web/package.json');
   const mobilePkg = readJson('apps/gudang-mobile/package.json');
+  const kasirMobilePkg = readJson('apps/kasir-mobile/package.json');
   const sharedPkg = readJson('packages/shared/package.json');
 
   const semverRegex = /^\d+\.\d+\.\d+$/;
@@ -33,10 +34,11 @@ function runTests() {
     backendPkg.version !== versionFile.version ||
     frontendPkg.version !== versionFile.version ||
     mobilePkg.version !== versionFile.version ||
+    kasirMobilePkg.version !== versionFile.version ||
     sharedPkg.version !== versionFile.version
   ) {
     throw new Error(
-      `Versi tidak sinkron! version.json=${versionFile.version}, root=${rootPkg.version}, api=${backendPkg.version}, admin-web=${frontendPkg.version}, gudang-mobile=${mobilePkg.version}, shared=${sharedPkg.version}`
+      `Versi tidak sinkron! version.json=${versionFile.version}, root=${rootPkg.version}, api=${backendPkg.version}, admin-web=${frontendPkg.version}, gudang-mobile=${mobilePkg.version}, kasir-mobile=${kasirMobilePkg.version}, shared=${sharedPkg.version}`
     );
   }
   console.log('   ✓ Seluruh file manifest sinkron.');
