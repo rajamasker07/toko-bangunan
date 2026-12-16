@@ -1045,11 +1045,19 @@ export interface WarehousePickupTicket {
   status: WarehousePickupTicketStatus;
   items: WarehousePickupTicketItem[];
   notes?: string | null;
+  receiver_name?: string | null;
+  photo_url?: string | null;
   picked_up_at?: string | null;
   handed_by?: string | null;
   handed_by_name?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CompletePickupTicketRequest {
+  receiver_name?: string | null;
+  photo_url?: string | null;
+  notes?: string | null;
 }
 
 export interface ServiceOrderReservationRef {

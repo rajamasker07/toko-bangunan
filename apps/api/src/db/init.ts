@@ -1863,11 +1863,17 @@ export async function initializeDatabase() {
           CHECK (status IN ('PENDING_PICKUP', 'COMPLETED', 'CANCELLED')),
         items JSONB NOT NULL DEFAULT '[]'::jsonb,
         notes TEXT,
+        receiver_name VARCHAR(150),
+        photo_url TEXT,
         picked_up_at TIMESTAMPTZ,
         handed_by UUID REFERENCES users(id) ON DELETE SET NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE warehouse_pickup_tickets
+        ADD COLUMN IF NOT EXISTS receiver_name VARCHAR(150);
+      ALTER TABLE warehouse_pickup_tickets
+        ADD COLUMN IF NOT EXISTS photo_url TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouse_pickup_tickets_code_upper
         ON warehouse_pickup_tickets (UPPER(BTRIM(ticket_code)));
       CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_order

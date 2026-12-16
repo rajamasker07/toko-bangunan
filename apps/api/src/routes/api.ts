@@ -670,6 +670,11 @@ router.post('/service-orders/:id/cancel', requirePermission('orders:cancel'), Se
 // Warehouse Pickup Tickets (Tiket Ambil Gudang PKP-... hasil konfirmasi kasir)
 router.get('/pickup-tickets', requirePermission('orders:read'), ServiceOrderController.listPickupTickets);
 router.get('/pickup-tickets/by-code/:code', requirePermission('orders:read'), ServiceOrderController.getPickupTicketByCode);
+router.post(
+  '/pickup-tickets/:id/complete',
+  requireAnyPermission('reservations:pickup', 'stock:adjust', 'orders:confirm'),
+  ServiceOrderController.completePickupTicket
+);
 
 // Bulk Import Data (.xlsx / .csv)
 router.get(

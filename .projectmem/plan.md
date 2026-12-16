@@ -11,22 +11,23 @@
 _Loose thoughts, not yet committed to._
 
 ## Active plans
-### Issue #35 — [Tahap 3.3][Kasir App] Workspace Mode Kasir di `apps/kasir-mobile`
-- [x] Buat branch fitur `feat/issue-35-kasir-workspace` dari `1b899f1` (`dev`).
-- [x] Perluas kontrak tipe & `kasirApi` (`src/types/index.ts`, `src/services/apiClient.ts`) untuk `updateServiceOrder`, `confirmServiceOrder`, `getServiceOrderByCode`, serta daftar/detail/aksi `reservations` (`TTP-...`).
-- [x] Implementasi auto-routing berbasis role (`src/utils/workspaceRoute.ts`, `app/index.tsx`, `app/_layout.tsx`, `app/(workspace)/_layout.tsx`) agar akun `kasir` otomatis masuk ke `/(workspace)/kasir` (+ sinkron saat ganti operator via PIN).
-- [x] Ekstrak komponen bersama `CatalogStockBrowser.tsx` (bebas HPP/`buy_price`) & `OrderReceiptPreviewModal.tsx` (pratinjau struk `Ambil Sekarang` + pecah tiket `PKP-...` per Gudang & struk titipan `TTP-...`).
-- [x] Bangun `app/(workspace)/kasir.tsx`: panel antrean real-time `WAITING_CASHIER` + countdown soft-hold, koreksi item/qty/satuan/lokasi ambil, buat nota baru langsung di Kasir, batalkan manual, konfirmasi `PICKUP_NOW`, dan konversi `RESERVATION` (`TTP-...`).
-- [x] Bangun menu pendamping Kasir: `app/(workspace)/stock.tsx` (Cek Stok Gudang & Toko) dan `app/(workspace)/reservations.tsx` (Daftar & Serah-Terima Reservasi `TTP-...`), terintegrasi dengan `app/(workspace)/transfers.tsx` (Terima Transfer Stok Toko Utama).
-- [x] Tambah dan jalankan pengujian `testKasirWorkspaceIssue35.ts` + `pnpm --filter @sahabat/kasir-mobile typecheck` & `test`.
 
 ## Next
-- Issue #36 — [Tahap 3.4][Gudang Mobile & Web Admin] Scan QR Struk Ambil Kasir (`PKP-...`)
+- Issue #40 — [Tahap 3.4b][Web Admin] Pantauan Struk Ambil Gudang (`PKP-...`) di Sahabat Admin (pecahan #36)
 - Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth
 
 ## Someday / maybe
 
 ## Shipped
+### Issue #39 — [Tahap 3.4a][Gudang Mobile] Scan QR Struk Ambil Kasir (`PKP-...`) & Konfirmasi Selesai Muat
+- [x] Buat branch fitur `feat/issue-39-gudang-pickup-tickets` dari `dev`.
+- [x] Backend & Shared (`packages/shared`, `apps/api`): tambah kolom opsional `receiver_name` & `photo_url` pada `warehouse_pickup_tickets`, kontrak `CompletePickupTicketRequest`, `ServiceOrderService.completePickupTicket` (lepas `soft_hold_stock` + potong `current_stock` gudang via `SALE_DEDUCT` + set `COMPLETED`), dan endpoint `POST /api/v1/pickup-tickets/:id/complete`.
+- [x] Deep Link & API Client (`apps/gudang-mobile`): perluas `parseWarehouseDeepLink` & `resolveNotificationRoute` untuk `PKP-...` / `udsahabat://p/PKP-...` -> `/p/[code]`, serta tambah `getPickupTickets`, `getPickupTicketByCode`, dan `completePickupTicket` di `mobileApi`.
+- [x] Antrean Tiket Ambil Kasir (`app/(tabs)/pickups.tsx`, `app/(tabs)/_layout.tsx`, `app/(tabs)/index.tsx`): tab & tombol Beranda `PENDING_PICKUP` terfilter otomatis berdasarkan `activeSiteId`, pencarian, filter status, dan 1-tap Scan QR.
+- [x] Layar Detail & Eksekusi Muat (`app/p/[code].tsx`, `app/_layout.tsx`): daftar item gudang terkait, guard pindah lokasi jika beda gudang, input opsional nama pengambil & foto bukti muatan (`PodCameraModal` / galeri), serta tombol **Konfirmasi Selesai Muat**.
+- [x] Verifikasi: `pnpm typecheck` (6/6 paket lulus) & `pnpm --filter @sahabat/gudang-mobile test` (lulus termasuk parser QR `PKP-...` & query builder). (Catatan: `test:issue33` DB integration di worktree gagal karena kredensial PostgreSQL `.env` belum dikonfigurasi).
+### Issue #35 — [Tahap 3.3][Kasir App] Workspace Mode Kasir di `apps/kasir-mobile`
+- [x] Workspace Mode Kasir (`/(workspace)/kasir`), cek stok lintas lokasi tanpa HPP, reservasi `TTP-...`, pratinjau struk `PKP-...`, dan auto-routing role `kasir` (`33cda29`, `429e682`).
 ### Issue #34 — [Tahap 3.2][Kasir App] Inisialisasi Proyek Mandiri `apps/kasir-mobile` & Mode Pelayanan
 - [x] Setup proyek mandiri `apps/kasir-mobile` (`com.udsahabat.kasir`, landscape tablet) terpisah 100% dari `apps/gudang-mobile` (`a0072f8`, `1b899f1`).
 - [x] Auth JWT (`expo-secure-store`), rotasi staf cepat dengan PIN Shift, Mode Pelayanan (`P-...`), dan Tab Transfer Masuk Toko Utama.

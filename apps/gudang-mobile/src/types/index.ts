@@ -10,6 +10,7 @@ import type {
   StockOpnameItem as SharedStockOpnameItem,
   StockOpnameSessionDetail as SharedStockOpnameSessionDetail,
   SystemVersionPayload,
+  WarehousePickupTicket,
 } from '@sahabat/shared/types';
 
 export type {
@@ -980,4 +981,24 @@ export type {
   StockTransferListResponse,
   CreateStockTransferItemRequest,
   CreateStockTransferRequest,
+  WarehousePickupTicketStatus,
+  WarehousePickupTicketItem,
+  WarehousePickupTicket,
+  CompletePickupTicketRequest,
 } from '@sahabat/shared/types';
+
+export interface PickupTicketListFilters {
+  status?: 'ALL' | 'PENDING_PICKUP' | 'COMPLETED' | 'CANCELLED';
+  siteId?: string;
+  orderId?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface PickupTicketListResponse {
+  data: WarehousePickupTicket[];
+  total: number;
+  page: number;
+  limit: number;
+}

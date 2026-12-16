@@ -35,7 +35,7 @@ import type { ThemeMode } from '../../src/storage/preferences';
 export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
-  const { activeSite, openSitePicker } = useActiveSite();
+  const { activeSite, activeSiteId, openSitePicker } = useActiveSite();
   const { colors, mode, setThemeMode } = useAppTheme();
   const { isOffline, mirrorStats, pendingCount, conflictCount, failedCount } = useOfflineSync();
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
@@ -115,6 +115,21 @@ export default function HomeDashboardScreen() {
     refetchInterval: 60_000,
   });
 
+  const {
+    data: pendingPickupsRes,
+    refetch: refetchPendingPickups,
+  } = useQuery({
+    queryKey: ['pickup-tickets-pending-count', activeSiteId || 'all'],
+    queryFn: () =>
+      mobileApi.getPickupTickets({
+        status: 'PENDING_PICKUP',
+        siteId: activeSiteId || undefined,
+        limit: 5,
+      }),
+    refetchInterval: 45_000,
+  });
+  const pendingPickupsCount = pendingPickupsRes?.total ?? 0;
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -129,6 +144,7 @@ export default function HomeDashboardScreen() {
       void refetchLocationSummary();
     }
     void refetchNotifUnread();
+    void refetchPendingPickups();
   };
 
   const opnameBadgeLabel = (() => {
@@ -631,6 +647,23 @@ export default function HomeDashboardScreen() {
               icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
             />
           </View>
+          <FieldButton
+            label={
+              pendingPickupsCount > 0
+                ? `Antrean Tiket Ambil Kasir (${pendingPickupsCount} Menunggu)`
+                : 'Antrean Tiket Ambil Kasir (PKP-...)'
+            }
+            variant={pendingPickupsCount > 0 ? 'primary' : 'secondary'}
+            compact
+            onPress={() => router.push('/(tabs)/pickups' as any)}
+            icon={
+              <Ionicons
+                name="receipt-outline"
+                size={18}
+                color={pendingPickupsCount > 0 ? colors.primaryText : colors.text}
+              />
+            }
+          />
           {canReadMovements ? (
             <FieldButton
               label="Transfer Stok Antar-Lokasi"

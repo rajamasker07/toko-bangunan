@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type {
+  CompletePickupTicketRequest,
   ConfirmServiceOrderRequest,
   CreateServiceOrderItemInput,
   CreateServiceOrderRequest,
@@ -102,6 +103,8 @@ function mapTicketRow(row: any): WarehousePickupTicket {
     status: row.status as WarehousePickupTicketStatus,
     items,
     notes: row.notes ?? null,
+    receiver_name: row.receiver_name ?? null,
+    photo_url: row.photo_url ?? null,
     picked_up_at: row.picked_up_at ? new Date(row.picked_up_at).toISOString() : null,
     handed_by: row.handed_by ?? null,
     handed_by_name: row.handed_by_name ?? null,
@@ -1185,6 +1188,8 @@ export class ServiceOrderService {
                 'status', wpt.status,
                 'items', wpt.items,
                 'notes', wpt.notes,
+                'receiver_name', wpt.receiver_name,
+                'photo_url', wpt.photo_url,
                 'picked_up_at', wpt.picked_up_at,
                 'handed_by', wpt.handed_by,
                 'handed_by_name', hu.full_name,
@@ -1357,6 +1362,8 @@ export class ServiceOrderService {
                 'status', wpt.status,
                 'items', wpt.items,
                 'notes', wpt.notes,
+                'receiver_name', wpt.receiver_name,
+                'photo_url', wpt.photo_url,
                 'picked_up_at', wpt.picked_up_at,
                 'handed_by', wpt.handed_by,
                 'created_at', wpt.created_at,
@@ -1490,13 +1497,16 @@ export class ServiceOrderService {
     };
   }
 
-  static async getPickupTicketByCode(rawCode: string): Promise<WarehousePickupTicket | null> {
+  static async getPickupTicketByCode(
+    rawCode: string,
+    db: Pool | PoolClient = pool
+  ): Promise<WarehousePickupTicket | null> {
     const code = typeof rawCode === 'string' ? rawCode.trim() : '';
     if (!code) {
       throw new AppHttpError(400, 'Kode tiket ambil wajib diisi.', 'INVALID_PICKUP_TICKET_CODE');
     }
 
-    const res = await pool.query(
+    const res = await db.query(
       `SELECT
         wpt.*,
         so.queue_code,
@@ -1516,5 +1526,107 @@ export class ServiceOrderService {
 
     if (res.rowCount === 0) return null;
     return mapTicketRow(res.rows[0]);
+  }
+
+  static async completePickupTicket(
+    idOrCode: string,
+    input: CompletePickupTicketRequest,
+    actor: ServiceOrderActor
+  ): Promise<WarehousePickupTicket> {
+    const trimmed = typeof idOrCode === 'string' ? idOrCode.trim() : '';
+    if (!trimmed) {
+      throw new AppHttpError(400, 'ID atau kode tiket ambil wajib diisi.', 'INVALID_PICKUP_TICKET_ID');
+    }
+
+    const receiverName = input?.receiver_name?.trim()?.slice(0, 150) || null;
+    const photoUrl = input?.photo_url?.trim() || null;
+    const notesInput = input?.notes !== undefined ? input.notes?.trim() || null : null;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const whereSql = isValidUuid(trimmed)
+        ? 'wpt.id = $1'
+        : 'UPPER(BTRIM(wpt.ticket_code)) = UPPER(BTRIM($1))';
+
+      const ticketRes = await client.query(
+        `SELECT wpt.*, so.queue_code, ss.name AS site_name
+         FROM warehouse_pickup_tickets wpt
+         JOIN service_orders so ON so.id = wpt.order_id
+         JOIN storage_sites ss ON ss.id = wpt.site_id
+         WHERE ${whereSql}
+         FOR UPDATE OF wpt`,
+        [trimmed]
+      );
+
+      if (ticketRes.rowCount === 0) {
+        throw new AppHttpError(404, 'Tiket ambil gudang tidak ditemukan.', 'PICKUP_TICKET_NOT_FOUND');
+      }
+
+      const ticket = ticketRes.rows[0];
+      if (ticket.status !== 'PENDING_PICKUP') {
+        throw new AppHttpError(
+          409,
+          `Tiket ${ticket.ticket_code} sudah berstatus ${ticket.status} dan tidak dapat diselesaikan lagi.`,
+          'INVALID_PICKUP_TICKET_STATUS'
+        );
+      }
+
+      const ticketItems: WarehousePickupTicketItem[] = Array.isArray(ticket.items)
+        ? ticket.items
+        : [];
+      if (ticketItems.length === 0) {
+        throw new AppHttpError(
+          400,
+          `Tiket ${ticket.ticket_code} tidak memiliki daftar barang untuk dikeluarkan.`,
+          'EMPTY_PICKUP_TICKET_ITEMS'
+        );
+      }
+
+      for (const item of ticketItems) {
+        const qtyBase = roundStockQty(Number(item.qty_base || 0));
+        if (qtyBase <= 0) continue;
+
+        await SiteStockService.mutateSiteStock(client, {
+          variantId: String(item.variant_id),
+          siteId: String(ticket.site_id),
+          allowInactiveSite: true,
+          softHoldDelta: -qtyBase,
+          currentDelta: -qtyBase,
+          movement: {
+            movementType: 'SALE_DEDUCT',
+            referenceNo: String(ticket.ticket_code),
+            notes: `Pengeluaran gudang tiket ${ticket.ticket_code} (Nota ${ticket.queue_code}) di ${ticket.site_name}${
+              receiverName ? ` — Pengambil: ${receiverName}` : ''
+            }`,
+            createdBy: actor.fullName,
+            userId: actor.userId,
+          },
+        });
+      }
+
+      await client.query(
+        `UPDATE warehouse_pickup_tickets
+         SET status = 'COMPLETED',
+             picked_up_at = CURRENT_TIMESTAMP,
+             handed_by = $2,
+             receiver_name = COALESCE($3, receiver_name),
+             photo_url = COALESCE($4, photo_url),
+             notes = COALESCE($5, notes),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [ticket.id, actor.userId || null, receiverName, photoUrl, notesInput]
+      );
+
+      const completed = await this.getPickupTicketByCode(String(ticket.ticket_code), client);
+      await client.query('COMMIT');
+      return completed!;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
