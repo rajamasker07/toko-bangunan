@@ -146,6 +146,15 @@ const RootNavigator: React.FC = () => {
           }}
         />
         <Stack.Screen
+          name="p/[code]"
+          options={{
+            headerShown: true,
+            title: 'Tiket Ambil Kasir (PKP)',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
           name="movements"
           options={{
             headerShown: true,

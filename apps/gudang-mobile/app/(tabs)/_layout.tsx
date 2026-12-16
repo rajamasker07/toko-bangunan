@@ -1,12 +1,28 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useAppUpdate } from '../../src/context/AppUpdateContext';
+import { useActiveSite } from '../../src/context/ActiveSiteContext';
+import { mobileApi } from '../../src/services/apiClient';
 
 export default function TabsLayout() {
   const { colors } = useAppTheme();
   const { availableUpdate } = useAppUpdate();
+  const { activeSiteId } = useActiveSite();
+
+  const { data: pendingPickups } = useQuery({
+    queryKey: ['pickup-tickets-pending-count', activeSiteId || 'all'],
+    queryFn: () =>
+      mobileApi.getPickupTickets({
+        status: 'PENDING_PICKUP',
+        siteId: activeSiteId || undefined,
+        limit: 1,
+      }),
+    refetchInterval: 45_000,
+  });
+  const pendingPickupCount = pendingPickups?.total ?? 0;
 
   return (
     <Tabs
@@ -53,6 +69,26 @@ export default function TabsLayout() {
           headerTitle: 'Cari Material & Scan',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="barcode-outline" size={size} color={typeof color === 'string' ? color : undefined} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="pickups"
+        options={{
+          title: 'Ambil Kasir',
+          headerTitle: 'Antrean Tiket Ambil Kasir',
+          tabBarBadge: pendingPickupCount > 0 ? (pendingPickupCount > 99 ? '99+' : pendingPickupCount) : undefined,
+          tabBarBadgeStyle:
+            pendingPickupCount > 0
+              ? {
+                  backgroundColor: colors.warning,
+                  color: '#ffffff',
+                  fontSize: 11,
+                  fontWeight: '800',
+                }
+              : undefined,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="receipt-outline" size={size} color={typeof color === 'string' ? color : undefined} />
           ),
         }}
       />

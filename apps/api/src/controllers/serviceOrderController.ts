@@ -214,4 +214,22 @@ export class ServiceOrderController {
       sendErrorResponse(res, error);
     }
   }
+
+  static async completePickupTicket(req: Request, res: Response) {
+    try {
+      const actor = resolveActor(req);
+      const completed = await ServiceOrderService.completePickupTicket(
+        String(req.params.id ?? ''),
+        req.body || {},
+        actor
+      );
+      res.json({
+        success: true,
+        data: completed,
+        message: `Tiket ambil gudang ${completed.ticket_code} selesai muat dan stok fisik telah dipotong.`,
+      });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
 }

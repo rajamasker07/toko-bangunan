@@ -13,6 +13,7 @@ import type {
   CatalogDeltaSyncPayload,
   CatalogProductItem,
   CategoryTreeNode,
+  CompletePickupTicketRequest,
   CreateGoodsReceiptRequest,
   CreateGoodsIssueRequest,
   CreateStockOpnameSessionRequest,
@@ -35,6 +36,8 @@ import type {
   NotificationUnreadCountPayload,
   OpnameApprovalConfig,
   PickupReservationRequest,
+  PickupTicketListFilters,
+  PickupTicketListResponse,
   ProductListFilters,
   ReceiveGoodsReceiptRequest,
   RecordOpnameItemCountRequest,
@@ -78,6 +81,7 @@ import type {
   WarehouseLocationListFilters,
   WarehouseLocationListResponse,
   WarehouseLocationSummaryStats,
+  WarehousePickupTicket,
 } from '../types';
 
 const SESSION_ERROR_CODES = new Set([
@@ -1318,4 +1322,57 @@ export const mobileApi = {
       idempotencyKey,
       body: JSON.stringify(payload),
     }),
+
+  // Issue #39: Tiket Ambil Gudang dari Kasir (PKP-...)
+  getPickupTickets: async (filters?: PickupTicketListFilters): Promise<PickupTicketListResponse> => {
+    const suffix = buildPickupTicketsQueryString(filters);
+    const response = await executeWithAuthRetry(`/pickup-tickets${suffix}`, (token) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return { headers };
+    });
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      throwApiErrorFromPayload(response, json);
+    }
+    return {
+      data: Array.isArray(json?.data) ? (json.data as WarehousePickupTicket[]) : [],
+      total: Number(json?.total || 0),
+      page: Number(json?.page || 1),
+      limit: Number(json?.limit || 20),
+    };
+  },
+
+  getPickupTicketByCode: (code: string) =>
+    fetchJson<WarehousePickupTicket>(
+      `/pickup-tickets/by-code/${encodeURIComponent(code.trim().toUpperCase())}`
+    ),
+
+  completePickupTicket: (
+    idOrCode: string,
+    payload: CompletePickupTicketRequest,
+    idempotencyKey?: string
+  ) =>
+    fetchJson<WarehousePickupTicket>(
+      `/pickup-tickets/${encodeURIComponent(idOrCode.trim())}/complete`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
 };
+
+export function buildPickupTicketsQueryString(filters?: PickupTicketListFilters): string {
+  const qs = new URLSearchParams();
+  if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+  if (filters?.siteId?.trim()) qs.set('siteId', filters.siteId.trim());
+  if (filters?.orderId?.trim()) qs.set('orderId', filters.orderId.trim());
+  if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.limit) qs.set('limit', String(filters.limit));
+  const raw = qs.toString();
+  return raw ? `?${raw}` : '';
+}

@@ -10,6 +10,7 @@ import {
   buildMovementsQueryString,
   buildNotificationsQueryString,
   buildOpnameSessionsQueryString,
+  buildPickupTicketsQueryString,
   buildProductsQueryString,
   buildReservationsQueryString,
   buildWarehouseLocationsQueryString,
@@ -973,6 +974,38 @@ async function runTests() {
   assert.ok(buildGoodsReceiptsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
   assert.ok(buildOpnameSessionsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
   console.log('   ✓ Preferensi MMKV activeSiteId, helper stok per lokasi, & query builder siteId akurat.');
+
+  // 11. Uji parser QR & query builder Tiket Ambil Kasir PKP-... (Issue #39)
+  console.log('11. Menguji parser QR & query builder Tiket Ambil Kasir (PKP-...) (Issue #39)...');
+  const pLinkScheme = parseWarehouseDeepLink('udsahabat://p/pkp-20261216-0001');
+  assert.deepEqual(pLinkScheme, {
+    type: 'pickup_ticket',
+    code: 'PKP-20261216-0001',
+    route: '/p/PKP-20261216-0001',
+  });
+  const pLinkLegacy = parseWarehouseDeepLink('bangunjaya://pickup/PKP-20261216-0002');
+  assert.equal(pLinkLegacy?.route, '/p/PKP-20261216-0002');
+  const pLinkRaw = parseWarehouseDeepLink('pkp-20261216-0003');
+  assert.deepEqual(pLinkRaw, {
+    type: 'pickup_ticket',
+    code: 'PKP-20261216-0003',
+    route: '/p/PKP-20261216-0003',
+  });
+  assert.equal(
+    resolveNotificationRoute(null, { ticket_code: 'pkp-20261216-0004' }),
+    '/p/PKP-20261216-0004'
+  );
+  const pkpQs = buildPickupTicketsQueryString({
+    status: 'PENDING_PICKUP',
+    siteId: 'site-g1',
+    search: 'PKP-20261216',
+    page: 1,
+    limit: 20,
+  });
+  assert.ok(pkpQs.includes('status=PENDING_PICKUP'));
+  assert.ok(pkpQs.includes('siteId=site-g1'));
+  assert.ok(pkpQs.includes('search=PKP-20261216'));
+  console.log('   ✓ Parser QR PKP-..., deep link notifikasi, & query builder tiket ambil kasir akurat.');
 
   console.log('\n✅ Semua pengujian Mobile Expo (termasuk In-App APK Updater) LULUS 100%!');
 }
