@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { getRoleDisplayLabel } from '@sahabat/shared/rbac';
 import { useAuth } from '../../src/context/AuthContext';
+import { usePrinter } from '../../src/context/PrinterContext';
 import { kasirApi } from '../../src/services/apiClient';
 import { resolveMainStoreSite } from '../../src/utils/siteStock';
 import {
@@ -13,13 +14,18 @@ import {
   resolveDefaultWorkspaceRoute,
 } from '../../src/utils/workspaceRoute';
 import { PinSwitchModal } from '../../src/components/PinSwitchModal';
+import { PrinterSettingsModal } from '../../src/components/PrinterSettingsModal';
 
 export default function WorkspaceLayout() {
   const router = useRouter();
   const pathname = usePathname();
   const { user, permissions, logout, can } = useAuth();
+  const { preferences, hardwareStatus, settingsModalOpen, setSettingsModalOpen } = usePrinter();
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [switchBanner, setSwitchBanner] = useState('');
+
+  const isPrinterReady =
+    Boolean(preferences.printerAddress) && hardwareStatus.supported && hardwareStatus.enabled;
 
   const canConfirmOrders = can('orders:confirm');
   const canCreateOrders = can('orders:create');
@@ -216,6 +222,24 @@ export default function WorkspaceLayout() {
         </View>
 
         <View style={styles.rightSection}>
+          <Pressable
+            onPress={() => setSettingsModalOpen(true)}
+            style={styles.printerChip}
+          >
+            <View
+              style={[
+                styles.printerDot,
+                { backgroundColor: isPrinterReady ? '#22c55e' : '#f59e0b' },
+              ]}
+            />
+            <Ionicons name="print-outline" size={14} color="#e2e8f0" />
+            <Text style={styles.printerChipText} numberOfLines={1}>
+              {preferences.printerName
+                ? `${preferences.printerName} • ${preferences.paperWidth}mm`
+                : `Printer (${preferences.paperWidth}mm)`}
+            </Text>
+          </Pressable>
+
           {user ? (
             <View style={styles.userPill}>
               <View style={styles.userDot} />
@@ -254,6 +278,11 @@ export default function WorkspaceLayout() {
         visible={pinModalOpen}
         onClose={() => setPinModalOpen(false)}
         onSwitched={(msg) => setSwitchBanner(msg)}
+      />
+
+      <PrinterSettingsModal
+        visible={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
       />
     </SafeAreaView>
   );
@@ -305,6 +334,20 @@ const styles = StyleSheet.create({
   badgeAlert: { backgroundColor: '#dc2626' },
   badgeText: { color: '#f8fafc', fontSize: 11, fontWeight: '800' },
   rightSection: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  printerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#1e293b',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    maxWidth: 190,
+  },
+  printerDot: { width: 7, height: 7, borderRadius: 4 },
+  printerChipText: { color: '#e2e8f0', fontSize: 11, fontWeight: '700' },
   userPill: {
     flexDirection: 'row',
     alignItems: 'center',

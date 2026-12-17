@@ -18,6 +18,7 @@ import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
 import { formatQty } from '@sahabat/shared/format';
 import { OrderReceiptPreviewModal } from '../../src/components/OrderReceiptPreviewModal';
 import { useAuth } from '../../src/context/AuthContext';
+import { usePrinter } from '../../src/context/PrinterContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { kasirApi } from '../../src/services/apiClient';
 import type { CashierReservation, ReservationStatus } from '../../src/types';
@@ -62,6 +63,7 @@ export default function KasirReservationsScreen() {
   const isTwoCol = width >= 768;
   const queryClient = useQueryClient();
   const { can } = useAuth();
+  const { isPrinting, printSingleTtpReservation } = usePrinter();
 
   const canRead = can('reservations:read');
   const canPickup = can('reservations:pickup');
@@ -554,8 +556,30 @@ export default function KasirReservationsScreen() {
                 onPress={() => setReceiptPreviewOpen(true)}
                 style={styles.previewBtn}
               >
-                <Ionicons name="document-text-outline" size={16} color="#0f172a" />
-                <Text style={styles.previewBtnText}>Struk Titipan</Text>
+                <Ionicons name="qr-code-outline" size={16} color="#0f172a" />
+                <Text style={styles.previewBtnText}>Pratinjau</Text>
+              </Pressable>
+
+              <Pressable
+                disabled={isPrinting}
+                onPress={async () => {
+                  const res = await printSingleTtpReservation(detailData);
+                  if (!res.ok) {
+                    setBanner({ type: 'error', text: res.error || 'Gagal mencetak struk TTP.' });
+                    return;
+                  }
+                  setBanner({
+                    type: 'success',
+                    text:
+                      res.method === 'bluetooth'
+                        ? `Struk ${detailData.reservation_code} dicetak ke ${res.printerName || 'Printer'}.`
+                        : res.fallbackReason || `Struk ${detailData.reservation_code} dibuka via cetak sistem/PDF.`,
+                  });
+                }}
+                style={styles.previewBtn}
+              >
+                <Ionicons name="print-outline" size={16} color="#0f172a" />
+                <Text style={styles.previewBtnText}>Cetak TTP</Text>
               </Pressable>
 
               {isActionable && canCancel ? (

@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useKeepAwake } from 'expo-keep-awake';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { PrinterProvider } from '../src/context/PrinterContext';
 import { resolveDefaultWorkspaceRoute } from '../src/utils/workspaceRoute';
 
 const queryClient = new QueryClient({
@@ -57,8 +58,10 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
-          <StatusBar style="dark" />
-          <AuthGateLayout />
+          <PrinterProvider>
+            <StatusBar style="dark" />
+            <AuthGateLayout />
+          </PrinterProvider>
         </AuthProvider>
       </QueryClientProvider>
     </SafeAreaProvider>
