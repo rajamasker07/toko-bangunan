@@ -14,6 +14,7 @@ import {
   ReservationAlertSummary,
   GoodsReceiptSummaryStats,
   StockOpnameDashboardSummary,
+  WarehousePickupTicketSummary,
   ImportEntityType,
   ExportEntityType,
 } from './types';
@@ -45,6 +46,7 @@ import { BrandManagementView } from './components/BrandManagementView';
 import { SupplierManagementView } from './components/SupplierManagementView';
 import { StorageSiteManagementView } from './components/StorageSiteManagementView';
 import { StockTransferView, type TransferPrefillPayload } from './components/StockTransferView';
+import { PickupTicketView } from './components/PickupTicketView';
 import { DocsView } from './components/DocsView';
 import { LoginView } from './components/LoginView';
 import { ProfileAccountModal } from './components/ProfileAccountModal';
@@ -105,6 +107,8 @@ export const App: React.FC = () => {
   const [loadingSites, setLoadingSites] = useState<boolean>(false);
   const [inTransitTransferCount, setInTransitTransferCount] = useState<number>(0);
   const [transferPrefill, setTransferPrefill] = useState<TransferPrefillPayload | null>(null);
+  const [pickupTicketSummary, setPickupTicketSummary] = useState<WarehousePickupTicketSummary | null>(null);
+  const [pickupTicketInitialSiteId, setPickupTicketInitialSiteId] = useState<string>('');
 
   const [reservationAlerts, setReservationAlerts] = useState<ReservationAlertSummary | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState<boolean>(false);
@@ -293,17 +297,23 @@ export const App: React.FC = () => {
   }, []);
 
   const loadWarehouseMonitorSummaries = useCallback(async () => {
-    if (!can('stock:read')) return;
+    const canReadStock = can('stock:read');
+    const canReadOrders = can('orders:read');
+    if (!canReadStock && !canReadOrders) return;
     try {
-      const [grSum, opSum, trfRes] = await Promise.all([
-        api.getGoodsReceiptSummary().catch(() => null),
-        api.getOpnameSummary().catch(() => null),
-        api.getStockTransfers({ limit: 1 }).catch(() => null),
+      const [grSum, opSum, trfRes, pkpRes] = await Promise.all([
+        canReadStock ? api.getGoodsReceiptSummary().catch(() => null) : Promise.resolve(null),
+        canReadStock ? api.getOpnameSummary().catch(() => null) : Promise.resolve(null),
+        canReadStock ? api.getStockTransfers({ limit: 1 }).catch(() => null) : Promise.resolve(null),
+        canReadOrders ? api.getPickupTickets({ limit: 1 }).catch(() => null) : Promise.resolve(null),
       ]);
       if (grSum) setGoodsReceiptSummary(grSum);
       if (opSum) setOpnameSummary(opSum);
       if (trfRes?.summary) {
         setInTransitTransferCount(trfRes.summary.in_transit_count || 0);
+      }
+      if (pkpRes?.summary) {
+        setPickupTicketSummary(pkpRes.summary);
       }
     } catch {
       // Non-fatal badge refresh
@@ -383,6 +393,8 @@ export const App: React.FC = () => {
       setStorageSites([]);
       setInTransitTransferCount(0);
       setTransferPrefill(null);
+      setPickupTicketSummary(null);
+      setPickupTicketInitialSiteId('');
       setSelectedProduct(null);
       setSelectedVariant(null);
       setIsCreateOpen(false);
@@ -400,11 +412,16 @@ export const App: React.FC = () => {
     }
   }, [isAuthenticated]);
 
-  // Initial load: summary only once authenticated (lightweight boot)
+  // Initial load & periodic 1-hour background refresh once authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
     loadSummary();
     loadWarehouseMonitorSummaries();
+    const interval = window.setInterval(() => {
+      loadSummary();
+      loadWarehouseMonitorSummaries();
+    }, 60 * 60 * 1000);
+    return () => window.clearInterval(interval);
   }, [isAuthenticated, loadSummary, loadWarehouseMonitorSummaries]);
 
   // Keep latest loader and permission helpers in ref so the tab-switch effect has stable minimal dependencies
@@ -477,6 +494,9 @@ export const App: React.FC = () => {
     } else if (activeTab === 'stock-transfers') {
       if (storageSitesRef.current.length === 0) fetchStorageSites();
       if (productsRef.current.length === 0) fetchProducts();
+      fetchWarehouseMonitor();
+    } else if (activeTab === 'pickup-tickets') {
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
       fetchWarehouseMonitor();
     } else if (activeTab === 'reservations') {
       if (productsRef.current.length === 0) {
@@ -861,6 +881,7 @@ export const App: React.FC = () => {
           activeTab={activeTab}
           setActiveTab={(tab) => {
             if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+            if (tab === 'pickup-tickets') setPickupTicketInitialSiteId('');
             handleTabChange(tab);
           }}
           lowStockCount={summary?.low_stock_count}
@@ -869,6 +890,7 @@ export const App: React.FC = () => {
           activeReceiptCount={goodsReceiptSummary?.active_count || 0}
           pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
           inTransitTransferCount={inTransitTransferCount}
+          pendingPickupTicketCount={pickupTicketSummary?.pending_pickup_count || 0}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
         />
@@ -913,6 +935,7 @@ export const App: React.FC = () => {
               loading={loadingSummary}
               reservationAlerts={reservationAlerts}
               opnameSummary={opnameSummary}
+              pickupTicketSummary={pickupTicketSummary}
               onNavigateToReservations={() => setActiveTab('reservations')}
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
@@ -922,6 +945,10 @@ export const App: React.FC = () => {
               onNavigateToOpname={(status) => {
                 setOpnameInitialStatusFilter(status || 'ALL');
                 handleTabChange('stock-opnames');
+              }}
+              onNavigateToPickupTickets={(siteId) => {
+                setPickupTicketInitialSiteId(siteId || '');
+                handleTabChange('pickup-tickets');
               }}
               onNavigateToMovements={() => {
                 setAdjustInitialTab('history');
@@ -1064,6 +1091,21 @@ export const App: React.FC = () => {
                 loadProducts();
                 loadSummary();
                 loadStorageSites();
+                loadWarehouseMonitorSummaries();
+              }}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'pickup-tickets' && canAccess('pickup-tickets') && (
+            <PickupTicketView
+              sites={storageSites}
+              initialSiteId={pickupTicketInitialSiteId}
+              onClearInitialSiteId={() => setPickupTicketInitialSiteId('')}
+              onSummaryChange={(sum) => setPickupTicketSummary(sum)}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
                 loadWarehouseMonitorSummaries();
               }}
               showToast={showToast}
@@ -1362,6 +1404,7 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={(tab) => {
           if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
+          if (tab === 'pickup-tickets') setPickupTicketInitialSiteId('');
           handleTabChange(tab);
         }}
         counts={{
@@ -1372,6 +1415,7 @@ export const App: React.FC = () => {
           activeReceiptCount: goodsReceiptSummary?.active_count || 0,
           pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
           inTransitTransferCount,
+          pendingPickupTicketCount: pickupTicketSummary?.pending_pickup_count || 0,
         }}
       />
     </div>

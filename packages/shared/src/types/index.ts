@@ -1060,6 +1060,39 @@ export interface CompletePickupTicketRequest {
   notes?: string | null;
 }
 
+export interface WarehousePickupTicketSiteSummary {
+  site_id: string;
+  site_code: string;
+  site_name: string;
+  pending_pickup_count: number;
+  completed_today_count: number;
+}
+
+export interface WarehousePickupTicketSummary {
+  pending_pickup_count: number;
+  completed_today_count: number;
+  completed_count: number;
+  cancelled_count: number;
+  by_site: WarehousePickupTicketSiteSummary[];
+}
+
+export interface WarehousePickupTicketListFilters {
+  status?: 'ALL' | WarehousePickupTicketStatus;
+  siteId?: string;
+  orderId?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface WarehousePickupTicketListResponse {
+  data: WarehousePickupTicket[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: WarehousePickupTicketSummary;
+}
+
 export interface ServiceOrderReservationRef {
   id: string;
   reservation_code: string;

@@ -13,12 +13,17 @@ _Loose thoughts, not yet committed to._
 ## Active plans
 
 ## Next
-- Issue #40 — [Tahap 3.4b][Web Admin] Pantauan Struk Ambil Gudang (`PKP-...`) di Sahabat Admin (pecahan #36)
 - Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth
 
 ## Someday / maybe
 
 ## Shipped
+### Issue #40 — [Tahap 3.4b][Web Admin] Pantauan Struk Ambil Gudang (`PKP-...`) di Sahabat Admin
+- [x] Buat branch fitur `feat/issue-40-admin-pickup-tickets` dari `origin/dev` (`013f0ef`).
+- [x] Tambah kontrak `WarehousePickupTicketSummary` & `WarehousePickupTicketSiteSummary` di `@sahabat/shared` + perluas `ServiceOrderService.listPickupTickets` di `@sahabat/api` untuk ringkasan badge `PENDING_PICKUP` per Gudang (`by_site`) dan pencarian `receiver_name` / `customer_phone`.
+- [x] Integrasikan sub-menu `Struk Ambil Gudang` (`pickup-tickets`) ke `rbac.ts`, `navigation.ts`, `Sidebar.tsx`, `QuickMenuSwitcherModal`, `DashboardView.tsx`, dan `App.tsx`.
+- [x] Bangun `PickupTicketView.tsx` (strip badge `PENDING_PICKUP` per Gudang, filter `PENDING_PICKUP` & `COMPLETED`, tabel berpaginasi, modal detail + foto bukti muat, serta aksi darurat konfirmasi selesai muat untuk Owner/Admin).
+- [x] Tambah `testIssue40AdminPickupTickets.ts` (`test:issue40`) + perbarui `testIssue26Navigation.ts` (19 tab + agregasi badge grup Gudang). Verifikasi: `pnpm typecheck` (6/6 paket), `pnpm --filter @sahabat/admin-web build`, dan `pnpm --filter @sahabat/api test` lulus; `test:issue40` gagal koneksi DB karena `.env` PostgreSQL belum dikonfigurasi di worktree.
 ### Issue #39 — [Tahap 3.4a][Gudang Mobile] Scan QR Struk Ambil Kasir (`PKP-...`) & Konfirmasi Selesai Muat
 - [x] Buat branch fitur `feat/issue-39-gudang-pickup-tickets` dari `dev`.
 - [x] Backend & Shared (`packages/shared`, `apps/api`): tambah kolom opsional `receiver_name` & `photo_url` pada `warehouse_pickup_tickets`, kontrak `CompletePickupTicketRequest`, `ServiceOrderService.completePickupTicket` (lepas `soft_hold_stock` + potong `current_stock` gudang via `SALE_DEDUCT` + set `COMPLETED`), dan endpoint `POST /api/v1/pickup-tickets/:id/complete`.

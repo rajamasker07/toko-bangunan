@@ -35,6 +35,7 @@
     "test:issue30": "tsx src/scripts/testIssue30StockTransfer.ts",
     "test:issue31": "tsx src/scripts/testIssue31WebAdminMultiSite.ts",
     "test:issue33": "tsx src/scripts/testIssue33ServiceOrders.ts",
+    "test:issue40": "tsx src/scripts/testIssue40AdminPickupTickets.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",
