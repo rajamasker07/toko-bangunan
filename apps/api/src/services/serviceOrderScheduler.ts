@@ -1,4 +1,5 @@
 import { logger } from '../utils/logger.js';
+import { ReservationCouponService } from './reservationCouponService.js';
 import { ServiceOrderService } from './serviceOrderService.js';
 
 const SWEEP_INTERVAL_MS = 60 * 1000;
@@ -41,6 +42,14 @@ class ServiceOrderSchedulerImpl {
       }
     } catch (err: any) {
       logger.warn('SERVICE_ORDER', `Scheduler auto-expire nota pelayanan gagal: ${err?.message || err}`);
+    }
+    try {
+      const couponResult = await ReservationCouponService.releaseExpiredCoupons();
+      if (couponResult.expired_count > 0) {
+        logger.info('RESERVATION_COUPON', 'Melepaskan kunci saldo kupon KPT kadaluarsa', couponResult);
+      }
+    } catch (err: any) {
+      logger.warn('RESERVATION_COUPON', `Scheduler auto-expire kupon KPT gagal: ${err?.message || err}`);
     } finally {
       this.isRunning = false;
     }

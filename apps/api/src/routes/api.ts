@@ -11,6 +11,7 @@ import { StockController } from '../controllers/stockController.js';
 import { SupplierController } from '../controllers/supplierController.js';
 import { UnitController } from '../controllers/unitController.js';
 import { ReservationController } from '../controllers/reservationController.js';
+import { ReservationCouponController } from '../controllers/reservationCouponController.js';
 import { RoleController } from '../controllers/roleController.js';
 import { SupplierInvoiceController } from '../controllers/supplierInvoiceController.js';
 import { UserController } from '../controllers/userController.js';
@@ -651,6 +652,48 @@ router.post('/reservations/:id/pickup', requirePermission('reservations:pickup')
 router.patch('/reservations/:id/extend-deadline', requirePermission('reservations:pickup'), ReservationController.extendDeadline);
 router.post('/reservations/:id/cancel', requirePermission('reservations:cancel'), ReservationController.cancel);
 router.post('/reservations/:id/close-partial', requirePermission('reservations:cancel'), ReservationController.closePartial);
+
+// Reservation Pickup Coupons (Kupon Pengambilan Titipan Gudang KPT-... — Issue #42)
+router.post(
+  '/reservations/:id/coupons',
+  requirePermission('reservations:pickup'),
+  ReservationCouponController.issue
+);
+router.get(
+  '/reservation-coupons/config',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getConfig
+);
+router.put(
+  '/reservation-coupons/config',
+  requirePermission('master:write'),
+  ReservationCouponController.updateConfig
+);
+router.get(
+  '/reservation-coupons/by-code/:code',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getByCode
+);
+router.get(
+  '/reservation-coupons',
+  requirePermission('reservations:read'),
+  ReservationCouponController.list
+);
+router.get(
+  '/reservation-coupons/:id',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getById
+);
+router.post(
+  '/reservation-coupons/:id/cancel',
+  requireAnyPermission('reservations:pickup', 'reservations:cancel'),
+  ReservationCouponController.cancel
+);
+router.post(
+  '/reservation-coupons/:id/redeem',
+  requireAnyPermission('reservations:pickup', 'stock:adjust'),
+  ReservationCouponController.redeem
+);
 
 // Service Orders (Nota Pesanan Pelayanan P-..., Soft-Hold & Konfirmasi Kasir — Issue #33)
 router.get('/service-orders/config', requirePermission('orders:read'), ServiceOrderController.getConfig);

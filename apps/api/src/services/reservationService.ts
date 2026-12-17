@@ -11,6 +11,7 @@ import {
 } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
 import { MediaService } from './mediaService.js';
+import { ReservationCouponService } from './reservationCouponService.js';
 import { SiteStockService, validateOptionalSiteIdentifier } from './siteStockService.js';
 
 export interface CreateReservationItemDto {
@@ -267,6 +268,8 @@ export class ReservationService {
    * Get list of reservations with filtering, search, alert calculation, and pagination
    */
   static async getReservations(filters?: ReservationFilterOptions) {
+    await ReservationCouponService.releaseExpiredCoupons();
+
     const params: any[] = [];
     const conditions: string[] = [];
 
@@ -320,6 +323,7 @@ export class ReservationService {
         r.*,
         st.code as site_code,
         st.name as site_name,
+        st.site_type as site_type,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -364,7 +368,21 @@ export class ReservationService {
               'qty_reserved_base', sri.qty_reserved_base,
               'qty_picked_up_base', sri.qty_picked_up_base,
               'remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
-              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base)
+              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
+              'qty_active_coupons_base', COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0),
+              'available_for_coupon_base', GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0))
             ) ORDER BY sri.id ASC
           )
           FROM stock_reservation_items sri
@@ -439,6 +457,18 @@ export class ReservationService {
         r.*,
         st.code as site_code,
         st.name as site_name,
+        st.site_type as site_type,
+        (
+          SELECT COUNT(*)::int
+          FROM reservation_pickup_coupons rpc
+          WHERE rpc.reservation_id = r.id AND rpc.status = 'PENDING_PICKUP'
+        ) as active_coupons_count,
+        (
+          SELECT COALESCE(SUM(rpci.qty_coupon_base), 0)::numeric
+          FROM reservation_pickup_coupon_items rpci
+          JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+          WHERE rpc.reservation_id = r.id AND rpc.status = 'PENDING_PICKUP'
+        ) as total_active_coupons_base,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -478,7 +508,21 @@ export class ReservationService {
               'qty_reserved_base', sri.qty_reserved_base,
               'qty_picked_up_base', sri.qty_picked_up_base,
               'remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
-              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base)
+              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
+              'qty_active_coupons_base', COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0),
+              'available_for_coupon_base', GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0))
             ) ORDER BY sri.id ASC
           )
           FROM stock_reservation_items sri
@@ -486,6 +530,60 @@ export class ReservationService {
           JOIN product_variants pv ON sri.variant_id = pv.id
           WHERE sri.reservation_id = r.id
         ) as items,
+        (
+          SELECT json_agg(
+            json_build_object(
+              'id', rpc.id,
+              'coupon_code', rpc.coupon_code,
+              'reservation_id', rpc.reservation_id,
+              'site_id', rpc.site_id,
+              'status', rpc.status,
+              'receiver_name', rpc.receiver_name,
+              'vehicle_plate', rpc.vehicle_plate,
+              'notes', rpc.notes,
+              'expires_at', rpc.expires_at,
+              'issued_by_name', rpc.issued_by_name,
+              'handed_by_name', rpc.handed_by_name,
+              'picked_up_at', rpc.picked_up_at,
+              'cancelled_at', rpc.cancelled_at,
+              'cancel_reason', rpc.cancel_reason,
+              'expired_at', rpc.expired_at,
+              'created_at', rpc.created_at,
+              'total_qty_coupon_base', (
+                SELECT COALESCE(SUM(rpci.qty_coupon_base), 0)::float8
+                FROM reservation_pickup_coupon_items rpci
+                WHERE rpci.coupon_id = rpc.id
+              ),
+              'total_qty_actual_loaded_base', (
+                SELECT SUM(rpci.qty_actual_loaded_base)::float8
+                FROM reservation_pickup_coupon_items rpci
+                WHERE rpci.coupon_id = rpc.id
+              ),
+              'items', (
+                SELECT json_agg(
+                  json_build_object(
+                    'id', rpci.id,
+                    'coupon_id', rpci.coupon_id,
+                    'reservation_item_id', rpci.reservation_item_id,
+                    'product_id', rpci.product_id,
+                    'product_name', p2.name,
+                    'variant_id', rpci.variant_id,
+                    'variant_name', pv2.variant_name,
+                    'unit_name', rpci.unit_name,
+                    'qty_coupon_base', rpci.qty_coupon_base::float8,
+                    'qty_actual_loaded_base', rpci.qty_actual_loaded_base::float8
+                  ) ORDER BY rpci.created_at ASC, rpci.id ASC
+                )
+                FROM reservation_pickup_coupon_items rpci
+                JOIN products p2 ON p2.id = rpci.product_id
+                JOIN product_variants pv2 ON pv2.id = rpci.variant_id
+                WHERE rpci.coupon_id = rpc.id
+              )
+            ) ORDER BY rpc.created_at DESC
+          )
+          FROM reservation_pickup_coupons rpc
+          WHERE rpc.reservation_id = r.id
+        ) as coupons,
         (
           SELECT json_agg(
             json_build_object(
@@ -528,6 +626,9 @@ export class ReservationService {
         'INVALID_RESERVATION_ID'
       );
     }
+    if (db === pool) {
+      await ReservationCouponService.releaseExpiredCoupons();
+    }
     return this.queryReservationSingle('r.id = $1', trimmedId, db);
   }
 
@@ -539,6 +640,7 @@ export class ReservationService {
     if (!code) {
       throw new AppHttpError(400, 'Kode reservasi wajib diisi.', 'INVALID_RESERVATION_CODE');
     }
+    await ReservationCouponService.releaseExpiredCoupons();
     return this.queryReservationSingle(
       'UPPER(BTRIM(r.reservation_code)) = UPPER(BTRIM($1))',
       code
@@ -637,13 +739,34 @@ export class ReservationService {
         throw new Error('Reservasi ini telah dibatalkan dan tidak dapat diambil');
       }
 
-      // 2. Fetch reservation items
+      // Sweep kupon kadaluarsa milik reservasi ini agar kunci saldo akurat
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'EXPIRED',
+             expired_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'
+           AND expires_at <= CURRENT_TIMESTAMP`,
+        [trimmedId]
+      );
+
+      // 2. Fetch reservation items + saldo terkunci kupon aktif
       const itemsRes = await client.query(
         `SELECT sri.*, p.name as product_name, pv.variant_name, pv.sku,
-                (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = true LIMIT 1) as base_unit_name
+                (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = true LIMIT 1) as base_unit_name,
+                COALESCE(active.active_qty, 0)::numeric as active_coupon_qty
          FROM stock_reservation_items sri
          JOIN products p ON sri.product_id = p.id
          JOIN product_variants pv ON sri.variant_id = pv.id
+         LEFT JOIN (
+           SELECT rpci.reservation_item_id, SUM(rpci.qty_coupon_base) as active_qty
+           FROM reservation_pickup_coupon_items rpci
+           JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+           WHERE rpc.reservation_id = $1
+             AND rpc.status = 'PENDING_PICKUP'
+           GROUP BY rpci.reservation_item_id
+         ) active ON active.reservation_item_id = sri.id
          WHERE sri.reservation_id = $1`,
         [id]
       );
@@ -681,9 +804,18 @@ export class ReservationService {
         const pickupQtyBase = roundStockQty(rawPickupQty);
 
         const remainingBase = roundStockQty(Number(itemRow.qty_reserved_base) - Number(itemRow.qty_picked_up_base));
+        const activeCouponQty = roundStockQty(Number(itemRow.active_coupon_qty || 0));
+        const availableWithoutCoupon = roundStockQty(remainingBase - activeCouponQty);
         if (pickupQtyBase > remainingBase) {
           throw new Error(
             `Jumlah pengambilan (${pickupQtyBase}) melebihi sisa barang yang ditahan (${remainingBase}) untuk "${itemRow.product_name} - ${itemRow.variant_name}"`
+          );
+        }
+        if (pickupQtyBase > availableWithoutCoupon) {
+          throw new AppHttpError(
+            409,
+            `Jumlah pengambilan langsung (${pickupQtyBase}) melebihi sisa saldo bebas (${availableWithoutCoupon}) untuk "${itemRow.product_name} - ${itemRow.variant_name}". Sebanyak ${activeCouponQty} unit sedang terkunci kupon KPT-... aktif.`,
+            'RESERVATION_LOCKED_BY_COUPONS'
           );
         }
 
@@ -928,6 +1060,20 @@ export class ReservationService {
         }
       }
 
+      // 1b. Batalkan kupon KPT-... yang masih PENDING_PICKUP agar tidak menggantung
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'CANCELLED',
+             cancel_reason = $2,
+             cancelled_by = $3,
+             cancelled_by_name = $4,
+             cancelled_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'`,
+        [id, `Reservasi induk dibatalkan: ${cancelReason.trim()}`, actorUserId, creator]
+      );
+
       // 2. Update reservation status to CANCELLED
       await client.query(
         `UPDATE stock_reservations
@@ -1027,6 +1173,20 @@ export class ReservationService {
           });
         }
       }
+
+      // 3b. Batalkan kupon KPT-... yang masih PENDING_PICKUP agar tidak menggantung
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'CANCELLED',
+             cancel_reason = $2,
+             cancelled_by = $3,
+             cancelled_by_name = $4,
+             cancelled_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'`,
+        [id, `Reservasi diselesaikan sebagian (${input.settlement_type}): ${input.reason.trim()}`, actorUserId, closer]
+      );
 
       // 4. Update stock_reservations set status = 'CLOSED_PARTIAL', settlement_type = $1, settlement_notes = $2, closed_at = CURRENT_TIMESTAMP, completed_at = CURRENT_TIMESTAMP
       await client.query(
