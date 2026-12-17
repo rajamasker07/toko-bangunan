@@ -308,7 +308,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
 
   useEffect(() => {
     fetchEmbeddingStatus();
-    const interval = setInterval(fetchEmbeddingStatus, 30000);
+    const interval = setInterval(fetchEmbeddingStatus, 60 * 60 * 1000);
     return () => clearInterval(interval);
   }, []);
 

@@ -17,6 +17,7 @@ import {
   Package,
   PackageMinus,
   PackagePlus,
+  QrCode,
   Settings,
   ShoppingBag,
   SlidersHorizontal,
@@ -35,6 +36,7 @@ export interface NavBadgeCounts {
   activeReceiptCount?: number;
   pendingOpnameApprovalCount?: number;
   inTransitTransferCount?: number;
+  pendingPickupTicketCount?: number;
 }
 
 export type BadgeSeverity = 'rose' | 'amber' | 'sky' | 'blue';
@@ -216,6 +218,22 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
                 severity: 'amber',
                 icon: ArrowLeftRight,
                 title: `${c.inTransitTransferCount} pengiriman transfer stok sedang IN_TRANSIT`,
+              }
+            : null,
+      },
+      {
+        id: 'pickup-tickets',
+        label: 'Struk Ambil Gudang',
+        icon: QrCode,
+        keywords: ['pkp', 'struk ambil', 'tiket gudang', 'kasir', 'belum diambil', 'muat', 'pending_pickup'],
+        getBadge: (c) =>
+          (c.pendingPickupTicketCount || 0) > 0
+            ? {
+                text: formatNavBadgeCount(c.pendingPickupTicketCount || 0),
+                count: c.pendingPickupTicketCount || 0,
+                severity: 'amber',
+                icon: QrCode,
+                title: `${c.pendingPickupTicketCount} struk ambil gudang (PKP) belum diambil`,
               }
             : null,
       },
