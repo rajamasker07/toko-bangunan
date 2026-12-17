@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["com.udsahabat.kasir.thermalprinter.ThermalPrinterModule"]
+  }
+}

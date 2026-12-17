@@ -22,6 +22,7 @@ import { getBaseUnit } from '@sahabat/shared/unit-conversion';
 import { CatalogStockBrowser } from '../../src/components/CatalogStockBrowser';
 import { OrderReceiptPreviewModal } from '../../src/components/OrderReceiptPreviewModal';
 import { useAuth } from '../../src/context/AuthContext';
+import { usePrinter } from '../../src/context/PrinterContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { kasirApi } from '../../src/services/apiClient';
 import type {
@@ -82,6 +83,7 @@ export default function KasirWorkspaceScreen() {
   const isTwoCol = width >= 768;
   const queryClient = useQueryClient();
   const { can } = useAuth();
+  const { preferences } = usePrinter();
 
   const canConfirm = can('orders:confirm');
   const canCancel = can('orders:cancel');
@@ -121,7 +123,9 @@ export default function KasirWorkspaceScreen() {
     visible: boolean;
     order: ServiceOrder | null;
     reservations: CashierReservation[];
-  }>({ visible: false, order: null, reservations: [] });
+    autoPrintOnOpen: boolean;
+  }>({ visible: false, order: null, reservations: [], autoPrintOnOpen: false });
+  const [loadingReprint, setLoadingReprint] = useState(false);
 
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: 'success' | 'error';
@@ -536,6 +540,7 @@ export default function KasirWorkspaceScreen() {
         visible: true,
         order: confirmed,
         reservations: createdReservations,
+        autoPrintOnOpen: preferences.autoPrintOnConfirm,
       });
 
       await invalidateKasirQueries();
@@ -547,6 +552,33 @@ export default function KasirWorkspaceScreen() {
       });
     },
   });
+
+  const openReprintPreview = async (orderToPrint: ServiceOrder) => {
+    setLoadingReprint(true);
+    try {
+      let linkedReservations: CashierReservation[] = [];
+      if (
+        orderToPrint.fulfillment_mode === 'RESERVATION' &&
+        orderToPrint.reservation_refs &&
+        orderToPrint.reservation_refs.length > 0
+      ) {
+        const fetched = await Promise.all(
+          orderToPrint.reservation_refs.map((r) =>
+            kasirApi.getReservationById(r.id).catch(() => null)
+          )
+        );
+        linkedReservations = fetched.filter((r): r is CashierReservation => Boolean(r));
+      }
+      setReceiptModalState({
+        visible: true,
+        order: orderToPrint,
+        reservations: linkedReservations,
+        autoPrintOnOpen: false,
+      });
+    } finally {
+      setLoadingReprint(false);
+    }
+  };
 
   const openReservationModal = () => {
     setResCustomerName(customerName);
@@ -809,21 +841,22 @@ export default function KasirWorkspaceScreen() {
                   <Ionicons name="add-circle-outline" size={16} color="#ffffff" />
                   <Text style={styles.addItemBtnText}>+ Barang</Text>
                 </Pressable>
-              ) : (
+              ) : selectedOrderDetail ? (
                 <Pressable
-                  onPress={() =>
-                    setReceiptModalState({
-                      visible: true,
-                      order: selectedOrderDetail || null,
-                      reservations: [],
-                    })
-                  }
+                  disabled={loadingReprint}
+                  onPress={() => openReprintPreview(selectedOrderDetail)}
                   style={styles.previewReceiptBtn}
                 >
-                  <Ionicons name="document-text-outline" size={16} color="#0f172a" />
-                  <Text style={styles.previewReceiptText}>Pratinjau Struk</Text>
+                  {loadingReprint ? (
+                    <ActivityIndicator size="small" color="#0f172a" />
+                  ) : (
+                    <>
+                      <Ionicons name="print-outline" size={16} color="#0f172a" />
+                      <Text style={styles.previewReceiptText}>Cetak Ulang (Reprint)</Text>
+                    </>
+                  )}
                 </Pressable>
-              )}
+              ) : null}
             </View>
 
             <ScrollView contentContainerStyle={styles.editorScroll}>
@@ -1224,8 +1257,14 @@ export default function KasirWorkspaceScreen() {
         order={receiptModalState.order}
         reservations={receiptModalState.reservations}
         sites={sortedSites}
+        autoPrintOnOpen={receiptModalState.autoPrintOnOpen}
         onClose={() =>
-          setReceiptModalState({ visible: false, order: null, reservations: [] })
+          setReceiptModalState({
+            visible: false,
+            order: null,
+            reservations: [],
+            autoPrintOnOpen: false,
+          })
         }
       />
     </View>

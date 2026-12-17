@@ -13,11 +13,16 @@ _Loose thoughts, not yet committed to._
 ## Active plans
 
 ## Next
-- Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth
 
 ## Someday / maybe
 
 ## Shipped
+### Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth 58mm/80mm
+- [x] Tambah `expo-print`, `react-native-mmkv`, `react-native-svg`, izin Bluetooth Android (`app.config.ts`), dan local Expo module `apps/kasir-mobile/modules/thermal-printer` (Kotlin RFCOMM SPP + fallback insecure socket).
+- [x] Buat `printerPreferences.ts` (MMKV), `qrMatrix.ts` (QR offline SVG + ESC/POS raster/native), `escposReceipt.ts` (58mm/80mm, potong terpisah per gudang `PKP-...`, slip Toko Utama opsional, struk `TTP-...`), dan `htmlReceiptFallback.ts` (`expo-print`).
+- [x] Buat `thermalPrinterService.ts` + `PrinterContext.tsx` dengan fallback otomatis ke `expo-print` saat Bluetooth mati/terputus.
+- [x] Integrasi UI: `PrinterSettingsModal.tsx` + chip status printer di Top Bar, upgrade `OrderReceiptPreviewModal.tsx` (QR SVG, cetak per tiket / semua, auto-print configurable), tombol **Cetak Ulang (Reprint)** di `kasir.tsx`, dan 1-tap **Cetak TTP** di `reservations.tsx`.
+- [x] Tambah `testKasirThermalPrinterIssue37.ts` dan verifikasi `pnpm --filter @sahabat/kasir-mobile test` & `pnpm typecheck`.
 ### Issue #40 — [Tahap 3.4b][Web Admin] Pantauan Struk Ambil Gudang (`PKP-...`) di Sahabat Admin
 - [x] Buat branch fitur `feat/issue-40-admin-pickup-tickets` dari `origin/dev` (`013f0ef`).
 - [x] Tambah kontrak `WarehousePickupTicketSummary` & `WarehousePickupTicketSiteSummary` di `@sahabat/shared` + perluas `ServiceOrderService.listPickupTickets` di `@sahabat/api` untuk ringkasan badge `PENDING_PICKUP` per Gudang (`by_site`) dan pencarian `receiver_name` / `customer_phone`.
