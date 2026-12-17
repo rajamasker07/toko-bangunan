@@ -627,6 +627,14 @@ export async function initializeDatabase() {
         'Durasi masa berlaku soft-hold stok (menit) untuk nota pesanan pelayanan (P-...)'
       )
       ON CONFLICT (key) DO NOTHING;
+
+      INSERT INTO store_settings (key, value, description)
+      VALUES (
+        'reservation_pickup_coupon_config',
+        '{"ttl_hours": 4}'::jsonb,
+        'Durasi masa berlaku kupon pengambilan titipan gudang KPT-... (jam)'
+      )
+      ON CONFLICT (key) DO NOTHING;
     `);
 
     // 4c-bis. Backfill satu kali izin modul multi-lokasi/transfer/orders untuk role bawaan lama (#28/#30)
@@ -1880,6 +1888,65 @@ export async function initializeDatabase() {
         ON warehouse_pickup_tickets(order_id);
       CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_site_status
         ON warehouse_pickup_tickets(site_id, status, created_at DESC);
+    `);
+
+    // 8r. Kupon Pengambilan Titipan Gudang (KPT-YYYYMMDD-XXXX) (Issue #42)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS reservation_pickup_coupons (
+        id UUID PRIMARY KEY,
+        coupon_code VARCHAR(50) NOT NULL UNIQUE,
+        reservation_id UUID NOT NULL REFERENCES stock_reservations(id) ON DELETE CASCADE,
+        site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        status VARCHAR(25) NOT NULL DEFAULT 'PENDING_PICKUP'
+          CHECK (status IN ('PENDING_PICKUP', 'COMPLETED', 'EXPIRED', 'CANCELLED')),
+        receiver_name VARCHAR(150) NOT NULL,
+        vehicle_plate VARCHAR(50),
+        notes TEXT,
+        expires_at TIMESTAMPTZ NOT NULL,
+        issued_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        issued_by_name VARCHAR(100) NOT NULL DEFAULT 'Kasir',
+        handed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        handed_by_name VARCHAR(100),
+        picked_up_at TIMESTAMPTZ,
+        pickup_log_id UUID REFERENCES stock_reservation_pickups(id) ON DELETE SET NULL,
+        photo_url TEXT,
+        signature_url TEXT,
+        cancel_reason TEXT,
+        cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        cancelled_by_name VARCHAR(100),
+        cancelled_at TIMESTAMPTZ,
+        expired_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_reservation_pickup_coupons_code_upper
+        ON reservation_pickup_coupons (UPPER(BTRIM(coupon_code)));
+      CREATE INDEX IF NOT EXISTS idx_reservation_coupons_status_expires
+        ON reservation_pickup_coupons(status, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_reservation_coupons_site_status
+        ON reservation_pickup_coupons(site_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_reservation_coupons_reservation
+        ON reservation_pickup_coupons(reservation_id, status);
+
+      CREATE TABLE IF NOT EXISTS reservation_pickup_coupon_items (
+        id UUID PRIMARY KEY,
+        coupon_id UUID NOT NULL REFERENCES reservation_pickup_coupons(id) ON DELETE CASCADE,
+        reservation_item_id UUID NOT NULL REFERENCES stock_reservation_items(id) ON DELETE CASCADE,
+        product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(12, 4) NOT NULL DEFAULT 1,
+        qty_coupon_base NUMERIC(12, 2) NOT NULL CHECK (qty_coupon_base > 0),
+        qty_actual_loaded_base NUMERIC(12, 2)
+          CHECK (qty_actual_loaded_base IS NULL OR (qty_actual_loaded_base >= 0 AND qty_actual_loaded_base <= qty_coupon_base)),
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_reservation_coupon_item UNIQUE (coupon_id, reservation_item_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_reservation_coupon_items_coupon
+        ON reservation_pickup_coupon_items(coupon_id);
+      CREATE INDEX IF NOT EXISTS idx_reservation_coupon_items_res_item
+        ON reservation_pickup_coupon_items(reservation_item_id);
     `);
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong

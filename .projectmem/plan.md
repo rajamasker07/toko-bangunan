@@ -17,6 +17,12 @@ _Loose thoughts, not yet committed to._
 ## Someday / maybe
 
 ## Shipped
+### Issue #42 — [Tahap 3.5a][Shared & Backend] Skema & API Kupon Pengambilan Titipan Gudang (`KPT-...`), Kunci Saldo Parsial, Auto-Expire TTL & Tebus Aktual
+- [x] **Kontrak `@sahabat/shared`** (`packages/shared/src/types/index.ts`): `RESERVATION_PICKUP_COUPON_STATUSES`, `ReservationPickupCouponConfig` (default `ttl_hours: 4`), `ReservationPickupCoupon`, `ReservationPickupCouponItem`, `ReservationPickupCouponListResponse`, dan DTO `IssueReservationPickupCouponRequest`, `RedeemReservationPickupCouponRequest`, `CancelReservationPickupCouponRequest`.
+- [x] **Skema Database Idempoten** (`apps/api/src/db/init.ts`): seed `store_settings` `'reservation_pickup_coupon_config'`, tabel `reservation_pickup_coupons` & `reservation_pickup_coupon_items`, beserta indeks lookup & TTL.
+- [x] **Logika Bisnis, Guard Saldo & Auto-Expire** (`apps/api/src/services/reservationCouponService.ts`, `reservationService.ts`, `serviceOrderScheduler.ts`): terbit parsial `KPT-YYYYMMDD-XXXX` khusus `WAREHOUSE`, guard saldo bebas pada `pickupReservation`, auto-cancel kupon aktif saat `cancelReservation`/`closePartialReservation`, tebus aktual `qty_actual_loaded_base <= qty_coupon_base` dengan pengembalian selisih ke `TTP-...`, serta auto-expire 1 menit & lazy sweep.
+- [x] **Controller & REST Endpoints** (`apps/api/src/controllers/reservationCouponController.ts`, `apps/api/src/routes/api.ts`): `/reservations/:id/coupons`, `/reservation-coupons/config`, `/reservation-coupons`, `/reservation-coupons/by-code/:code`, `/reservation-coupons/:id`, `/reservation-coupons/:id/cancel`, `/reservation-coupons/:id/redeem`.
+- [x] **Verifikasi**: `pnpm --filter @sahabat/shared build`, `pnpm typecheck` (6/6 paket), dan `pnpm --filter @sahabat/api test` lulus. Skrip E2E `apps/api/src/scripts/testIssue42ReservationCoupons.ts` (`test:issue42`) gagal koneksi DB karena kredensial PostgreSQL `.env` belum dikonfigurasi di worktree.
 ### Issue #37 — [Tahap 4.1][Kasir App] Cetak Mini Thermal Printer Bluetooth 58mm/80mm
 - [x] Tambah `expo-print`, `react-native-mmkv`, `react-native-svg`, izin Bluetooth Android (`app.config.ts`), dan local Expo module `apps/kasir-mobile/modules/thermal-printer` (Kotlin RFCOMM SPP + fallback insecure socket).
 - [x] Buat `printerPreferences.ts` (MMKV), `qrMatrix.ts` (QR offline SVG + ESC/POS raster/native), `escposReceipt.ts` (58mm/80mm, potong terpisah per gudang `PKP-...`, slip Toko Utama opsional, struk `TTP-...`), dan `htmlReceiptFallback.ts` (`expo-print`).

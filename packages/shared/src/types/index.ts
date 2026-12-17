@@ -1185,3 +1185,148 @@ export interface ServiceOrderListResponse {
   limit: number;
   summary: ServiceOrderSummaryStats;
 }
+
+// ============================================================
+// Reservation Pickup Coupons (KPT-...) (Issue #42)
+// ============================================================
+
+export const RESERVATION_PICKUP_COUPON_STATUSES = [
+  'PENDING_PICKUP',
+  'COMPLETED',
+  'EXPIRED',
+  'CANCELLED',
+] as const;
+export type ReservationPickupCouponStatus =
+  (typeof RESERVATION_PICKUP_COUPON_STATUSES)[number];
+
+export interface ReservationPickupCouponConfig {
+  ttl_hours: number;
+}
+
+export const DEFAULT_RESERVATION_PICKUP_COUPON_CONFIG: ReservationPickupCouponConfig = {
+  ttl_hours: 4,
+};
+
+export interface ReservationPickupCouponItem {
+  id: string;
+  coupon_id: string;
+  reservation_item_id: string;
+  product_id: string;
+  product_name?: string;
+  variant_id: string;
+  variant_name?: string;
+  sku?: string | null;
+  unit_name: string;
+  base_unit_name?: string;
+  conversion_factor: number;
+  qty_coupon_base: number;
+  qty_actual_loaded_base: number | null;
+  qty_unloaded_returned_base?: number | null;
+  notes?: string | null;
+  created_at?: string;
+}
+
+export interface ReservationPickupCoupon {
+  id: string;
+  coupon_code: string;
+  reservation_id: string;
+  reservation_code?: string;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  site_id: string;
+  site_code?: string;
+  site_name?: string;
+  site_type?: StorageSiteType;
+  status: ReservationPickupCouponStatus;
+  receiver_name: string;
+  vehicle_plate?: string | null;
+  notes?: string | null;
+  expires_at: string;
+  issued_by?: string | null;
+  issued_by_name?: string | null;
+  handed_by?: string | null;
+  handed_by_name?: string | null;
+  picked_up_at?: string | null;
+  pickup_log_id?: string | null;
+  photo_url?: string | null;
+  signature_url?: string | null;
+  cancel_reason?: string | null;
+  cancelled_by?: string | null;
+  cancelled_by_name?: string | null;
+  cancelled_at?: string | null;
+  expired_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count?: number;
+  total_qty_coupon_base?: number;
+  total_qty_actual_loaded_base?: number | null;
+  items?: ReservationPickupCouponItem[];
+}
+
+export interface ReservationPickupCouponSiteSummary {
+  site_id: string;
+  site_code: string;
+  site_name: string;
+  pending_pickup_count: number;
+  completed_today_count: number;
+}
+
+export interface ReservationPickupCouponSummary {
+  pending_pickup_count: number;
+  completed_today_count: number;
+  completed_count: number;
+  expired_count: number;
+  cancelled_count: number;
+  by_site: ReservationPickupCouponSiteSummary[];
+}
+
+export interface ReservationPickupCouponListFilters {
+  status?: 'ALL' | ReservationPickupCouponStatus;
+  siteId?: string;
+  reservationId?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface ReservationPickupCouponListResponse {
+  data: ReservationPickupCoupon[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: ReservationPickupCouponSummary;
+}
+
+export interface IssueReservationPickupCouponItemInput {
+  item_id: string;
+  qty_coupon_base: number;
+  notes?: string | null;
+}
+
+export interface IssueReservationPickupCouponRequest {
+  receiver_name: string;
+  vehicle_plate?: string | null;
+  notes?: string | null;
+  items: IssueReservationPickupCouponItemInput[];
+  idempotency_key?: string;
+}
+
+export interface RedeemReservationPickupCouponItemInput {
+  coupon_item_id?: string;
+  reservation_item_id?: string;
+  qty_actual_loaded_base: number;
+}
+
+export interface RedeemReservationPickupCouponRequest {
+  receiver_name?: string | null;
+  vehicle_plate?: string | null;
+  notes?: string | null;
+  photo_url?: string | null;
+  signature_url?: string | null;
+  items?: RedeemReservationPickupCouponItemInput[];
+  idempotency_key?: string;
+}
+
+export interface CancelReservationPickupCouponRequest {
+  cancel_reason?: string | null;
+}
