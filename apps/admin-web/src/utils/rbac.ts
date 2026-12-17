@@ -30,6 +30,7 @@ export type AppTab =
   | 'goods-receipts'
   | 'goods-issues'
   | 'stock-transfers'
+  | 'pickup-tickets'
   | 'stock-opnames'
   | 'adjust'
   | 'reservations'
@@ -251,6 +252,8 @@ export function canAccessTab(
       ]);
     case 'reservations':
       return hasPermission(permissions, role, 'reservations:read');
+    case 'pickup-tickets':
+      return hasPermission(permissions, role, 'orders:read');
     case 'categories':
     case 'brands':
     case 'storage-sites':

@@ -15,7 +15,11 @@ import type {
   UpdateServiceOrderRequest,
   WarehousePickupTicket,
   WarehousePickupTicketItem,
+  WarehousePickupTicketListFilters,
+  WarehousePickupTicketListResponse,
+  WarehousePickupTicketSiteSummary,
   WarehousePickupTicketStatus,
+  WarehousePickupTicketSummary,
 } from '@sahabat/shared/types';
 import {
   DEFAULT_SERVICE_ORDER_CONFIG as DEFAULT_CONFIG_CONST,
@@ -36,14 +40,7 @@ export interface ServiceOrderActor {
   fullName: string;
 }
 
-export interface PickupTicketListFilters {
-  status?: 'ALL' | WarehousePickupTicketStatus;
-  siteId?: string;
-  orderId?: string;
-  search?: string;
-  page?: number;
-  limit?: number;
-}
+export type PickupTicketListFilters = WarehousePickupTicketListFilters;
 
 interface ResolvedOrderItemSpec {
   variant_id: string;
@@ -1403,12 +1400,9 @@ export class ServiceOrderService {
     };
   }
 
-  static async listPickupTickets(filters: PickupTicketListFilters = {}): Promise<{
-    data: WarehousePickupTicket[];
-    total: number;
-    page: number;
-    limit: number;
-  }> {
+  static async listPickupTickets(
+    filters: WarehousePickupTicketListFilters = {}
+  ): Promise<WarehousePickupTicketListResponse> {
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
@@ -1454,46 +1448,101 @@ export class ServiceOrderService {
         LOWER(wpt.ticket_code) LIKE $${idx}
         OR LOWER(so.queue_code) LIKE $${idx}
         OR LOWER(COALESCE(so.customer_name, '')) LIKE $${idx}
+        OR LOWER(COALESCE(so.customer_phone, '')) LIKE $${idx}
+        OR LOWER(COALESCE(wpt.receiver_name, '')) LIKE $${idx}
       )`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const countRes = await pool.query<{ total: string }>(
-      `SELECT COUNT(*)::text AS total
-       FROM warehouse_pickup_tickets wpt
-       JOIN service_orders so ON so.id = wpt.order_id
-       JOIN storage_sites ss ON ss.id = wpt.site_id
-       ${whereClause}`,
-      params
-    );
-
     const listParams = [...params, limit, offset];
-    const rowsRes = await pool.query(
-      `SELECT
-        wpt.*,
-        so.queue_code,
-        so.customer_name,
-        so.customer_phone,
-        ss.code AS site_code,
-        ss.name AS site_name,
-        hu.full_name AS handed_by_name
-       FROM warehouse_pickup_tickets wpt
-       JOIN service_orders so ON so.id = wpt.order_id
-       JOIN storage_sites ss ON ss.id = wpt.site_id
-       LEFT JOIN users hu ON hu.id = wpt.handed_by
-       ${whereClause}
-       ORDER BY
-         CASE WHEN wpt.status = 'PENDING_PICKUP' THEN 0 ELSE 1 END ASC,
-         wpt.created_at DESC
-       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-      listParams
-    );
+
+    const [countRes, summaryRes, bySiteRes, rowsRes] = await Promise.all([
+      pool.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total
+         FROM warehouse_pickup_tickets wpt
+         JOIN service_orders so ON so.id = wpt.order_id
+         JOIN storage_sites ss ON ss.id = wpt.site_id
+         ${whereClause}`,
+        params
+      ),
+      pool.query<{
+        pending_pickup_count: number;
+        completed_today_count: number;
+        completed_count: number;
+        cancelled_count: number;
+      }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE status = 'PENDING_PICKUP')::int AS pending_pickup_count,
+           COUNT(*) FILTER (
+             WHERE status = 'COMPLETED'
+               AND (picked_up_at AT TIME ZONE 'Asia/Jakarta')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date
+           )::int AS completed_today_count,
+           COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed_count,
+           COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled_count
+         FROM warehouse_pickup_tickets`
+      ),
+      pool.query<WarehousePickupTicketSiteSummary>(
+        `SELECT
+           ss.id AS site_id,
+           ss.code AS site_code,
+           ss.name AS site_name,
+           COUNT(wpt.id) FILTER (WHERE wpt.status = 'PENDING_PICKUP')::int AS pending_pickup_count,
+           COUNT(wpt.id) FILTER (
+             WHERE wpt.status = 'COMPLETED'
+               AND (wpt.picked_up_at AT TIME ZONE 'Asia/Jakarta')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date
+           )::int AS completed_today_count
+         FROM storage_sites ss
+         LEFT JOIN warehouse_pickup_tickets wpt ON wpt.site_id = ss.id
+         WHERE (ss.site_type = 'WAREHOUSE' AND ss.is_active = TRUE)
+            OR wpt.id IS NOT NULL
+         GROUP BY ss.id, ss.code, ss.name, ss.site_type
+         HAVING ss.site_type = 'WAREHOUSE'
+             OR COUNT(wpt.id) FILTER (WHERE wpt.status = 'PENDING_PICKUP') > 0
+         ORDER BY pending_pickup_count DESC, ss.name ASC`
+      ),
+      pool.query(
+        `SELECT
+          wpt.*,
+          so.queue_code,
+          so.customer_name,
+          so.customer_phone,
+          ss.code AS site_code,
+          ss.name AS site_name,
+          hu.full_name AS handed_by_name
+         FROM warehouse_pickup_tickets wpt
+         JOIN service_orders so ON so.id = wpt.order_id
+         JOIN storage_sites ss ON ss.id = wpt.site_id
+         LEFT JOIN users hu ON hu.id = wpt.handed_by
+         ${whereClause}
+         ORDER BY
+           CASE WHEN wpt.status = 'PENDING_PICKUP' THEN 0 ELSE 1 END ASC,
+           wpt.created_at DESC
+         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+        listParams
+      ),
+    ]);
+
+    const sumRow = summaryRes.rows[0];
+    const summary: WarehousePickupTicketSummary = {
+      pending_pickup_count: Number(sumRow?.pending_pickup_count || 0),
+      completed_today_count: Number(sumRow?.completed_today_count || 0),
+      completed_count: Number(sumRow?.completed_count || 0),
+      cancelled_count: Number(sumRow?.cancelled_count || 0),
+      by_site: bySiteRes.rows.map((row) => ({
+        site_id: String(row.site_id),
+        site_code: String(row.site_code),
+        site_name: String(row.site_name),
+        pending_pickup_count: Number(row.pending_pickup_count || 0),
+        completed_today_count: Number(row.completed_today_count || 0),
+      })),
+    };
 
     return {
       data: rowsRes.rows.map(mapTicketRow),
       total: Number.parseInt(countRes.rows[0]?.total || '0', 10),
       page,
       limit,
+      summary,
     };
   }
 
