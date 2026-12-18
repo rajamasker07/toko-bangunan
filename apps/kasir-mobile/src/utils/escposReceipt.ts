@@ -2,10 +2,12 @@ import { formatQty } from '@sahabat/shared/format';
 import type { ThermalPaperWidth, ThermalQrMode } from '../storage/printerPreferences';
 import type {
   CashierReservation,
+  ReservationPickupCoupon,
   ServiceOrder,
   ServiceOrderItem,
   WarehousePickupTicket,
 } from '../types';
+import { buildKptCouponQrPayload } from './kasirOrder';
 import {
   generateQrMatrix,
   qrMatrixToEscPosRaster,
@@ -417,6 +419,90 @@ export function buildTtpReservationSlip(
   };
 }
 
+export function buildKptCouponSlip(
+  coupon: ReservationPickupCoupon,
+  options: EscPosBuildOptions
+): ThermalPrintSlip {
+  const b = new EscPosBuilder(options.paperWidth);
+  const qrMode = options.qrMode ?? 'raster';
+  const warehouseUpper = sanitizeAscii(
+    coupon.site_name || coupon.site_code || 'GUDANG'
+  ).toUpperCase();
+  const qrPayload = buildKptCouponQrPayload(coupon.coupon_code);
+
+  b.align('center')
+    .bold(true)
+    .line('UD SAHABAT')
+    .line('KUPON AMBIL TITIPAN GUDANG')
+    .bold(false)
+    .divider('=');
+
+  b.align('center').line('TUJUAN GUDANG:').bold(true).size('large');
+  const bigCols = Math.max(12, Math.floor(b.cols / 2));
+  for (const part of wrapText(warehouseUpper, bigCols)) {
+    b.line(part);
+  }
+  b.size('normal').bold(false).divider('-');
+
+  b.align('left')
+    .bold(true)
+    .line(`KUPON  : ${sanitizeAscii(coupon.coupon_code)}`)
+    .bold(false);
+  if (coupon.reservation_code) {
+    b.line(`REF TTP: ${sanitizeAscii(coupon.reservation_code)}`);
+  }
+  if (coupon.customer_name) {
+    b.wrappedLine(`PELANGGAN: ${coupon.customer_name}`);
+  }
+  b.wrappedLine(`PENERIMA : ${coupon.receiver_name}`);
+  if (coupon.vehicle_plate) {
+    b.line(`PLAT   : ${sanitizeAscii(coupon.vehicle_plate)}`);
+  }
+  if (coupon.issued_by_name) {
+    b.line(`KASIR  : ${sanitizeAscii(coupon.issued_by_name)}`);
+  }
+
+  b.divider('-')
+    .bold(true)
+    .line(`BERLAKU S/D: ${formatShortDateTime(coupon.expires_at)}`)
+    .bold(false)
+    .divider('-');
+
+  b.bold(true).line('BARANG DIAMBIL:').bold(false);
+  const items = coupon.items || [];
+  if (items.length === 0) {
+    b.line('(Lihat detail pada aplikasi)');
+  } else {
+    for (const item of items) {
+      const title = `${item.product_name || 'Produk'} (${item.variant_name || '-'})`;
+      const baseLabel = item.base_unit_name || item.unit_name;
+      const qtyLabel = `${formatQty(item.qty_coupon_base)} ${baseLabel}`;
+      b.twoColumn(title, qtyLabel);
+    }
+  }
+
+  if (coupon.notes) {
+    b.divider('-').wrappedLine(`Catatan: ${coupon.notes}`);
+  }
+
+  b.divider('-')
+    .qrCode(qrPayload, qrMode, options.paperWidth)
+    .align('center')
+    .bold(true)
+    .line(sanitizeAscii(coupon.coupon_code))
+    .bold(false)
+    .wrappedLine('Scan QR kupon ini di Aplikasi Gudang saat muat barang.')
+    .cut();
+
+  const bytes = b.build();
+  return {
+    id: `kpt-${coupon.id || coupon.coupon_code}`,
+    label: `Kupon ${coupon.coupon_code} (${warehouseUpper})`,
+    bytes,
+    base64: uint8ToBase64(bytes),
+  };
+}
+
 export function buildTestPrintSlip(options: EscPosBuildOptions): ThermalPrintSlip {
   const b = new EscPosBuilder(options.paperWidth);
   const qrMode = options.qrMode ?? 'raster';
@@ -461,9 +547,13 @@ export function buildTestPrintSlip(options: EscPosBuildOptions): ThermalPrintSli
 export function buildPrimaryOrderSlips(params: {
   order: ServiceOrder | null;
   reservations?: readonly CashierReservation[];
+  coupons?: readonly ReservationPickupCoupon[];
   options: EscPosBuildOptions;
 }): ThermalPrintSlip[] {
-  const { order, reservations = [], options } = params;
+  const { order, reservations = [], coupons = [], options } = params;
+  if (!order && coupons.length > 0) {
+    return coupons.map((c) => buildKptCouponSlip(c, options));
+  }
   const isReservation =
     order?.fulfillment_mode === 'RESERVATION' || (!order && reservations.length > 0);
 

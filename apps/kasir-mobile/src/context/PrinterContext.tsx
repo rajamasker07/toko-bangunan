@@ -7,11 +7,13 @@ import {
 } from '../storage/printerPreferences';
 import type {
   CashierReservation,
+  ReservationPickupCoupon,
   ServiceOrder,
   ServiceOrderItem,
   WarehousePickupTicket,
 } from '../types';
 import {
+  buildKptCouponSlip,
   buildMainStoreSlip,
   buildPkpWarehouseSlip,
   buildPrimaryOrderSlips,
@@ -19,6 +21,7 @@ import {
   buildTtpReservationSlip,
 } from '../utils/escposReceipt';
 import {
+  buildKptSlipHtmlSection,
   buildMainStoreSlipHtmlSection,
   buildPkpSlipHtmlSection,
   buildPrimaryOrderFallbackHtml,
@@ -51,6 +54,7 @@ interface PrinterContextValue {
   printPrimaryOrder: (params: {
     order: ServiceOrder | null;
     reservations?: readonly CashierReservation[];
+    coupons?: readonly ReservationPickupCoupon[];
     forceFallback?: boolean;
   }) => Promise<PrintExecutionResult>;
   printSinglePkpTicket: (
@@ -65,6 +69,10 @@ interface PrinterContextValue {
   ) => Promise<PrintExecutionResult>;
   printSingleTtpReservation: (
     reservation: CashierReservation,
+    forceFallback?: boolean
+  ) => Promise<PrintExecutionResult>;
+  printSingleKptCoupon: (
+    coupon: ReservationPickupCoupon,
     forceFallback?: boolean
   ) => Promise<PrintExecutionResult>;
   printTestThermal: (forceFallback?: boolean) => Promise<PrintExecutionResult>;
@@ -127,17 +135,20 @@ export const PrinterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (params: {
       order: ServiceOrder | null;
       reservations?: readonly CashierReservation[];
+      coupons?: readonly ReservationPickupCoupon[];
       forceFallback?: boolean;
     }) => {
       const currentPrefs = loadPrinterPreferences();
       const slips = buildPrimaryOrderSlips({
         order: params.order,
         reservations: params.reservations,
+        coupons: params.coupons,
         options: { paperWidth: currentPrefs.paperWidth, qrMode: currentPrefs.qrMode },
       });
       const fallbackHtml = buildPrimaryOrderFallbackHtml({
         order: params.order,
         reservations: params.reservations,
+        coupons: params.coupons,
         paperWidth: currentPrefs.paperWidth,
       });
       return runPrint(() =>
@@ -229,6 +240,29 @@ export const PrinterProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [runPrint]
   );
 
+  const printSingleKptCoupon = useCallback(
+    async (coupon: ReservationPickupCoupon, forceFallback = false) => {
+      const currentPrefs = loadPrinterPreferences();
+      const slip = buildKptCouponSlip(coupon, {
+        paperWidth: currentPrefs.paperWidth,
+        qrMode: currentPrefs.qrMode,
+      });
+      const fallbackHtml = buildSingleSlipFallbackHtml(
+        buildKptSlipHtmlSection(coupon),
+        currentPrefs.paperWidth
+      );
+      return runPrint(() =>
+        executeThermalPrintWithFallback({
+          slips: [slip],
+          fallbackHtml,
+          forceFallback,
+          preferencesOverride: currentPrefs,
+        })
+      );
+    },
+    [runPrint]
+  );
+
   const printTestThermal = useCallback(
     async (forceFallback = false) => {
       const currentPrefs = loadPrinterPreferences();
@@ -265,6 +299,7 @@ export const PrinterProvider: React.FC<{ children: React.ReactNode }> = ({ child
         printSinglePkpTicket,
         printMainStoreSlip,
         printSingleTtpReservation,
+        printSingleKptCoupon,
         printTestThermal,
       }}
     >

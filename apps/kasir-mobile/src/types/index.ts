@@ -3,6 +3,13 @@ import type {
   ConfirmServiceOrderRequest,
   CreateServiceOrderItemInput,
   CreateServiceOrderRequest,
+  IssueReservationPickupCouponRequest,
+  CancelReservationPickupCouponRequest,
+  ReservationPickupCoupon,
+  ReservationPickupCouponItem,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  ReservationPickupCouponStatus,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderFulfillmentMode,
@@ -45,6 +52,13 @@ export type {
   StockTransferStatus,
   StockTransferListFilters,
   StockTransferListResponse,
+  ReservationPickupCoupon,
+  ReservationPickupCouponItem,
+  ReservationPickupCouponStatus,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  IssueReservationPickupCouponRequest,
+  CancelReservationPickupCouponRequest,
 };
 
 export interface AuthUser {
@@ -188,6 +202,8 @@ export interface CashierReservationItem {
   qty_picked_up_base: number;
   remaining_base: number;
   qty_remaining_base?: number;
+  qty_active_coupons_base?: number;
+  available_for_coupon_base?: number;
 }
 
 export interface CashierReservationPickup {
@@ -215,6 +231,7 @@ export interface CashierReservation {
   site_id?: string | null;
   site_code?: string | null;
   site_name?: string | null;
+  site_type?: StorageSiteType | null;
   customer_name: string;
   customer_phone?: string | null;
   customer_address?: string | null;
@@ -233,7 +250,10 @@ export interface CashierReservation {
   total_items_count?: number;
   total_reserved_base?: number;
   total_picked_up_base?: number;
+  active_coupons_count?: number;
+  total_active_coupons_base?: number;
   items?: CashierReservationItem[];
+  coupons?: ReservationPickupCoupon[] | null;
   pickups?: CashierReservationPickup[];
 }
 

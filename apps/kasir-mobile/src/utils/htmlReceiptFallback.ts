@@ -2,10 +2,12 @@ import { formatQty } from '@sahabat/shared/format';
 import type { ThermalPaperWidth } from '../storage/printerPreferences';
 import type {
   CashierReservation,
+  ReservationPickupCoupon,
   ServiceOrder,
   ServiceOrderItem,
   WarehousePickupTicket,
 } from '../types';
+import { buildKptCouponQrPayload } from './kasirOrder';
 import { qrPayloadToSvgMarkup } from './qrMatrix';
 
 export function escapeHtml(value: unknown): string {
@@ -223,12 +225,62 @@ export function buildTtpSlipHtmlSection(reservation: CashierReservation): string
   </section>`;
 }
 
+export function buildKptSlipHtmlSection(coupon: ReservationPickupCoupon): string {
+  const warehouseName = (coupon.site_name || coupon.site_code || 'GUDANG').toUpperCase();
+  const qrPayload = buildKptCouponQrPayload(coupon.coupon_code);
+  const qrSvg = qrPayloadToSvgMarkup(qrPayload, 130);
+  const itemsHtml = (coupon.items || [])
+    .map((it) => {
+      const baseLabel = it.base_unit_name || it.unit_name;
+      return `
+      <div class="item-row">
+        <div class="item-name">${escapeHtml(it.product_name || 'Produk')} (${escapeHtml(it.variant_name || '-')})</div>
+        <div class="item-qty">${escapeHtml(formatQty(it.qty_coupon_base))} ${escapeHtml(baseLabel)}</div>
+      </div>`;
+    })
+    .join('');
+
+  return `<section class="slip">
+    <div class="center brand">UD SAHABAT</div>
+    <div class="center sub-brand">KUPON AMBIL TITIPAN GUDANG</div>
+    <div class="warehouse-box">
+      <div class="warehouse-label">Tujuan Gudang</div>
+      <div class="warehouse-name">${escapeHtml(warehouseName)}</div>
+    </div>
+    <div class="meta-line"><span class="bold">KUPON  :</span> ${escapeHtml(coupon.coupon_code)}</div>
+    ${coupon.reservation_code ? `<div class="meta-line"><span class="bold">REF TTP:</span> ${escapeHtml(coupon.reservation_code)}</div>` : ''}
+    ${coupon.customer_name ? `<div class="meta-line"><span class="bold">PELANGGAN:</span> ${escapeHtml(coupon.customer_name)}</div>` : ''}
+    <div class="meta-line"><span class="bold">PENERIMA:</span> ${escapeHtml(coupon.receiver_name)}</div>
+    ${coupon.vehicle_plate ? `<div class="meta-line"><span class="bold">PLAT   :</span> ${escapeHtml(coupon.vehicle_plate)}</div>` : ''}
+    ${coupon.issued_by_name ? `<div class="meta-line"><span class="bold">KASIR  :</span> ${escapeHtml(coupon.issued_by_name)}</div>` : ''}
+    <div class="divider"></div>
+    <div class="bold">BERLAKU S/D: ${escapeHtml(formatDateTime(coupon.expires_at))}</div>
+    <div class="divider"></div>
+    <div class="bold" style="margin-bottom:4px;">BARANG DIAMBIL:</div>
+    ${itemsHtml || '<div class="meta-line">(Lihat detail di aplikasi)</div>'}
+    ${coupon.notes ? `<div class="divider"></div><div class="meta-line">Catatan: ${escapeHtml(coupon.notes)}</div>` : ''}
+    <div class="divider"></div>
+    <div class="qr-wrap">
+      ${qrSvg}
+      <div class="qr-code-text">${escapeHtml(coupon.coupon_code)}</div>
+    </div>
+    <div class="hint">Scan QR kupon ini di Aplikasi Gudang saat muat barang.</div>
+  </section>`;
+}
+
 export function buildPrimaryOrderFallbackHtml(params: {
   order: ServiceOrder | null;
   reservations?: readonly CashierReservation[];
+  coupons?: readonly ReservationPickupCoupon[];
   paperWidth: ThermalPaperWidth;
 }): string {
-  const { order, reservations = [], paperWidth } = params;
+  const { order, reservations = [], coupons = [], paperWidth } = params;
+  if (!order && coupons.length > 0) {
+    return wrapReceiptHtmlDocument(
+      coupons.map((c) => buildKptSlipHtmlSection(c)),
+      paperWidth
+    );
+  }
   const isReservation =
     order?.fulfillment_mode === 'RESERVATION' || (!order && reservations.length > 0);
 

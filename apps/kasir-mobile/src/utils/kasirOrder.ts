@@ -1,5 +1,7 @@
 import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
 import type {
+  CashierReservation,
+  CashierReservationItem,
   CatalogVariantUnit,
   CreateServiceOrderItemInput,
   OrderCartLine,
@@ -137,4 +139,65 @@ export function isValidIsoDateInput(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
   const parsed = new Date(`${trimmed}T23:59:59`);
   return Number.isFinite(parsed.getTime());
+}
+
+export function buildKptCouponQrPayload(couponCode: string): string {
+  return `udsahabat://kpt/${String(couponCode || '').trim().toUpperCase()}`;
+}
+
+export function isWarehouseReservation(
+  reservation?: Pick<CashierReservation, 'site_type'> | null
+): boolean {
+  return reservation?.site_type === 'WAREHOUSE';
+}
+
+export function getItemAvailableForCouponBase(
+  item: Pick<
+    CashierReservationItem,
+    'remaining_base' | 'qty_active_coupons_base' | 'available_for_coupon_base'
+  >
+): number {
+  if (
+    typeof item.available_for_coupon_base === 'number' &&
+    Number.isFinite(item.available_for_coupon_base)
+  ) {
+    return Math.max(0, roundQty(item.available_for_coupon_base));
+  }
+  const remaining = Math.max(0, roundQty(Number(item.remaining_base ?? 0)));
+  const activeCoupons = Math.max(0, roundQty(Number(item.qty_active_coupons_base ?? 0)));
+  return Math.max(0, roundQty(remaining - activeCoupons));
+}
+
+export interface ReservationCouponAvailability {
+  totalRemainingBase: number;
+  totalActiveCouponsBase: number;
+  totalAvailableForCouponBase: number;
+  canIssueCoupon: boolean;
+}
+
+export function getReservationCouponAvailability(
+  reservation?: Pick<CashierReservation, 'items'> | null
+): ReservationCouponAvailability {
+  let totalRemainingBase = 0;
+  let totalActiveCouponsBase = 0;
+  let totalAvailableForCouponBase = 0;
+
+  for (const item of reservation?.items || []) {
+    totalRemainingBase = roundQty(
+      totalRemainingBase + Math.max(0, roundQty(Number(item.remaining_base ?? 0)))
+    );
+    totalActiveCouponsBase = roundQty(
+      totalActiveCouponsBase + Math.max(0, roundQty(Number(item.qty_active_coupons_base ?? 0)))
+    );
+    totalAvailableForCouponBase = roundQty(
+      totalAvailableForCouponBase + getItemAvailableForCouponBase(item)
+    );
+  }
+
+  return {
+    totalRemainingBase,
+    totalActiveCouponsBase,
+    totalAvailableForCouponBase,
+    canIssueCoupon: totalAvailableForCouponBase > 0,
+  };
 }

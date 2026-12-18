@@ -21,8 +21,19 @@ import { useAuth } from '../../src/context/AuthContext';
 import { usePrinter } from '../../src/context/PrinterContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { kasirApi } from '../../src/services/apiClient';
-import type { CashierReservation, ReservationStatus } from '../../src/types';
-import { addDaysIsoDate, isValidIsoDateInput } from '../../src/utils/kasirOrder';
+import type {
+  CashierReservation,
+  ReservationPickupCoupon,
+  ReservationPickupCouponStatus,
+  ReservationStatus,
+} from '../../src/types';
+import {
+  addDaysIsoDate,
+  getItemAvailableForCouponBase,
+  getReservationCouponAvailability,
+  isValidIsoDateInput,
+  isWarehouseReservation,
+} from '../../src/utils/kasirOrder';
 
 type StatusFilter = 'ACTIVE' | 'OVERDUE' | 'COMPLETED' | 'CANCELLED' | 'ALL';
 
@@ -37,6 +48,50 @@ function formatShortDate(iso?: string | null): string {
   } catch {
     return iso;
   }
+}
+
+function formatShortDateTime(iso?: string | null): string {
+  if (!iso) return '-';
+  try {
+    return new Date(iso).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function getCouponStatusMeta(status: ReservationPickupCouponStatus) {
+  if (status === 'COMPLETED') {
+    return { label: 'SELESAI MUAT', bg: '#dcfce7', text: '#166534' };
+  }
+  if (status === 'CANCELLED') {
+    return { label: 'DIBATALKAN', bg: '#fee2e2', text: '#b91c1c' };
+  }
+  if (status === 'EXPIRED') {
+    return { label: 'KADALUARSA', bg: '#f1f5f9', text: '#475569' };
+  }
+  return { label: 'MENUNGGU DIAMBIL', bg: '#fef3c7', text: '#92400e' };
+}
+
+function enrichCouponWithReservation(
+  coupon: ReservationPickupCoupon,
+  reservation?: CashierReservation | null
+): ReservationPickupCoupon {
+  if (!reservation) return coupon;
+  return {
+    ...coupon,
+    reservation_code: coupon.reservation_code || reservation.reservation_code,
+    customer_name: coupon.customer_name ?? reservation.customer_name,
+    customer_phone: coupon.customer_phone ?? reservation.customer_phone,
+    site_code: coupon.site_code || reservation.site_code || undefined,
+    site_name: coupon.site_name || reservation.site_name || undefined,
+    site_type: coupon.site_type || reservation.site_type || undefined,
+  };
 }
 
 function getReservationBadge(res: CashierReservation) {
@@ -63,7 +118,7 @@ export default function KasirReservationsScreen() {
   const isTwoCol = width >= 768;
   const queryClient = useQueryClient();
   const { can } = useAuth();
-  const { isPrinting, printSingleTtpReservation } = usePrinter();
+  const { preferences, isPrinting, printSingleTtpReservation } = usePrinter();
 
   const canRead = can('reservations:read');
   const canPickup = can('reservations:pickup');
@@ -89,6 +144,15 @@ export default function KasirReservationsScreen() {
 
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+
+  // Modal Pratinjau & Pembatalan Kupon Gudang (KPT-...)
+  const [couponPreviewState, setCouponPreviewState] = useState<{
+    visible: boolean;
+    coupon: ReservationPickupCoupon | null;
+    autoPrint: boolean;
+  }>({ visible: false, coupon: null, autoPrint: false });
+  const [cancelCouponTarget, setCancelCouponTarget] = useState<ReservationPickupCoupon | null>(null);
+  const [cancelCouponReason, setCancelCouponReason] = useState('');
 
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -249,15 +313,95 @@ export default function KasirReservationsScreen() {
     },
   });
 
+  const issueCouponMutation = useMutation({
+    mutationFn: () => {
+      if (!detailData) throw new Error('Reservasi belum dipilih.');
+      if (!receiverName.trim()) {
+        throw new Error('Nama penerima / sopir wajib diisi.');
+      }
+      const couponItems: Array<{ item_id: string; qty_coupon_base: number }> = [];
+      for (const it of detailData.items || []) {
+        const qty = Math.max(0, roundQty(parseDecimal(pickupQtyByItem[it.id], 0)));
+        if (qty <= 0) continue;
+        const maxAvail = getItemAvailableForCouponBase(it);
+        if (qty > maxAvail) {
+          throw new Error(
+            `Jumlah kupon ${it.product_name} (${qty}) melebihi sisa saldo bebas (${maxAvail}).`
+          );
+        }
+        couponItems.push({ item_id: it.id, qty_coupon_base: qty });
+      }
+
+      if (couponItems.length === 0) {
+        throw new Error('Isi minimal 1 jumlah barang untuk diterbitkan kupon.');
+      }
+
+      return kasirApi.issueReservationCoupon(detailData.id, {
+        receiver_name: receiverName.trim(),
+        vehicle_plate: vehiclePlate.trim() || null,
+        notes: pickupNotes.trim() || null,
+        items: couponItems,
+      });
+    },
+    onSuccess: async (createdCoupon) => {
+      setPickupModalOpen(false);
+      const enriched = enrichCouponWithReservation(createdCoupon, detailData);
+      setBanner({
+        type: 'success',
+        text: `Kupon pengambilan gudang ${enriched.coupon_code} berhasil diterbitkan.`,
+      });
+      setCouponPreviewState({
+        visible: true,
+        coupon: enriched,
+        autoPrint: preferences.autoPrintOnConfirm,
+      });
+      await invalidateAll();
+    },
+    onError: (err: any) => {
+      setBanner({
+        type: 'error',
+        text: err?.message || 'Gagal menerbitkan kupon pengambilan gudang.',
+      });
+    },
+  });
+
+  const cancelCouponMutation = useMutation({
+    mutationFn: () => {
+      if (!cancelCouponTarget) throw new Error('Kupon belum dipilih.');
+      return kasirApi.cancelReservationCoupon(
+        cancelCouponTarget.id,
+        cancelCouponReason.trim() || undefined
+      );
+    },
+    onSuccess: async (cancelled) => {
+      setCancelCouponTarget(null);
+      setCancelCouponReason('');
+      setBanner({
+        type: 'success',
+        text: `Kupon ${cancelled.coupon_code} dibatalkan dan saldo dikembalikan ke reservasi.`,
+      });
+      await invalidateAll();
+    },
+    onError: (err: any) => {
+      setBanner({
+        type: 'error',
+        text: err?.message || 'Gagal membatalkan kupon pengambilan.',
+      });
+    },
+  });
+
   const openPickupModal = () => {
     if (!detailData) return;
+    const warehouseMode = isWarehouseReservation(detailData);
     setReceiverName(detailData.customer_name || '');
     setVehiclePlate('');
     setPickupNotes('');
     const initialQty: Record<string, string> = {};
     for (const it of detailData.items || []) {
-      const remaining = Math.max(0, roundQty(Number(it.remaining_base ?? 0)));
-      initialQty[it.id] = remaining > 0 ? String(remaining) : '0';
+      const available = warehouseMode
+        ? getItemAvailableForCouponBase(it)
+        : Math.max(0, roundQty(Number(it.remaining_base ?? 0)));
+      initialQty[it.id] = available > 0 ? String(available) : '0';
     }
     setPickupQtyByItem(initialQty);
     setPickupModalOpen(true);
@@ -288,7 +432,9 @@ export default function KasirReservationsScreen() {
 
         <View style={styles.metaRow}>
           <Text style={styles.metaText}>
-            {item.site_name || 'Lokasi'} • {item.total_items_count ?? item.items?.length ?? 0} item
+            {item.site_name || 'Lokasi'}
+            {item.site_type === 'WAREHOUSE' ? ' (Gudang)' : item.site_type === 'MAIN_STORE' ? ' (Toko Utama)' : ''}{' '}
+            • {item.total_items_count ?? item.items?.length ?? 0} item
           </Text>
           <Text style={styles.metaText}>Batas: {formatShortDate(item.pickup_deadline)}</Text>
         </View>
@@ -298,6 +444,12 @@ export default function KasirReservationsScreen() {
 
   const isActionable =
     detailData && (detailData.status === 'PENDING' || detailData.status === 'PARTIAL');
+  const isWarehouseSite = isWarehouseReservation(detailData);
+  const couponAvailability = useMemo(
+    () => getReservationCouponAvailability(detailData),
+    [detailData]
+  );
+  const detailCoupons = detailData?.coupons || [];
 
   return (
     <View style={[styles.container, !isTwoCol && { flexDirection: 'column' }]}>
@@ -485,6 +637,11 @@ export default function KasirReservationsScreen() {
                 ) : null}
                 <Text style={styles.detailMeta}>
                   Lokasi Titip: <Text style={styles.bold}>{detailData.site_name || '-'}</Text>
+                  {detailData.site_type === 'WAREHOUSE'
+                    ? ' (Gudang • Kupon KPT)'
+                    : detailData.site_type === 'MAIN_STORE'
+                      ? ' (Toko Utama • Langsung)'
+                      : ''}
                   {detailData.invoice_no ? ` • Ref Nota: ${detailData.invoice_no}` : ''}
                 </Text>
                 <Text style={styles.detailMeta}>
@@ -501,6 +658,11 @@ export default function KasirReservationsScreen() {
 
               {(detailData.items || []).map((item) => {
                 const remaining = Math.max(0, roundQty(Number(item.remaining_base ?? 0)));
+                const activeCouponQty = Math.max(
+                  0,
+                  roundQty(Number(item.qty_active_coupons_base ?? 0))
+                );
+                const availCoupon = getItemAvailableForCouponBase(item);
                 const baseLabel = item.base_unit_name || item.unit_name;
                 return (
                   <View key={item.id} style={styles.lineCard}>
@@ -512,6 +674,12 @@ export default function KasirReservationsScreen() {
                         Dipesan: {formatQty(item.qty_ordered_unit)} {item.unit_name} (
                         {formatQty(item.qty_reserved_base)} {baseLabel})
                       </Text>
+                      {isWarehouseSite && activeCouponQty > 0 ? (
+                        <Text style={styles.lineLockedMeta}>
+                          Terkunci Kupon Aktif: {formatQty(activeCouponQty)} {baseLabel} • Siap Kupon:{' '}
+                          {formatQty(availCoupon)} {baseLabel}
+                        </Text>
+                      ) : null}
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text
@@ -529,6 +697,102 @@ export default function KasirReservationsScreen() {
                   </View>
                 );
               })}
+
+              {isWarehouseSite || detailCoupons.length > 0 ? (
+                <>
+                  <Text style={styles.sectionTitle}>
+                    Kupon Pengambilan Gudang ({detailCoupons.length})
+                  </Text>
+                  {detailCoupons.length === 0 ? (
+                    <View style={styles.pickupHistoryCard}>
+                      <Text style={styles.lineMeta}>
+                        Belum ada kupon KPT-... diterbitkan untuk reservasi ini.
+                      </Text>
+                    </View>
+                  ) : (
+                    detailCoupons.map((coupon) => {
+                      const cBadge = getCouponStatusMeta(coupon.status);
+                      const enriched = enrichCouponWithReservation(coupon, detailData);
+                      return (
+                        <View key={coupon.id} style={styles.couponCard}>
+                          <View style={styles.cardTop}>
+                            <View style={styles.couponCodePill}>
+                              <Text style={styles.couponCodeText}>{coupon.coupon_code}</Text>
+                            </View>
+                            <View style={[styles.badge, { backgroundColor: cBadge.bg }]}>
+                              <Text style={[styles.badgeText, { color: cBadge.text }]}>
+                                {cBadge.label}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <Text style={styles.lineTitle}>
+                            Penerima: {coupon.receiver_name}
+                            {coupon.vehicle_plate ? ` (${coupon.vehicle_plate})` : ''}
+                          </Text>
+                          <Text style={styles.lineMeta}>
+                            Berlaku s/d: {formatShortDateTime(coupon.expires_at)}
+                            {coupon.issued_by_name ? ` • Kasir: ${coupon.issued_by_name}` : ''}
+                          </Text>
+                          {coupon.status === 'COMPLETED' && coupon.picked_up_at ? (
+                            <Text style={styles.lineMeta}>
+                              Dimuat: {formatShortDateTime(coupon.picked_up_at)}
+                              {coupon.handed_by_name ? ` • Gudang: ${coupon.handed_by_name}` : ''}
+                            </Text>
+                          ) : null}
+                          {coupon.status === 'CANCELLED' && coupon.cancel_reason ? (
+                            <Text style={styles.lineMeta}>Alasan Batal: {coupon.cancel_reason}</Text>
+                          ) : null}
+
+                          {(coupon.items || []).map((ci) => {
+                            const baseLabel = ci.base_unit_name || ci.unit_name;
+                            return (
+                              <Text key={ci.id} style={styles.couponItemText}>
+                                • {ci.product_name || 'Produk'} ({ci.variant_name || '-'}):{' '}
+                                {formatQty(ci.qty_coupon_base)} {baseLabel}
+                                {ci.qty_actual_loaded_base !== null &&
+                                ci.qty_actual_loaded_base !== undefined
+                                  ? ` (Aktual muat: ${formatQty(ci.qty_actual_loaded_base)} ${baseLabel})`
+                                  : ''}
+                              </Text>
+                            );
+                          })}
+
+                          <View style={styles.couponActionRow}>
+                            <Pressable
+                              onPress={() =>
+                                setCouponPreviewState({
+                                  visible: true,
+                                  coupon: enriched,
+                                  autoPrint: false,
+                                })
+                              }
+                              style={styles.couponPreviewBtn}
+                            >
+                              <Ionicons name="qr-code-outline" size={14} color="#0f172a" />
+                              <Text style={styles.couponPreviewBtnText}>
+                                Pratinjau / Cetak Ulang Kupon
+                              </Text>
+                            </Pressable>
+
+                            {coupon.status === 'PENDING_PICKUP' && (canPickup || canCancel) ? (
+                              <Pressable
+                                onPress={() => {
+                                  setCancelCouponReason('');
+                                  setCancelCouponTarget(enriched);
+                                }}
+                                style={styles.couponCancelBtn}
+                              >
+                                <Text style={styles.couponCancelBtnText}>Batalkan Kupon</Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </>
+              ) : null}
 
               {detailData.pickups && detailData.pickups.length > 0 ? (
                 <>
@@ -607,18 +871,44 @@ export default function KasirReservationsScreen() {
                     <Text style={styles.extendBtnText}>Perpanjang</Text>
                   </Pressable>
 
-                  <Pressable onPress={openPickupModal} style={styles.pickupBtn}>
-                    <Ionicons name="checkmark-circle-outline" size={17} color="#ffffff" />
-                    <Text style={styles.pickupBtnText}>Serahkan Barang</Text>
-                  </Pressable>
+                  {isWarehouseSite ? (
+                    <Pressable
+                      disabled={!couponAvailability.canIssueCoupon}
+                      onPress={openPickupModal}
+                      style={[
+                        styles.issueCouponBtn,
+                        !couponAvailability.canIssueCoupon && styles.btnDisabled,
+                      ]}
+                    >
+                      <Ionicons name="ticket-outline" size={17} color="#ffffff" />
+                      <Text style={styles.pickupBtnText}>
+                        Terbitkan Kupon Gudang (KPT-...)
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable onPress={openPickupModal} style={styles.pickupBtn}>
+                      <Ionicons name="checkmark-circle-outline" size={17} color="#ffffff" />
+                      <Text style={styles.pickupBtnText}>Serahkan Barang</Text>
+                    </Pressable>
+                  )}
                 </>
               ) : null}
             </View>
+            {isActionable && canPickup && isWarehouseSite && !couponAvailability.canIssueCoupon ? (
+              <View style={styles.couponLockedNotice}>
+                <Ionicons name="lock-closed-outline" size={14} color="#92400e" />
+                <Text style={styles.couponLockedNoticeText}>
+                  Seluruh sisa saldo ({formatQty(couponAvailability.totalRemainingBase)}) sedang
+                  terkunci kupon aktif. Tebus di Gudang atau batalkan kupon PENDING_PICKUP terlebih
+                  dahulu.
+                </Text>
+              </View>
+            ) : null}
           </>
         )}
       </View>
 
-      {/* Modal Serah-Terima Barang */}
+      {/* Modal Serah-Terima Barang (Toko Utama) / Terbit Kupon Gudang (KPT-...) */}
       <Modal
         visible={pickupModalOpen}
         transparent
@@ -629,7 +919,9 @@ export default function KasirReservationsScreen() {
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                Serah-Terima {detailData?.reservation_code}
+                {isWarehouseSite
+                  ? `Terbitkan Kupon Gudang (${detailData?.reservation_code})`
+                  : `Serah-Terima ${detailData?.reservation_code}`}
               </Text>
               <Pressable onPress={() => setPickupModalOpen(false)} style={styles.modalCloseBtn}>
                 <Ionicons name="close" size={20} color="#0f172a" />
@@ -637,6 +929,16 @@ export default function KasirReservationsScreen() {
             </View>
 
             <ScrollView contentContainerStyle={styles.modalBody}>
+              {isWarehouseSite ? (
+                <View style={styles.warehouseModalInfo}>
+                  <Text style={styles.warehouseModalInfoText}>
+                    Lokasi Gudang ({detailData?.site_name || 'Gudang'}): Stok fisik Gudang tidak
+                    dipotong di Kasir, melainkan dikunci lewat kupon KPT-... untuk discan Staf
+                    Gudang.
+                  </Text>
+                </View>
+              ) : null}
+
               <Text style={styles.fieldLabel}>Nama Penerima *</Text>
               <TextInput
                 value={receiverName}
@@ -655,10 +957,16 @@ export default function KasirReservationsScreen() {
                 style={styles.inputField}
               />
 
-              <Text style={styles.fieldLabel}>Jumlah Diambil (Satuan Dasar)</Text>
+              <Text style={styles.fieldLabel}>
+                {isWarehouseSite
+                  ? 'Jumlah Kupon (Satuan Dasar)'
+                  : 'Jumlah Diambil (Satuan Dasar)'}
+              </Text>
               {(detailData?.items || []).map((it) => {
-                const remaining = Math.max(0, roundQty(Number(it.remaining_base ?? 0)));
-                if (remaining <= 0) return null;
+                const maxQty = isWarehouseSite
+                  ? getItemAvailableForCouponBase(it)
+                  : Math.max(0, roundQty(Number(it.remaining_base ?? 0)));
+                if (maxQty <= 0) return null;
                 return (
                   <View key={it.id} style={styles.pickupItemRow}>
                     <View style={{ flex: 1 }}>
@@ -666,7 +974,8 @@ export default function KasirReservationsScreen() {
                         {it.product_name} ({it.variant_name})
                       </Text>
                       <Text style={styles.lineMeta}>
-                        Sisa: {formatQty(remaining)} {it.base_unit_name || it.unit_name}
+                        {isWarehouseSite ? 'Saldo bebas kupon' : 'Sisa'}: {formatQty(maxQty)}{' '}
+                        {it.base_unit_name || it.unit_name}
                       </Text>
                     </View>
                     <TextInput
@@ -681,7 +990,9 @@ export default function KasirReservationsScreen() {
                 );
               })}
 
-              <Text style={styles.fieldLabel}>Catatan Pengambilan</Text>
+              <Text style={styles.fieldLabel}>
+                {isWarehouseSite ? 'Catatan Kupon' : 'Catatan Pengambilan'}
+              </Text>
               <TextInput
                 value={pickupNotes}
                 onChangeText={setPickupNotes}
@@ -699,14 +1010,20 @@ export default function KasirReservationsScreen() {
                 <Text style={styles.cancelActionText}>Batal</Text>
               </Pressable>
               <Pressable
-                disabled={pickupMutation.isPending}
-                onPress={() => pickupMutation.mutate()}
-                style={styles.pickupBtn}
+                disabled={
+                  isWarehouseSite ? issueCouponMutation.isPending : pickupMutation.isPending
+                }
+                onPress={() =>
+                  isWarehouseSite ? issueCouponMutation.mutate() : pickupMutation.mutate()
+                }
+                style={isWarehouseSite ? styles.issueCouponBtn : styles.pickupBtn}
               >
-                {pickupMutation.isPending ? (
+                {(isWarehouseSite ? issueCouponMutation.isPending : pickupMutation.isPending) ? (
                   <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
-                  <Text style={styles.pickupBtnText}>Simpan Pengambilan</Text>
+                  <Text style={styles.pickupBtnText}>
+                    {isWarehouseSite ? 'Terbitkan Kupon KPT' : 'Simpan Pengambilan'}
+                  </Text>
                 )}
               </Pressable>
             </View>
@@ -827,11 +1144,76 @@ export default function KasirReservationsScreen() {
         </View>
       </Modal>
 
+      {/* Modal Batalkan Kupon Gudang (KPT-...) */}
+      <Modal
+        visible={Boolean(cancelCouponTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelCouponTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                Batalkan Kupon {cancelCouponTarget?.coupon_code}
+              </Text>
+              <Pressable
+                onPress={() => setCancelCouponTarget(null)}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={20} color="#0f172a" />
+              </Pressable>
+            </View>
+            <View style={styles.modalBody}>
+              <Text style={styles.lineMeta}>
+                Saldo barang yang terkunci kupon ini akan dikembalikan ke sisa reservasi{' '}
+                {cancelCouponTarget?.reservation_code || detailData?.reservation_code}.
+              </Text>
+              <Text style={styles.fieldLabel}>Alasan Pembatalan (Opsional)</Text>
+              <TextInput
+                value={cancelCouponReason}
+                onChangeText={setCancelCouponReason}
+                placeholder="Kosongkan untuk alasan default sistem"
+                placeholderTextColor="#94a3b8"
+                style={styles.inputField}
+              />
+            </View>
+            <View style={styles.modalFooter}>
+              <Pressable
+                onPress={() => setCancelCouponTarget(null)}
+                style={styles.previewBtn}
+              >
+                <Text style={styles.previewBtnText}>Kembali</Text>
+              </Pressable>
+              <Pressable
+                disabled={cancelCouponMutation.isPending}
+                onPress={() => cancelCouponMutation.mutate()}
+                style={styles.cancelConfirmBtn}
+              >
+                {cancelCouponMutation.isPending ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={styles.pickupBtnText}>Konfirmasi Batalkan Kupon</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <OrderReceiptPreviewModal
         visible={receiptPreviewOpen}
         order={null}
         reservations={detailData ? [detailData] : []}
         onClose={() => setReceiptPreviewOpen(false)}
+      />
+
+      <OrderReceiptPreviewModal
+        visible={couponPreviewState.visible}
+        order={null}
+        coupons={couponPreviewState.coupon ? [couponPreviewState.coupon] : []}
+        autoPrintOnOpen={couponPreviewState.autoPrint}
+        onClose={() => setCouponPreviewState({ visible: false, coupon: null, autoPrint: false })}
       />
     </View>
   );
@@ -961,6 +1343,74 @@ const styles = StyleSheet.create({
   lineMeta: { fontSize: 12, color: '#64748b', marginTop: 2 },
   lineRemaining: { fontSize: 14, fontWeight: '800', color: '#1d4ed8' },
   linePicked: { fontSize: 11, color: '#475569' },
+  lineLockedMeta: { fontSize: 11, fontWeight: '700', color: '#b45309', marginTop: 3 },
+  couponCard: {
+    backgroundColor: '#fffbeb',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    padding: 11,
+    gap: 5,
+  },
+  couponCodePill: {
+    backgroundColor: '#0f172a',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  couponCodeText: { color: '#ffffff', fontSize: 12, fontWeight: '900' },
+  couponItemText: { fontSize: 12, color: '#334155', fontWeight: '600' },
+  couponActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  couponPreviewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  couponPreviewBtnText: { fontSize: 12, fontWeight: '700', color: '#0f172a' },
+  couponCancelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#fee2e2',
+    justifyContent: 'center',
+  },
+  couponCancelBtnText: { fontSize: 12, fontWeight: '700', color: '#b91c1c' },
+  issueCouponBtn: {
+    height: 42,
+    paddingHorizontal: 15,
+    borderRadius: 10,
+    backgroundColor: '#b45309',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    justifyContent: 'center',
+  },
+  btnDisabled: { opacity: 0.45 },
+  couponLockedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: '#fef3c7',
+    borderTopWidth: 1,
+    borderTopColor: '#fde68a',
+  },
+  couponLockedNoticeText: { flex: 1, fontSize: 11, fontWeight: '700', color: '#92400e' },
+  warehouseModalInfo: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 8,
+    padding: 9,
+  },
+  warehouseModalInfoText: { fontSize: 12, color: '#92400e', lineHeight: 17 },
   pickupHistoryCard: {
     backgroundColor: '#f8fafc',
     borderRadius: 10,

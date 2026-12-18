@@ -7,11 +7,15 @@ import type {
   CatalogProduct,
   ConfirmServiceOrderRequest,
   CreateServiceOrderRequest,
+  IssueReservationPickupCouponRequest,
   PickupReservationInput,
   ProductListFilters,
   ReservationAlertStats,
   ReservationListFilters,
   ReservationListPayload,
+  ReservationPickupCoupon,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderListFilters,
@@ -466,6 +470,49 @@ export const kasirApi = {
       method: 'POST',
       body: JSON.stringify({ cancel_reason: cancelReason }),
     }),
+
+  // Reservation Pickup Coupons (KPT-...)
+  issueReservationCoupon: (
+    reservationId: string,
+    payload: IssueReservationPickupCouponRequest
+  ) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservations/${encodeURIComponent(reservationId.trim())}/coupons`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelReservationCoupon: (couponId: string, cancelReason?: string) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(couponId.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          cancelReason?.trim() ? { cancel_reason: cancelReason.trim() } : {}
+        ),
+      }
+    ),
+
+  getReservationCouponById: (couponId: string) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(couponId.trim())}`
+    ),
+
+  listReservationCoupons: (filters?: ReservationPickupCouponListFilters) => {
+    const qs = new URLSearchParams();
+    if (filters?.status) qs.set('status', filters.status);
+    if (filters?.siteId) qs.set('siteId', filters.siteId);
+    if (filters?.reservationId) qs.set('reservationId', filters.reservationId);
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.page !== undefined) qs.set('page', String(filters.page));
+    if (filters?.limit !== undefined) qs.set('limit', String(filters.limit));
+    const qStr = qs.toString();
+    return fetchRawEnvelope<ReservationPickupCouponListResponse>(
+      `/reservation-coupons${qStr ? `?${qStr}` : ''}`
+    );
+  },
 
   // Stock Transfers (Transfer Masuk Toko Utama)
   listStockTransfers: (filters?: StockTransferListFilters) => {

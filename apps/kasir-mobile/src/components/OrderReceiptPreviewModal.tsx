@@ -12,14 +12,23 @@ import { Ionicons } from '@expo/vector-icons';
 import { formatQty, formatRupiah } from '@sahabat/shared/format';
 import { usePrinter } from '../context/PrinterContext';
 import type { PrintExecutionResult } from '../services/thermalPrinterService';
-import type { CashierReservation, ServiceOrder, StorageSite } from '../types';
-import { buildPickupReceiptBreakdown } from '../utils/kasirOrder';
+import type {
+  CashierReservation,
+  ReservationPickupCoupon,
+  ServiceOrder,
+  StorageSite,
+} from '../types';
+import {
+  buildKptCouponQrPayload,
+  buildPickupReceiptBreakdown,
+} from '../utils/kasirOrder';
 import { QrCodeBox } from './QrCodeBox';
 
 interface OrderReceiptPreviewModalProps {
   visible: boolean;
   order: ServiceOrder | null;
   reservations?: CashierReservation[];
+  coupons?: ReservationPickupCoupon[];
   sites?: StorageSite[];
   autoPrintOnOpen?: boolean;
   onClose: () => void;
@@ -44,6 +53,7 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
   visible,
   order,
   reservations = [],
+  coupons = [],
   sites = [],
   autoPrintOnOpen = false,
   onClose,
@@ -56,6 +66,7 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
     printSinglePkpTicket,
     printMainStoreSlip,
     printSingleTtpReservation,
+    printSingleKptCoupon,
   } = usePrinter();
 
   const [printFeedback, setPrintFeedback] = useState<{
@@ -69,13 +80,16 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
     [order, sites]
   );
 
+  const isCouponMode = !order && reservations.length === 0 && coupons.length > 0;
   const isReservationMode =
-    order?.fulfillment_mode === 'RESERVATION' || (!order && reservations.length > 0);
+    !isCouponMode && (order?.fulfillment_mode === 'RESERVATION' || (!order && reservations.length > 0));
   const refs = order?.reservation_refs || [];
 
-  const primarySlipCount = isReservationMode
-    ? reservations.length
-    : breakdown?.warehouseTickets.length ?? 0;
+  const primarySlipCount = isCouponMode
+    ? coupons.length
+    : isReservationMode
+      ? reservations.length
+      : breakdown?.warehouseTickets.length ?? 0;
 
   const applyPrintFeedback = useCallback((res: PrintExecutionResult) => {
     if (!res.ok) {
@@ -105,11 +119,12 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
       const res = await printPrimaryOrder({
         order,
         reservations,
+        coupons,
         forceFallback,
       });
       applyPrintFeedback(res);
     },
-    [applyPrintFeedback, order, printPrimaryOrder, reservations]
+    [applyPrintFeedback, coupons, order, printPrimaryOrder, reservations]
   );
 
   // Reset feedback & jalankan auto-print 1x jika diaktifkan saat konfirmasi nota
@@ -126,7 +141,7 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
     }
   }, [visible, autoPrintOnOpen, primarySlipCount, handlePrintAllPrimary]);
 
-  if (!order && reservations.length === 0) return null;
+  if (!order && reservations.length === 0 && coupons.length === 0) return null;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -137,25 +152,45 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
             <View
               style={[
                 styles.iconCircle,
-                isReservationMode ? { backgroundColor: '#dbeafe' } : { backgroundColor: '#dcfce7' },
+                isCouponMode
+                  ? { backgroundColor: '#fef3c7' }
+                  : isReservationMode
+                    ? { backgroundColor: '#dbeafe' }
+                    : { backgroundColor: '#dcfce7' },
               ]}
             >
               <Ionicons
-                name={isReservationMode ? 'bookmark' : 'checkmark-done'}
+                name={
+                  isCouponMode
+                    ? 'ticket'
+                    : isReservationMode
+                      ? 'bookmark'
+                      : 'checkmark-done'
+                }
                 size={22}
-                color={isReservationMode ? '#1d4ed8' : '#15803d'}
+                color={
+                  isCouponMode
+                    ? '#b45309'
+                    : isReservationMode
+                      ? '#1d4ed8'
+                      : '#15803d'
+                }
               />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>
-                {isReservationMode
-                  ? 'Pratinjau & Cetak Struk Titipan (TTP)'
-                  : 'Pratinjau & Cetak Struk Ambil (PKP)'}
+                {isCouponMode
+                  ? 'Pratinjau & Cetak Kupon Titipan Gudang (KPT)'
+                  : isReservationMode
+                    ? 'Pratinjau & Cetak Struk Titipan (TTP)'
+                    : 'Pratinjau & Cetak Struk Ambil (PKP)'}
               </Text>
               <Text style={styles.subtitle}>
-                {order
-                  ? `Nota ${order.queue_code} • ${order.customer_name || 'Pelanggan Umum'}${order.customer_phone ? ` (${order.customer_phone})` : ''}`
-                  : `Tiket Reservasi ${reservations[0]?.reservation_code || ''}`}
+                {isCouponMode
+                  ? `Kupon ${coupons[0]?.coupon_code || ''}${coupons[0]?.reservation_code ? ` • Ref ${coupons[0].reservation_code}` : ''}`
+                  : order
+                    ? `Nota ${order.queue_code} • ${order.customer_name || 'Pelanggan Umum'}${order.customer_phone ? ` (${order.customer_phone})` : ''}`
+                    : `Tiket Reservasi ${reservations[0]?.reservation_code || ''}`}
               </Text>
             </View>
 
@@ -426,6 +461,104 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
                     ))}
               </View>
             ) : null}
+
+            {/* Mode KUPON GUDANG (KPT-...) */}
+            {isCouponMode ? (
+              <View style={styles.resSection}>
+                {coupons.map((coupon) => {
+                  const qrPayload = buildKptCouponQrPayload(coupon.coupon_code);
+                  const statusLabel =
+                    coupon.status === 'PENDING_PICKUP'
+                      ? 'MENUNGGU DIAMBIL'
+                      : coupon.status === 'COMPLETED'
+                        ? 'SELESAI MUAT'
+                        : coupon.status === 'EXPIRED'
+                          ? 'KADALUARSA'
+                          : 'DIBATALKAN';
+                  return (
+                    <View key={coupon.id} style={styles.pkpTicketCard}>
+                      <View style={styles.pkpTopRow}>
+                        <View style={styles.pkpCodePill}>
+                          <Text style={styles.pkpCodeText}>{coupon.coupon_code}</Text>
+                        </View>
+                        <View style={styles.pkpSiteBadge}>
+                          <Text style={styles.pkpSiteText}>
+                            {(coupon.site_name || coupon.site_code || 'GUDANG').toUpperCase()}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.pkpSiteBadge,
+                            { backgroundColor: '#e2e8f0' },
+                          ]}
+                        >
+                          <Text style={[styles.pkpSiteText, { color: '#334155' }]}>
+                            {statusLabel}
+                          </Text>
+                        </View>
+                        <Pressable
+                          disabled={isPrinting}
+                          onPress={async () => {
+                            const res = await printSingleKptCoupon(coupon);
+                            applyPrintFeedback(res);
+                          }}
+                          style={styles.cardPrintBtn}
+                        >
+                          <Ionicons name="print-outline" size={14} color="#ffffff" />
+                          <Text style={styles.cardPrintBtnText}>Cetak Kupon Ini</Text>
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.pkpBodyRow}>
+                        <View style={{ flex: 1, gap: 4 }}>
+                          {coupon.reservation_code ? (
+                            <Text style={styles.metaText}>
+                              Ref Titipan: <Text style={styles.bold}>{coupon.reservation_code}</Text>
+                            </Text>
+                          ) : null}
+                          {coupon.customer_name ? (
+                            <Text style={styles.metaText}>
+                              Pelanggan: <Text style={styles.bold}>{coupon.customer_name}</Text>
+                              {coupon.customer_phone ? ` • ${coupon.customer_phone}` : ''}
+                            </Text>
+                          ) : null}
+                          <Text style={styles.metaText}>
+                            Penerima / Sopir: <Text style={styles.bold}>{coupon.receiver_name}</Text>
+                            {coupon.vehicle_plate ? ` (${coupon.vehicle_plate})` : ''}
+                          </Text>
+                          <Text style={styles.metaText}>
+                            Berlaku s/d:{' '}
+                            <Text style={styles.bold}>{formatDateTime(coupon.expires_at)}</Text>
+                          </Text>
+                          {coupon.notes ? (
+                            <Text style={styles.metaText}>Catatan: {coupon.notes}</Text>
+                          ) : null}
+                          <View style={styles.pkpItems}>
+                            {(coupon.items || []).map((ci) => {
+                              const baseLabel = ci.base_unit_name || ci.unit_name;
+                              return (
+                                <View key={ci.id} style={styles.paperRow}>
+                                  <Text style={styles.paperItemTitle}>
+                                    • {ci.product_name || 'Produk'} ({ci.variant_name || '-'})
+                                  </Text>
+                                  <Text style={styles.paperQty}>
+                                    {formatQty(ci.qty_coupon_base)} {baseLabel}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        </View>
+                        <View style={styles.qrColumn}>
+                          <QrCodeBox value={qrPayload} size={104} />
+                          <Text style={styles.qrCaption}>{qrPayload}</Text>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
           </ScrollView>
 
           <View style={styles.footer}>
@@ -456,9 +589,11 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
                   <>
                     <Ionicons name="print" size={17} color="#ffffff" />
                     <Text style={styles.printAllBtnText}>
-                      {isReservationMode
-                        ? `Cetak Struk TTP (${primarySlipCount})`
-                        : `Cetak Semua Struk PKP (${primarySlipCount})`}
+                      {isCouponMode
+                        ? `Cetak Kupon KPT (${primarySlipCount})`
+                        : isReservationMode
+                          ? `Cetak Struk TTP (${primarySlipCount})`
+                          : `Cetak Semua Struk PKP (${primarySlipCount})`}
                     </Text>
                   </>
                 )}
