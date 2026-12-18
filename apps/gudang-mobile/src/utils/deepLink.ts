@@ -4,6 +4,7 @@
  * Contoh:
  * - udsahabat://v/<variant_uuid> -> { type: 'variant', id: '<variant_uuid>', route: '/v/<variant_uuid>' }
  * - udsahabat://r/TTP-20261128-ABCD -> { type: 'reservation', code: 'TTP-20261128-ABCD', route: '/r/TTP-20261128-ABCD' }
+ * - udsahabat://kpt/KPT-20261128-0001 -> { type: 'reservation_coupon', code: 'KPT-20261128-0001', route: '/kpt/KPT-20261128-0001' }
  * - udsahabat://p/PKP-20261128-0001 -> { type: 'pickup_ticket', code: 'PKP-20261128-0001', route: '/p/PKP-20261128-0001' }
  * - udsahabat://l/RAK-PIPA-B1 -> { type: 'location', code: 'RAK-PIPA-B1', route: '/locations/RAK-PIPA-B1' }
  */
@@ -11,6 +12,7 @@
 export type ParsedWarehouseLink =
   | { type: 'variant'; id: string; route: `/v/${string}` }
   | { type: 'reservation'; code: string; route: `/r/${string}` }
+  | { type: 'reservation_coupon'; code: string; route: `/kpt/${string}` }
   | { type: 'pickup_ticket'; code: string; route: `/p/${string}` }
   | { type: 'location'; code: string; route: `/locations/${string}` }
   | null;
@@ -55,6 +57,15 @@ export function parseWarehouseDeepLink(rawInput: string | null | undefined): Par
         };
       }
 
+      if ((host === 'kpt' || host === 'coupon') && pathSegments[0]) {
+        const code = pathSegments[0].toUpperCase();
+        return {
+          type: 'reservation_coupon',
+          code,
+          route: `/kpt/${encodeURIComponent(code)}` as `/kpt/${string}`,
+        };
+      }
+
       if ((host === 'p' || host === 'pickup' || host === 'pkp') && pathSegments[0]) {
         const code = pathSegments[0].toUpperCase();
         return {
@@ -88,6 +99,14 @@ export function parseWarehouseDeepLink(rawInput: string | null | undefined): Par
             route: `/r/${encodeURIComponent(code)}` as `/r/${string}`,
           };
         }
+        if (seg0 === 'kpt' || seg0 === 'coupon') {
+          const code = pathSegments[1].toUpperCase();
+          return {
+            type: 'reservation_coupon',
+            code,
+            route: `/kpt/${encodeURIComponent(code)}` as `/kpt/${string}`,
+          };
+        }
         if (seg0 === 'p' || seg0 === 'pickup' || seg0 === 'pkp') {
           const code = pathSegments[1].toUpperCase();
           return {
@@ -117,6 +136,16 @@ export function parseWarehouseDeepLink(rawInput: string | null | undefined): Par
       type: 'reservation',
       code,
       route: `/r/${encodeURIComponent(code)}` as `/r/${string}`,
+    };
+  }
+
+  // Deteksi kode kupon ambil titipan gudang mentah KPT-YYYYMMDD-XXXX
+  if (/^KPT-\d{8}-[A-Z0-9]{3,12}$/i.test(trimmed)) {
+    const code = trimmed.toUpperCase();
+    return {
+      type: 'reservation_coupon',
+      code,
+      route: `/kpt/${encodeURIComponent(code)}` as `/kpt/${string}`,
     };
   }
 

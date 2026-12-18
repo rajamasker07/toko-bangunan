@@ -24,6 +24,18 @@ export default function TabsLayout() {
   });
   const pendingPickupCount = pendingPickups?.total ?? 0;
 
+  const { data: pendingCoupons } = useQuery({
+    queryKey: ['reservation-coupons-pending-count', activeSiteId || 'all'],
+    queryFn: () =>
+      mobileApi.getReservationCoupons({
+        status: 'PENDING_PICKUP',
+        siteId: activeSiteId || undefined,
+        limit: 1,
+      }),
+    refetchInterval: 45_000,
+  });
+  const pendingCouponCount = pendingCoupons?.total ?? 0;
+
   return (
     <Tabs
       screenOptions={{
@@ -96,7 +108,18 @@ export default function TabsLayout() {
         name="reservations"
         options={{
           title: 'Titipan',
-          headerTitle: 'Tiket Titip Barang',
+          headerTitle: 'Titipan & Kupon KPT',
+          tabBarBadge:
+            pendingCouponCount > 0 ? (pendingCouponCount > 99 ? '99+' : pendingCouponCount) : undefined,
+          tabBarBadgeStyle:
+            pendingCouponCount > 0
+              ? {
+                  backgroundColor: colors.primary,
+                  color: colors.primaryText,
+                  fontSize: 11,
+                  fontWeight: '800',
+                }
+              : undefined,
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="bag-handle-outline" size={size} color={typeof color === 'string' ? color : undefined} />
           ),

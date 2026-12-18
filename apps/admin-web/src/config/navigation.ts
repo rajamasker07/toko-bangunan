@@ -21,6 +21,7 @@ import {
   Settings,
   ShoppingBag,
   SlidersHorizontal,
+  Ticket,
   TrendingUp,
   Truck,
   Users,
@@ -37,6 +38,7 @@ export interface NavBadgeCounts {
   pendingOpnameApprovalCount?: number;
   inTransitTransferCount?: number;
   pendingPickupTicketCount?: number;
+  pendingReservationCouponCount?: number;
 }
 
 export type BadgeSeverity = 'rose' | 'amber' | 'sky' | 'blue';
@@ -250,6 +252,22 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
                 severity: 'rose',
                 icon: AlertTriangle,
                 title: `${c.alertCount} titip barang jatuh tempo / lewat batas`,
+              }
+            : null,
+      },
+      {
+        id: 'reservation-coupons',
+        label: 'Kupon Titipan Gudang',
+        icon: Ticket,
+        keywords: ['kpt', 'kupon titipan', 'kupon ambil', 'ttl', 'expire', 'belum diambil', 'pending_pickup'],
+        getBadge: (c) =>
+          (c.pendingReservationCouponCount || 0) > 0
+            ? {
+                text: formatNavBadgeCount(c.pendingReservationCouponCount || 0),
+                count: c.pendingReservationCouponCount || 0,
+                severity: 'amber',
+                icon: Ticket,
+                title: `${c.pendingReservationCouponCount} kupon titipan gudang (KPT) menunggu diambil`,
               }
             : null,
       },

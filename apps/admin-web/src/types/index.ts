@@ -948,6 +948,15 @@ export type {
   WarehousePickupTicketListFilters,
   WarehousePickupTicketListResponse,
   CompletePickupTicketRequest,
+  ReservationPickupCouponStatus,
+  ReservationPickupCouponConfig,
+  ReservationPickupCouponItem,
+  ReservationPickupCoupon,
+  ReservationPickupCouponSiteSummary,
+  ReservationPickupCouponSummary,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  CancelReservationPickupCouponRequest,
 } from '@sahabat/shared/types';
 
 export type GoodsReceiptItemRecord = SharedGoodsReceiptItemRecord<VariantUnit>;

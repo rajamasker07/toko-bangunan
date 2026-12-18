@@ -15,6 +15,7 @@ import {
   GoodsReceiptSummaryStats,
   StockOpnameDashboardSummary,
   WarehousePickupTicketSummary,
+  ReservationPickupCouponSummary,
   ImportEntityType,
   ExportEntityType,
 } from './types';
@@ -47,6 +48,7 @@ import { SupplierManagementView } from './components/SupplierManagementView';
 import { StorageSiteManagementView } from './components/StorageSiteManagementView';
 import { StockTransferView, type TransferPrefillPayload } from './components/StockTransferView';
 import { PickupTicketView } from './components/PickupTicketView';
+import { ReservationCouponView } from './components/ReservationCouponView';
 import { DocsView } from './components/DocsView';
 import { LoginView } from './components/LoginView';
 import { ProfileAccountModal } from './components/ProfileAccountModal';
@@ -109,6 +111,8 @@ export const App: React.FC = () => {
   const [transferPrefill, setTransferPrefill] = useState<TransferPrefillPayload | null>(null);
   const [pickupTicketSummary, setPickupTicketSummary] = useState<WarehousePickupTicketSummary | null>(null);
   const [pickupTicketInitialSiteId, setPickupTicketInitialSiteId] = useState<string>('');
+  const [couponSummary, setCouponSummary] = useState<ReservationPickupCouponSummary | null>(null);
+  const [couponInitialSiteId, setCouponInitialSiteId] = useState<string>('');
 
   const [reservationAlerts, setReservationAlerts] = useState<ReservationAlertSummary | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState<boolean>(false);
@@ -299,13 +303,15 @@ export const App: React.FC = () => {
   const loadWarehouseMonitorSummaries = useCallback(async () => {
     const canReadStock = can('stock:read');
     const canReadOrders = can('orders:read');
-    if (!canReadStock && !canReadOrders) return;
+    const canReadReservations = can('reservations:read');
+    if (!canReadStock && !canReadOrders && !canReadReservations) return;
     try {
-      const [grSum, opSum, trfRes, pkpRes] = await Promise.all([
+      const [grSum, opSum, trfRes, pkpRes, kptRes] = await Promise.all([
         canReadStock ? api.getGoodsReceiptSummary().catch(() => null) : Promise.resolve(null),
         canReadStock ? api.getOpnameSummary().catch(() => null) : Promise.resolve(null),
         canReadStock ? api.getStockTransfers({ limit: 1 }).catch(() => null) : Promise.resolve(null),
         canReadOrders ? api.getPickupTickets({ limit: 1 }).catch(() => null) : Promise.resolve(null),
+        canReadReservations ? api.getReservationCoupons({ limit: 1 }).catch(() => null) : Promise.resolve(null),
       ]);
       if (grSum) setGoodsReceiptSummary(grSum);
       if (opSum) setOpnameSummary(opSum);
@@ -314,6 +320,9 @@ export const App: React.FC = () => {
       }
       if (pkpRes?.summary) {
         setPickupTicketSummary(pkpRes.summary);
+      }
+      if (kptRes?.summary) {
+        setCouponSummary(kptRes.summary);
       }
     } catch {
       // Non-fatal badge refresh
@@ -395,6 +404,8 @@ export const App: React.FC = () => {
       setTransferPrefill(null);
       setPickupTicketSummary(null);
       setPickupTicketInitialSiteId('');
+      setCouponSummary(null);
+      setCouponInitialSiteId('');
       setSelectedProduct(null);
       setSelectedVariant(null);
       setIsCreateOpen(false);
@@ -496,6 +507,9 @@ export const App: React.FC = () => {
       if (productsRef.current.length === 0) fetchProducts();
       fetchWarehouseMonitor();
     } else if (activeTab === 'pickup-tickets') {
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
+      fetchWarehouseMonitor();
+    } else if (activeTab === 'reservation-coupons') {
       if (storageSitesRef.current.length === 0) fetchStorageSites();
       fetchWarehouseMonitor();
     } else if (activeTab === 'reservations') {
@@ -882,6 +896,7 @@ export const App: React.FC = () => {
           setActiveTab={(tab) => {
             if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
             if (tab === 'pickup-tickets') setPickupTicketInitialSiteId('');
+            if (tab === 'reservation-coupons') setCouponInitialSiteId('');
             handleTabChange(tab);
           }}
           lowStockCount={summary?.low_stock_count}
@@ -891,6 +906,7 @@ export const App: React.FC = () => {
           pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
           inTransitTransferCount={inTransitTransferCount}
           pendingPickupTicketCount={pickupTicketSummary?.pending_pickup_count || 0}
+          pendingReservationCouponCount={couponSummary?.pending_pickup_count || 0}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
         />
@@ -936,6 +952,7 @@ export const App: React.FC = () => {
               reservationAlerts={reservationAlerts}
               opnameSummary={opnameSummary}
               pickupTicketSummary={pickupTicketSummary}
+              couponSummary={couponSummary}
               onNavigateToReservations={() => setActiveTab('reservations')}
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
@@ -949,6 +966,10 @@ export const App: React.FC = () => {
               onNavigateToPickupTickets={(siteId) => {
                 setPickupTicketInitialSiteId(siteId || '');
                 handleTabChange('pickup-tickets');
+              }}
+              onNavigateToReservationCoupons={(siteId) => {
+                setCouponInitialSiteId(siteId || '');
+                handleTabChange('reservation-coupons');
               }}
               onNavigateToMovements={() => {
                 setAdjustInitialTab('history');
@@ -1103,6 +1124,21 @@ export const App: React.FC = () => {
               initialSiteId={pickupTicketInitialSiteId}
               onClearInitialSiteId={() => setPickupTicketInitialSiteId('')}
               onSummaryChange={(sum) => setPickupTicketSummary(sum)}
+              onRefreshGlobal={() => {
+                loadProducts();
+                loadSummary();
+                loadWarehouseMonitorSummaries();
+              }}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'reservation-coupons' && canAccess('reservation-coupons') && (
+            <ReservationCouponView
+              sites={storageSites}
+              initialSiteId={couponInitialSiteId}
+              onClearInitialSiteId={() => setCouponInitialSiteId('')}
+              onSummaryChange={(sum) => setCouponSummary(sum)}
               onRefreshGlobal={() => {
                 loadProducts();
                 loadSummary();
@@ -1405,6 +1441,7 @@ export const App: React.FC = () => {
         onSelectTab={(tab) => {
           if (tab === 'stock-opnames') setOpnameInitialStatusFilter('ALL');
           if (tab === 'pickup-tickets') setPickupTicketInitialSiteId('');
+          if (tab === 'reservation-coupons') setCouponInitialSiteId('');
           handleTabChange(tab);
         }}
         counts={{
@@ -1416,6 +1453,7 @@ export const App: React.FC = () => {
           pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
           inTransitTransferCount,
           pendingPickupTicketCount: pickupTicketSummary?.pending_pickup_count || 0,
+          pendingReservationCouponCount: couponSummary?.pending_pickup_count || 0,
         }}
       />
     </div>

@@ -146,6 +146,15 @@ const RootNavigator: React.FC = () => {
           }}
         />
         <Stack.Screen
+          name="kpt/[code]"
+          options={{
+            headerShown: true,
+            title: 'Kupon Titipan Gudang (KPT)',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+          }}
+        />
+        <Stack.Screen
           name="p/[code]"
           options={{
             headerShown: true,

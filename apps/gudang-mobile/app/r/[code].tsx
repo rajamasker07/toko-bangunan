@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
@@ -22,6 +22,10 @@ import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { isNetworkOfflineError, mobileApi, resolveServerAssetUrl } from '../../src/services/apiClient';
 import { formatQty, parseDecimal } from '../../src/utils/decimal';
+import {
+  getReservationItemFreeBalanceBase,
+  getReservationItemLockedCouponBase,
+} from '../../src/utils/reservationCoupon';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
 import {
   sharePickupReceiptPdf,
@@ -50,6 +54,7 @@ import type { ReservationPickupRecord } from '../../src/types';
  */
 export default function ReservationDetailAndPickupScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
+  const router = useRouter();
   const { can } = useAuth();
   const { colors } = useAppTheme();
   const { isOffline, enqueueReservationPickup } = useOfflineSync();
@@ -101,7 +106,21 @@ export default function ReservationDetailAndPickupScreen() {
   );
 
   const pickableItems = useMemo(
-    () => items.filter((it) => parseDecimal(it.remaining_base, 0) > 0),
+    () => items.filter((it) => getReservationItemFreeBalanceBase(it) > 0),
+    [items]
+  );
+
+  const lockedCouponItems = useMemo(
+    () => items.filter((it) => getReservationItemLockedCouponBase(it) > 0),
+    [items]
+  );
+
+  const totalActiveCouponQty = useMemo(
+    () =>
+      items.reduce(
+        (acc, it) => acc + getReservationItemLockedCouponBase(it),
+        0
+      ),
     [items]
   );
 
@@ -118,10 +137,10 @@ export default function ReservationDetailAndPickupScreen() {
     setPickupQtyMap((prev) => {
       const next: Record<string, number> = {};
       for (const it of pickableItems) {
-        const rem = parseDecimal(it.remaining_base, 0);
+        const freeRem = getReservationItemFreeBalanceBase(it);
         const existing = prev[it.id];
         next[it.id] =
-          existing !== undefined && existing > 0 ? Math.min(existing, rem) : rem;
+          existing !== undefined && existing > 0 ? Math.min(existing, freeRem) : freeRem;
       }
       return next;
     });
@@ -133,7 +152,7 @@ export default function ReservationDetailAndPickupScreen() {
     const nextQty: Record<string, number> = {};
     for (const it of pickableItems) {
       nextSel[it.id] = true;
-      nextQty[it.id] = parseDecimal(it.remaining_base, 0);
+      nextQty[it.id] = getReservationItemFreeBalanceBase(it);
     }
     setSelectedItems(nextSel);
     setPickupQtyMap(nextQty);
@@ -651,7 +670,45 @@ export default function ReservationDetailAndPickupScreen() {
           ) : null}
         </View>
 
-        {/* 3. Checklist Muat Parsial / Penuh (C2) */}
+        {/* 3. Guard Kupon KPT-... Aktif & Checklist Muat Parsial / Penuh (C2) */}
+        {(data.active_coupons_count ?? 0) > 0 || lockedCouponItems.length > 0 ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="lock-closed" size={20} color={colors.warning} />
+              <Text style={[styles.sectionTitle, { color: colors.warning, flex: 1 }]}>
+                Sebagian Saldo Dikunci Kupon KPT-... Aktif
+              </Text>
+            </View>
+            <Text style={[styles.muted, { color: colors.text }]}>
+              Terdapat {data.active_coupons_count ?? lockedCouponItems.length} kupon aktif (total{' '}
+              {formatQty(data.total_active_coupons_base ?? totalActiveCouponQty)} unit dasar). Jalur
+              serah-terima darurat di halaman ini hanya boleh memakai sisa saldo bebas yang belum
+              dikunci kupon.
+            </Text>
+            <FieldButton
+              label="Buka Antrean Kupon KPT-..."
+              variant="primary"
+              compact
+              onPress={() =>
+                router.push({
+                  pathname: '/(tabs)/reservations',
+                  params: { mode: 'coupons', search: data.reservation_code },
+                } as any)
+              }
+              icon={<Ionicons name="qr-code-outline" size={18} color={colors.primaryText} />}
+            />
+          </View>
+        ) : null}
+
         {canPickup ? (
           <View
             style={[
@@ -665,12 +722,12 @@ export default function ReservationDetailAndPickupScreen() {
           >
             <View style={styles.sectionHeaderRow}>
               <Text style={[styles.sectionTitle, { color: colors.text }]}>
-                Checklist Muat Barang ({pickableItems.length} item tersisa)
+                Checklist Muat Darurat — Saldo Bebas ({pickableItems.length} item)
               </Text>
             </View>
 
             <FieldButton
-              label="Pilih & Muat Semua Sisa Barang (Penuh)"
+              label="Pilih & Muat Semua Saldo Bebas"
               variant="secondary"
               compact
               onPress={handleSelectAllRemaining}
@@ -680,6 +737,8 @@ export default function ReservationDetailAndPickupScreen() {
             {pickableItems.map((item) => {
               const checked = Boolean(selectedItems[item.id]);
               const remBase = parseDecimal(item.remaining_base, 0);
+              const lockedBase = getReservationItemLockedCouponBase(item);
+              const freeRem = getReservationItemFreeBalanceBase(item);
               const baseName = item.base_unit_name || item.unit_name;
 
               return (
@@ -711,8 +770,9 @@ export default function ReservationDetailAndPickupScreen() {
                         {item.product_name} — {item.variant_name}
                       </Text>
                       <Text style={[styles.muted, { color: colors.textSecondary }]}>
-                        Sisa Ditahan: {formatQty(remBase)} {baseName} (Diambil:{' '}
-                        {formatQty(item.qty_picked_up_base)} / {formatQty(item.qty_reserved_base)})
+                        Saldo Bebas: {formatQty(freeRem)} {baseName}
+                        {lockedBase > 0 ? ` • Terkunci KPT: ${formatQty(lockedBase)}` : ''} (Sisa:{' '}
+                        {formatQty(remBase)})
                       </Text>
                     </View>
                   </Pressable>
@@ -722,15 +782,15 @@ export default function ReservationDetailAndPickupScreen() {
                       <QuantityStepper
                         label={`Jumlah Muat (${baseName})`}
                         unitLabel={baseName}
-                        value={pickupQtyMap[item.id] ?? remBase}
+                        value={pickupQtyMap[item.id] ?? freeRem}
                         onChange={(val) =>
                           setPickupQtyMap((prev) => ({
                             ...prev,
-                            [item.id]: Math.min(val, remBase),
+                            [item.id]: Math.min(val, freeRem),
                           }))
                         }
                         min={0}
-                        max={remBase}
+                        max={freeRem}
                       />
                     </View>
                   ) : null}
