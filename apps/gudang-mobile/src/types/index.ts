@@ -157,6 +157,8 @@ export interface ReservationItemDetail {
   qty_picked_up_base: number | string;
   remaining_base: number | string;
   qty_remaining_base: number | string;
+  qty_active_coupons_base?: number | string;
+  available_for_coupon_base?: number | string;
 }
 
 export interface ReservationPickupItemRecord {
@@ -210,6 +212,9 @@ export interface ReservationDetailPayload {
   site_id?: string | null;
   site_code?: string | null;
   site_name?: string | null;
+  site_type?: 'MAIN_STORE' | 'WAREHOUSE' | null;
+  active_coupons_count?: number;
+  total_active_coupons_base?: number | string;
   invoice_no: string | null;
   customer_name: string;
   customer_phone: string | null;
@@ -985,6 +990,17 @@ export type {
   WarehousePickupTicketItem,
   WarehousePickupTicket,
   CompletePickupTicketRequest,
+  ReservationPickupCouponStatus,
+  ReservationPickupCouponConfig,
+  ReservationPickupCouponItem,
+  ReservationPickupCoupon,
+  ReservationPickupCouponSiteSummary,
+  ReservationPickupCouponSummary,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  RedeemReservationPickupCouponItemInput,
+  RedeemReservationPickupCouponRequest,
+  CancelReservationPickupCouponRequest,
 } from '@sahabat/shared/types';
 
 export interface PickupTicketListFilters {

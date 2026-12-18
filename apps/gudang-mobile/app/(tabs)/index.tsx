@@ -130,6 +130,22 @@ export default function HomeDashboardScreen() {
   });
   const pendingPickupsCount = pendingPickupsRes?.total ?? 0;
 
+  const {
+    data: pendingCouponsRes,
+    refetch: refetchPendingCoupons,
+  } = useQuery({
+    queryKey: ['reservation-coupons-pending-count', activeSiteId || 'all'],
+    queryFn: () =>
+      mobileApi.getReservationCoupons({
+        status: 'PENDING_PICKUP',
+        siteId: activeSiteId || undefined,
+        limit: 5,
+      }),
+    enabled: canReadReservations,
+    refetchInterval: 45_000,
+  });
+  const pendingCouponsCount = pendingCouponsRes?.total ?? 0;
+
   const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
@@ -145,6 +161,7 @@ export default function HomeDashboardScreen() {
     }
     void refetchNotifUnread();
     void refetchPendingPickups();
+    if (canReadReservations) void refetchPendingCoupons();
   };
 
   const opnameBadgeLabel = (() => {
@@ -664,6 +681,30 @@ export default function HomeDashboardScreen() {
               />
             }
           />
+          {canReadReservations ? (
+            <FieldButton
+              label={
+                pendingCouponsCount > 0
+                  ? `Antrean Kupon Titipan (${pendingCouponsCount} Menunggu)`
+                  : 'Antrean Kupon Titipan (KPT-...)'
+              }
+              variant={pendingCouponsCount > 0 ? 'primary' : 'secondary'}
+              compact
+              onPress={() =>
+                router.push({
+                  pathname: '/(tabs)/reservations',
+                  params: { mode: 'coupons' },
+                } as any)
+              }
+              icon={
+                <Ionicons
+                  name="qr-code-outline"
+                  size={18}
+                  color={pendingCouponsCount > 0 ? colors.primaryText : colors.text}
+                />
+              }
+            />
+          ) : null}
           {canReadMovements ? (
             <FieldButton
               label="Transfer Stok Antar-Lokasi"

@@ -48,6 +48,10 @@ import type {
   ReservationDetailPayload,
   ReservationListFilters,
   ReservationListResponse,
+  ReservationPickupCoupon,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  RedeemReservationPickupCouponRequest,
   RunNotificationCheckResponse,
   SendTestNotificationResponse,
   ShiftOperatorItem,
@@ -1363,7 +1367,81 @@ export const mobileApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Issue #44: Kupon Pengambilan Titipan Gudang (KPT-...)
+  getReservationCoupons: async (
+    filters?: ReservationPickupCouponListFilters
+  ): Promise<ReservationPickupCouponListResponse> => {
+    const suffix = buildReservationCouponsQueryString(filters);
+    const response = await executeWithAuthRetry(`/reservation-coupons${suffix}`, (token) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return { headers };
+    });
+    const json = await safeParseJson(response);
+    if (!response.ok || json?.success === false) {
+      throwApiErrorFromPayload(response, json);
+    }
+    return {
+      data: Array.isArray(json?.data) ? (json.data as ReservationPickupCoupon[]) : [],
+      total: Number(json?.total || 0),
+      page: Number(json?.page || 1),
+      limit: Number(json?.limit || 20),
+      summary: json?.summary || {
+        pending_pickup_count: 0,
+        completed_today_count: 0,
+        completed_count: 0,
+        expired_count: 0,
+        cancelled_count: 0,
+        by_site: [],
+      },
+    };
+  },
+
+  getReservationCouponByCode: (code: string) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservation-coupons/by-code/${encodeURIComponent(code.trim().toUpperCase())}`
+    ),
+
+  redeemReservationCoupon: (
+    idOrCode: string,
+    payload: RedeemReservationPickupCouponRequest,
+    idempotencyKey?: string
+  ) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(idOrCode.trim())}/redeem`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelReservationCoupon: (idOrCode: string, cancelReason?: string) =>
+    fetchJson<ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(idOrCode.trim())}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ cancel_reason: cancelReason?.trim() || undefined }),
+      }
+    ),
 };
+
+export function buildReservationCouponsQueryString(
+  filters?: ReservationPickupCouponListFilters
+): string {
+  const qs = new URLSearchParams();
+  if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+  if (filters?.siteId?.trim()) qs.set('siteId', filters.siteId.trim());
+  if (filters?.reservationId?.trim()) qs.set('reservationId', filters.reservationId.trim());
+  if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.limit) qs.set('limit', String(filters.limit));
+  const raw = qs.toString();
+  return raw ? `?${raw}` : '';
+}
 
 export function buildPickupTicketsQueryString(filters?: PickupTicketListFilters): string {
   const qs = new URLSearchParams();
