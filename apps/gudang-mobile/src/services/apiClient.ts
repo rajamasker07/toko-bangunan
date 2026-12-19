@@ -1214,6 +1214,8 @@ export const mobileApi = {
     if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
     if (filters?.siteId) qs.set('siteId', filters.siteId);
     if (filters?.issueType && filters.issueType !== 'ALL') qs.set('issueType', filters.issueType);
+    if (filters?.dateFrom) qs.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) qs.set('dateTo', filters.dateTo);
     if (filters?.search) qs.set('search', filters.search);
     if (filters?.limit) qs.set('limit', String(filters.limit));
     if (filters?.offset !== undefined) qs.set('offset', String(filters.offset));

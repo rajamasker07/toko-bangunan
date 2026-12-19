@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -84,6 +86,19 @@ export default function StockOpnameListScreen() {
 
   const [statusFilter, setStatusFilter] = useState<FilterTab>('ACTIVE');
   const [searchText, setSearchText] = useState('');
+  const [fabExpanded, setFabExpanded] = useState(true);
+  const lastScrollY = useRef(0);
+
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y;
+    const prev = lastScrollY.current;
+    if (y > prev + 10 && y > 32 && fabExpanded) {
+      setFabExpanded(false);
+    } else if ((y < prev - 8 || y <= 10) && !fabExpanded) {
+      setFabExpanded(true);
+    }
+    lastScrollY.current = y;
+  };
 
   // Modal pengaturan ambang batas approval khusus Admin / Owner
   const [configModalOpen, setConfigModalOpen] = useState(false);
@@ -188,6 +203,8 @@ export default function StockOpnameListScreen() {
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
       <ScrollView
         contentContainerStyle={styles.content}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
         refreshControl={
           <RefreshControl
             refreshing={(summaryFetching || listFetching) && !listLoading}
@@ -287,17 +304,9 @@ export default function StockOpnameListScreen() {
           </Pressable>
         </View>
 
-        {/* 2. Tombol Aksi Utama & Konfigurasi Threshold */}
-        <View style={styles.topActions}>
-          {canAdjustStock ? (
-            <FieldButton
-              label="Mulai Sesi Opname Baru"
-              onPress={() => router.push('/opname/create' as any)}
-              icon={<Ionicons name="add-circle-outline" size={20} color={colors.primaryText} />}
-            />
-          ) : null}
-
-          {isApprover ? (
+        {/* 2. Konfigurasi Threshold (Admin / Owner) */}
+        {isApprover ? (
+          <View style={styles.topActions}>
             <Pressable
               onPress={openConfigModal}
               style={[
@@ -322,8 +331,8 @@ export default function StockOpnameListScreen() {
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </Pressable>
-          ) : null}
-        </View>
+          </View>
+        ) : null}
 
         {/* 3. Pencarian & Filter Status */}
         <View
@@ -547,6 +556,30 @@ export default function StockOpnameListScreen() {
         )}
       </ScrollView>
 
+      {canAdjustStock ? (
+        <Pressable
+          onPress={() => {
+            triggerFieldFeedback('tap');
+            router.push('/opname/create' as any);
+          }}
+          accessibilityLabel="Mulai sesi opname baru"
+          style={({ pressed }) => [
+            styles.fab,
+            fabExpanded ? styles.fabExpanded : styles.fabShrunk,
+            {
+              backgroundColor: colors.primary,
+              opacity: pressed ? 0.9 : 1,
+              transform: [{ scale: pressed ? 0.96 : 1 }],
+            },
+          ]}
+        >
+          <Ionicons name="add" size={24} color={colors.primaryText} />
+          {fabExpanded ? (
+            <Text style={[styles.fabLabel, { color: colors.primaryText }]}>Sesi Opname</Text>
+          ) : null}
+        </Pressable>
+      ) : null}
+
       {/* Modal Pengaturan Ambang Batas Approval (Admin / Owner) */}
       <Modal
         visible={configModalOpen}
@@ -656,7 +689,34 @@ export default function StockOpnameListScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   container: { flex: 1 },
-  content: { padding: 16, gap: 12, paddingBottom: 32 },
+  content: { padding: 16, gap: 12, paddingBottom: 96 },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 22,
+    height: 54,
+    borderRadius: 27,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 7,
+  },
+  fabExpanded: {
+    paddingHorizontal: 18,
+    gap: 6,
+  },
+  fabShrunk: {
+    width: 54,
+    paddingHorizontal: 0,
+  },
+  fabLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
   kpiRow: { flexDirection: 'row', gap: 8 },
   kpiCard: {
     flex: 1,

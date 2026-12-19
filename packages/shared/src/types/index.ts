@@ -140,6 +140,8 @@ export interface GoodsIssueListFilters {
   status?: 'ALL' | GoodsIssueStatus;
   siteId?: string;
   issueType?: 'ALL' | GoodsIssueType;
+  dateFrom?: string;
+  dateTo?: string;
   search?: string;
   limit?: number;
   offset?: number;

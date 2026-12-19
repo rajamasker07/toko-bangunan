@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -57,8 +59,21 @@ export default function GoodsReceiptsListScreen() {
   const [selectedChip, setSelectedChip] = useState<FilterChipKey>(initialChip);
   const [searchInput, setSearchInput] = useState('');
   const debouncedSearch = useDebouncedValue(searchInput, 300);
+  const [fabExpanded, setFabExpanded] = useState(true);
+  const lastScrollY = useRef(0);
 
   const canCreateReceipt = can('stock:adjust');
+
+  const handleListScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y;
+    const prev = lastScrollY.current;
+    if (y > prev + 10 && y > 32 && fabExpanded) {
+      setFabExpanded(false);
+    } else if ((y < prev - 8 || y <= 10) && !fabExpanded) {
+      setFabExpanded(true);
+    }
+    lastScrollY.current = y;
+  };
 
   const queryFilters = useMemo<GoodsReceiptListFilters>(() => {
     const f: GoodsReceiptListFilters = {
@@ -387,16 +402,6 @@ export default function GoodsReceiptsListScreen() {
           </Pressable>
         </View>
 
-        {canCreateReceipt ? (
-          <FieldButton
-            label="+ Terima Truk / Nota Supplier Baru"
-            variant="primary"
-            compact
-            onPress={() => router.push('/receiving/create' as any)}
-            icon={<Ionicons name="add-circle-outline" size={20} color={colors.primaryText} />}
-          />
-        ) : null}
-
         {/* Search Input */}
         <View
           style={[
@@ -467,6 +472,8 @@ export default function GoodsReceiptsListScreen() {
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         renderItem={renderReceiptCard}
+        onScroll={handleListScroll}
+        scrollEventThrottle={16}
         refreshControl={
           <RefreshControl
             refreshing={(isFetching || summaryFetching) && !isLoading}
@@ -510,13 +517,37 @@ export default function GoodsReceiptsListScreen() {
                 Belum ada dokumen penerimaan truk
               </Text>
               <Text style={[styles.emptyDesc, { color: colors.textMuted }]}>
-                Ketuk tombol "+ Terima Truk / Nota Supplier Baru" saat truk pemasok tiba di dok
+                Ketuk tombol &ldquo;+ Nota Baru&rdquo; di kanan bawah saat truk pemasok tiba di dok
                 gudang.
               </Text>
             </View>
           )
         }
       />
+
+      {canCreateReceipt ? (
+        <Pressable
+          onPress={() => {
+            triggerFieldFeedback('tap');
+            router.push('/receiving/create' as any);
+          }}
+          accessibilityLabel="Terima truk atau nota supplier baru"
+          style={({ pressed }) => [
+            styles.fab,
+            fabExpanded ? styles.fabExpanded : styles.fabShrunk,
+            {
+              backgroundColor: colors.primary,
+              opacity: pressed ? 0.9 : 1,
+              transform: [{ scale: pressed ? 0.96 : 1 }],
+            },
+          ]}
+        >
+          <Ionicons name="add" size={24} color={colors.primaryText} />
+          {fabExpanded ? (
+            <Text style={[styles.fabLabel, { color: colors.primaryText }]}>Nota Baru</Text>
+          ) : null}
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -578,7 +609,34 @@ const styles = StyleSheet.create({
   listContent: {
     padding: 14,
     gap: 12,
-    paddingBottom: 32,
+    paddingBottom: 96,
+  },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 22,
+    height: 54,
+    borderRadius: 27,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 7,
+  },
+  fabExpanded: {
+    paddingHorizontal: 18,
+    gap: 6,
+  },
+  fabShrunk: {
+    width: 54,
+    paddingHorizontal: 0,
+  },
+  fabLabel: {
+    fontSize: 14,
+    fontWeight: '800',
   },
   card: {
     borderRadius: RADII.xl,
