@@ -41,6 +41,12 @@ export function resolveNotificationRoute(
     if (typeof payload.reservation_code === 'string' && payload.reservation_code.trim()) {
       return `/r/${encodeURIComponent(payload.reservation_code.trim().toUpperCase())}`;
     }
+    if (typeof payload.coupon_code === 'string' && payload.coupon_code.trim()) {
+      return `/kpt/${encodeURIComponent(payload.coupon_code.trim().toUpperCase())}`;
+    }
+    if (typeof payload.ticket_code === 'string' && payload.ticket_code.trim()) {
+      return `/p/${encodeURIComponent(payload.ticket_code.trim().toUpperCase())}`;
+    }
     if (typeof payload.session_id === 'string' && payload.session_id.trim()) {
       return `/opname/${encodeURIComponent(payload.session_id.trim())}`;
     }

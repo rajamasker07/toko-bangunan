@@ -1613,4 +1613,123 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Warehouse Pickup Tickets (Pantauan Struk Ambil Gudang PKP-... — Issue #40)
+  getPickupTickets: async (
+    filters?: import('../types').WarehousePickupTicketListFilters
+  ): Promise<import('../types').WarehousePickupTicketListResponse> => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.siteId) query.set('siteId', filters.siteId);
+    if (filters?.orderId) query.set('orderId', filters.orderId);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.page) query.set('page', String(filters.page));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    const qStr = query.toString();
+    const res = await executeWithAuthRetry(
+      `/pickup-tickets${qStr ? `?${qStr}` : ''}`,
+      (token) => {
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        return { headers };
+      }
+    );
+    const payload = await safeParseJson(res);
+    if (!res.ok || payload?.success === false) {
+      throwApiErrorFromPayload(res, payload);
+    }
+    return {
+      data: Array.isArray(payload?.data) ? payload.data : [],
+      total: Number(payload?.total || 0),
+      page: Number(payload?.page || 1),
+      limit: Number(payload?.limit || 20),
+      summary: payload?.summary || {
+        pending_pickup_count: 0,
+        completed_today_count: 0,
+        completed_count: 0,
+        cancelled_count: 0,
+        by_site: [],
+      },
+    };
+  },
+
+  getPickupTicketByCode: (code: string) =>
+    fetchJson<import('../types').WarehousePickupTicket>(
+      `/pickup-tickets/by-code/${encodeURIComponent(code)}`
+    ),
+
+  completePickupTicket: (
+    idOrCode: string,
+    payload: import('../types').CompletePickupTicketRequest = {}
+  ) =>
+    fetchJson<import('../types').WarehousePickupTicket>(
+      `/pickup-tickets/${encodeURIComponent(idOrCode)}/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Reservation Pickup Coupons (Pantauan Kupon Titipan Gudang KPT-... — Issue #44)
+  getReservationCouponConfig: () =>
+    fetchJson<import('../types').ReservationPickupCouponConfig>('/reservation-coupons/config'),
+
+  updateReservationCouponConfig: (payload: import('../types').ReservationPickupCouponConfig) =>
+    fetchJson<import('../types').ReservationPickupCouponConfig>('/reservation-coupons/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getReservationCoupons: async (
+    filters?: import('../types').ReservationPickupCouponListFilters
+  ): Promise<import('../types').ReservationPickupCouponListResponse> => {
+    const query = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.siteId) query.set('siteId', filters.siteId);
+    if (filters?.reservationId) query.set('reservationId', filters.reservationId);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.page) query.set('page', String(filters.page));
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    const qStr = query.toString();
+    const res = await executeWithAuthRetry(
+      `/reservation-coupons${qStr ? `?${qStr}` : ''}`,
+      (token) => {
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        return { headers };
+      }
+    );
+    const payload = await safeParseJson(res);
+    if (!res.ok || payload?.success === false) {
+      throwApiErrorFromPayload(res, payload);
+    }
+    return {
+      data: Array.isArray(payload?.data) ? payload.data : [],
+      total: Number(payload?.total || 0),
+      page: Number(payload?.page || 1),
+      limit: Number(payload?.limit || 20),
+      summary: payload?.summary || {
+        pending_pickup_count: 0,
+        completed_today_count: 0,
+        completed_count: 0,
+        expired_count: 0,
+        cancelled_count: 0,
+        by_site: [],
+      },
+    };
+  },
+
+  getReservationCouponById: (id: string) =>
+    fetchJson<import('../types').ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(id)}`
+    ),
+
+  cancelReservationCoupon: (idOrCode: string, cancelReason?: string) =>
+    fetchJson<import('../types').ReservationPickupCoupon>(
+      `/reservation-coupons/${encodeURIComponent(idOrCode)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ cancel_reason: cancelReason?.trim() || undefined }),
+      }
+    ),
 };

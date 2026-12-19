@@ -17,9 +17,11 @@ import {
   Package,
   PackageMinus,
   PackagePlus,
+  QrCode,
   Settings,
   ShoppingBag,
   SlidersHorizontal,
+  Ticket,
   TrendingUp,
   Truck,
   Users,
@@ -35,6 +37,8 @@ export interface NavBadgeCounts {
   activeReceiptCount?: number;
   pendingOpnameApprovalCount?: number;
   inTransitTransferCount?: number;
+  pendingPickupTicketCount?: number;
+  pendingReservationCouponCount?: number;
 }
 
 export type BadgeSeverity = 'rose' | 'amber' | 'sky' | 'blue';
@@ -220,6 +224,22 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
             : null,
       },
       {
+        id: 'pickup-tickets',
+        label: 'Struk Ambil Gudang',
+        icon: QrCode,
+        keywords: ['pkp', 'struk ambil', 'tiket gudang', 'kasir', 'belum diambil', 'muat', 'pending_pickup'],
+        getBadge: (c) =>
+          (c.pendingPickupTicketCount || 0) > 0
+            ? {
+                text: formatNavBadgeCount(c.pendingPickupTicketCount || 0),
+                count: c.pendingPickupTicketCount || 0,
+                severity: 'amber',
+                icon: QrCode,
+                title: `${c.pendingPickupTicketCount} struk ambil gudang (PKP) belum diambil`,
+              }
+            : null,
+      },
+      {
         id: 'reservations',
         label: 'Titip Barang',
         icon: ShoppingBag,
@@ -232,6 +252,22 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
                 severity: 'rose',
                 icon: AlertTriangle,
                 title: `${c.alertCount} titip barang jatuh tempo / lewat batas`,
+              }
+            : null,
+      },
+      {
+        id: 'reservation-coupons',
+        label: 'Kupon Titipan Gudang',
+        icon: Ticket,
+        keywords: ['kpt', 'kupon titipan', 'kupon ambil', 'ttl', 'expire', 'belum diambil', 'pending_pickup'],
+        getBadge: (c) =>
+          (c.pendingReservationCouponCount || 0) > 0
+            ? {
+                text: formatNavBadgeCount(c.pendingReservationCouponCount || 0),
+                count: c.pendingReservationCouponCount || 0,
+                severity: 'amber',
+                icon: Ticket,
+                title: `${c.pendingReservationCouponCount} kupon titipan gudang (KPT) menunggu diambil`,
               }
             : null,
       },

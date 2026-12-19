@@ -14,7 +14,9 @@ const EXPECTED_ALL_TABS = [
   'goods-receipts',
   'goods-issues',
   'stock-transfers',
+  'pickup-tickets',
   'reservations',
+  'reservation-coupons',
   'stock-opnames',
   'adjust',
   'categories',
@@ -46,7 +48,7 @@ async function runTests() {
   } = navMod;
   const { canAccessTab, hasPermission } = rbacMod;
 
-  // 1. Kelengkapan & keunikan seluruh 18 AppTab
+  // 1. Kelengkapan & keunikan seluruh 20 AppTab
   const registered: string[] = getAllRegisteredNavTabs();
   const uniqueSet = new Set(registered);
   assert.equal(registered.length, uniqueSet.size, 'Tidak boleh ada AppTab duplikat di pohon navigasi');
@@ -58,7 +60,7 @@ async function runTests() {
   for (const tab of EXPECTED_ALL_TABS) {
     assert(uniqueSet.has(tab), `AppTab "${tab}" wajib terdaftar di config/navigation.ts`);
   }
-  console.log('✅ Test 1 lulus: Seluruh 18 AppTab terpetakan unik tanpa tab yatim/duplikat.');
+  console.log('✅ Test 1 lulus: Seluruh 20 AppTab terpetakan unik tanpa tab yatim/duplikat.');
 
   // 2. Agregasi Badge Numerik pada Menu Induk (Owner)
   const ownerTree: any[] = buildAuthorizedNavTree({
@@ -71,6 +73,8 @@ async function runTests() {
       alertCount: 4,
       pendingOpnameApprovalCount: 1,
       inTransitTransferCount: 2,
+      pendingPickupTicketCount: 3,
+      pendingReservationCouponCount: 2,
     },
   });
 
@@ -81,7 +85,7 @@ async function runTests() {
 
   const gudangGroup = ownerTree.find((n) => n.type === 'group' && n.id === 'gudang');
   assert(gudangGroup, 'Grup Gudang harus ada untuk owner');
-  assert.equal(gudangGroup.numericBadgeTotal, 9, 'Agregasi badge Gudang = 2 + 2 + 4 + 1 = 9');
+  assert.equal(gudangGroup.numericBadgeTotal, 14, 'Agregasi badge Gudang = 2 + 2 + 3 + 4 + 2 + 1 = 14');
   assert.equal(gudangGroup.badgeSeverity, 'rose');
 
   const pengaturanGroup = ownerTree.find((n) => n.type === 'group' && n.id === 'pengaturan');

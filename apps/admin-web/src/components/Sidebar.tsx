@@ -49,6 +49,8 @@ interface SidebarProps {
   activeReceiptCount?: number;
   pendingOpnameApprovalCount?: number;
   inTransitTransferCount?: number;
+  pendingPickupTicketCount?: number;
+  pendingReservationCouponCount?: number;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
@@ -68,6 +70,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeReceiptCount = 0,
   pendingOpnameApprovalCount = 0,
   inTransitTransferCount = 0,
+  pendingPickupTicketCount = 0,
+  pendingReservationCouponCount = 0,
   isCollapsed = false,
   onToggleCollapse,
 }) => {
@@ -90,6 +94,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           activeReceiptCount,
           pendingOpnameApprovalCount,
           inTransitTransferCount,
+          pendingPickupTicketCount,
+          pendingReservationCouponCount,
         },
       }),
     [
@@ -101,6 +107,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       activeReceiptCount,
       pendingOpnameApprovalCount,
       inTransitTransferCount,
+      pendingPickupTicketCount,
+      pendingReservationCouponCount,
     ]
   );
 

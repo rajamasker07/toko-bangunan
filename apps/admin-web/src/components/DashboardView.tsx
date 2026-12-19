@@ -1,5 +1,5 @@
 import React from 'react';
-import { DashboardSummary } from '../types';
+import { DashboardSummary, ReservationPickupCouponSummary, WarehousePickupTicketSummary } from '../types';
 import { formatStock, formatDate } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 import { 
@@ -17,6 +17,9 @@ import {
   TrendingDown,
   ArrowRight,
   ClipboardCheck,
+  QrCode,
+  Ticket,
+  Warehouse,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -34,6 +37,8 @@ interface DashboardViewProps {
     flagged_items_pending_count: number;
     can_approve: boolean;
   } | null;
+  pickupTicketSummary?: WarehousePickupTicketSummary | null;
+  couponSummary?: ReservationPickupCouponSummary | null;
   onOpenCreateProduct: () => void;
   onOpenStockAdjust: (variantId?: string) => void;
   onNavigateToProducts: (filterStatus?: string) => void;
@@ -42,6 +47,8 @@ interface DashboardViewProps {
   onNavigateToReservations?: () => void;
   onNavigateToPricing?: () => void;
   onNavigateToOpname?: (statusFilter?: string) => void;
+  onNavigateToPickupTickets?: (siteId?: string) => void;
+  onNavigateToReservationCoupons?: (siteId?: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -49,6 +56,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   loading,
   reservationAlerts,
   opnameSummary,
+  pickupTicketSummary,
+  couponSummary,
   onOpenCreateProduct,
   onOpenStockAdjust,
   onNavigateToProducts,
@@ -57,12 +66,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateToReservations,
   onNavigateToPricing,
   onNavigateToOpname,
+  onNavigateToPickupTickets,
+  onNavigateToReservationCoupons,
 }) => {
   const { can } = useAuth();
   const canCreateProduct = can('products:create');
   const canAdjustStock = can('stock:adjust');
   const canReadMovements = can('stock:read');
   const canViewPricingAnalytics = can('pricing:analytics');
+  const canReadOrders = can('orders:read');
+  const canReadReservations = can('reservations:read');
   if (loading || !summary) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
@@ -144,6 +157,107 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Prominent Banner for Pending Warehouse Pickup Tickets (Issue #40) */}
+      {canReadOrders && Boolean(pickupTicketSummary && pickupTicketSummary.pending_pickup_count > 0) && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/5 border-2 border-amber-500/30 dark:border-amber-500/40 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-300">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-amber-600 text-white shadow-md shadow-amber-600/30 shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-slate-900 dark:text-white text-sm sm:text-base">
+                  Struk Ambil Gudang Belum Diambil
+                </h3>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-600 text-white shadow-sm">
+                  {pickupTicketSummary!.pending_pickup_count} Tiket PENDING_PICKUP
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                Barang sudah dikonfirmasi Kasir tetapi belum discan/dikeluarkan dari Gudang:
+              </p>
+              <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                {pickupTicketSummary!.by_site
+                  .filter((s) => s.pending_pickup_count > 0)
+                  .map((site) => (
+                    <button
+                      key={site.site_id}
+                      type="button"
+                      onClick={() => onNavigateToPickupTickets?.(site.site_id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 dark:bg-slate-900/90 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60 transition-colors shadow-xs"
+                    >
+                      <Warehouse className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                      <span>{site.site_name}</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[10px] tabular-nums">
+                        {site.pending_pickup_count}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </div>
+          {onNavigateToPickupTickets && (
+            <button
+              type="button"
+              onClick={() => onNavigateToPickupTickets()}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs bg-amber-600 hover:bg-amber-700 text-white shadow-md shadow-amber-600/25 transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>Pantau Struk Gudang</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Prominent Banner for Pending Warehouse Pickup Coupons KPT-... (Issue #44) */}
+      {canReadReservations && Boolean(couponSummary && couponSummary.pending_pickup_count > 0) && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-sky-500/10 to-amber-500/5 border-2 border-sky-500/30 dark:border-sky-500/40 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-300">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-sky-600 text-white shadow-md shadow-sky-600/30 shrink-0">
+              <Ticket className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-slate-900 dark:text-white text-sm sm:text-base">
+                  Kupon Titipan Gudang Menunggu Diambil
+                </h3>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-600 text-white shadow-sm">
+                  {couponSummary!.pending_pickup_count} Kupon KPT Aktif
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                {couponSummary!.by_site
+                  .filter((s) => s.pending_pickup_count > 0)
+                  .map((site) => (
+                    <button
+                      key={site.site_id}
+                      type="button"
+                      onClick={() => onNavigateToReservationCoupons?.(site.site_id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 dark:bg-slate-900/90 border border-sky-300 dark:border-sky-700 text-sky-900 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-950/60 transition-colors shadow-xs"
+                    >
+                      <Warehouse className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                      <span>{site.site_name}</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px] tabular-nums">
+                        {site.pending_pickup_count}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </div>
+          {onNavigateToReservationCoupons && (
+            <button
+              type="button"
+              onClick={() => onNavigateToReservationCoupons()}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs bg-sky-600 hover:bg-sky-700 text-white shadow-md shadow-sky-600/25 transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>Pantau Kupon KPT</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Prominent Banner for Pending Stock Opname Approvals (Issue #24) */}
       {Boolean(opnameSummary && opnameSummary.pending_approval_count > 0) && (

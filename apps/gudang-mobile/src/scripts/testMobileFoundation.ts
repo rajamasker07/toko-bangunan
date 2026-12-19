@@ -10,7 +10,9 @@ import {
   buildMovementsQueryString,
   buildNotificationsQueryString,
   buildOpnameSessionsQueryString,
+  buildPickupTicketsQueryString,
   buildProductsQueryString,
+  buildReservationCouponsQueryString,
   buildReservationsQueryString,
   buildWarehouseLocationsQueryString,
   extractBase64FromDataUri,
@@ -68,6 +70,10 @@ import {
   sortStoreFirstSites,
   sortWarehouseFirstSites,
 } from '../utils/siteStock';
+import {
+  formatCouponTtlRemaining,
+  getReservationItemFreeBalanceBase,
+} from '../utils/reservationCoupon';
 import {
   buildCachedApkFilename,
   compareSemver,
@@ -973,6 +979,99 @@ async function runTests() {
   assert.ok(buildGoodsReceiptsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
   assert.ok(buildOpnameSessionsQueryString({ siteId: 'site-g1' }).includes('siteId=site-g1'));
   console.log('   ✓ Preferensi MMKV activeSiteId, helper stok per lokasi, & query builder siteId akurat.');
+
+  // 11. Uji parser QR & query builder Tiket Ambil Kasir PKP-... (Issue #39)
+  console.log('11. Menguji parser QR & query builder Tiket Ambil Kasir (PKP-...) (Issue #39)...');
+  const pLinkScheme = parseWarehouseDeepLink('udsahabat://p/pkp-20261216-0001');
+  assert.deepEqual(pLinkScheme, {
+    type: 'pickup_ticket',
+    code: 'PKP-20261216-0001',
+    route: '/p/PKP-20261216-0001',
+  });
+  const pLinkLegacy = parseWarehouseDeepLink('bangunjaya://pickup/PKP-20261216-0002');
+  assert.equal(pLinkLegacy?.route, '/p/PKP-20261216-0002');
+  const pLinkRaw = parseWarehouseDeepLink('pkp-20261216-0003');
+  assert.deepEqual(pLinkRaw, {
+    type: 'pickup_ticket',
+    code: 'PKP-20261216-0003',
+    route: '/p/PKP-20261216-0003',
+  });
+  assert.equal(
+    resolveNotificationRoute(null, { ticket_code: 'pkp-20261216-0004' }),
+    '/p/PKP-20261216-0004'
+  );
+  const pkpQs = buildPickupTicketsQueryString({
+    status: 'PENDING_PICKUP',
+    siteId: 'site-g1',
+    search: 'PKP-20261216',
+    page: 1,
+    limit: 20,
+  });
+  assert.ok(pkpQs.includes('status=PENDING_PICKUP'));
+  assert.ok(pkpQs.includes('siteId=site-g1'));
+  assert.ok(pkpQs.includes('search=PKP-20261216'));
+  console.log('   ✓ Parser QR PKP-..., deep link notifikasi, & query builder tiket ambil kasir akurat.');
+
+  // 12. Uji parser QR, query builder & guard saldo bebas Kupon KPT-... (Issue #44)
+  console.log('12. Menguji parser QR, query builder & guard saldo Kupon Titipan (KPT-...) (Issue #44)...');
+  const kptScheme = parseWarehouseDeepLink('udsahabat://kpt/kpt-20261219-0001');
+  assert.deepEqual(kptScheme, {
+    type: 'reservation_coupon',
+    code: 'KPT-20261219-0001',
+    route: '/kpt/KPT-20261219-0001',
+  });
+  const kptLegacy = parseWarehouseDeepLink('bangunjaya://coupon/KPT-20261219-0002');
+  assert.equal(kptLegacy?.route, '/kpt/KPT-20261219-0002');
+  const kptSlash = parseWarehouseDeepLink('udsahabat:///kpt/KPT-20261219-0003');
+  assert.equal(kptSlash?.route, '/kpt/KPT-20261219-0003');
+  const kptRaw = parseWarehouseDeepLink('kpt-20261219-0004');
+  assert.deepEqual(kptRaw, {
+    type: 'reservation_coupon',
+    code: 'KPT-20261219-0004',
+    route: '/kpt/KPT-20261219-0004',
+  });
+  assert.equal(
+    resolveNotificationRoute(null, { coupon_code: 'kpt-20261219-0005' }),
+    '/kpt/KPT-20261219-0005'
+  );
+  const kptQs = buildReservationCouponsQueryString({
+    status: 'PENDING_PICKUP',
+    siteId: 'site-g1',
+    reservationId: 'res-1',
+    search: 'KPT-20261219',
+    page: 1,
+    limit: 20,
+  });
+  assert.ok(kptQs.includes('status=PENDING_PICKUP'));
+  assert.ok(kptQs.includes('siteId=site-g1'));
+  assert.ok(kptQs.includes('reservationId=res-1'));
+  assert.ok(kptQs.includes('search=KPT-20261219'));
+
+  // Guard saldo bebas TTP saat ada kupon aktif
+  assert.equal(
+    getReservationItemFreeBalanceBase({
+      qty_reserved_base: 100,
+      qty_picked_up_base: 20,
+      remaining_base: 80,
+      qty_active_coupons_base: 30,
+    }),
+    50
+  );
+  assert.equal(
+    getReservationItemFreeBalanceBase({
+      qty_reserved_base: 100,
+      qty_picked_up_base: 20,
+      remaining_base: 80,
+      qty_active_coupons_base: 80,
+      available_for_coupon_base: 0,
+    }),
+    0
+  );
+  assert.equal(
+    formatCouponTtlRemaining(new Date(Date.now() - 60_000).toISOString()),
+    'Sudah kadaluarsa'
+  );
+  console.log('   ✓ Parser QR KPT-..., notifikasi, query builder, & guard saldo bebas akurat.');
 
   console.log('\n✅ Semua pengujian Mobile Expo (termasuk In-App APK Updater) LULUS 100%!');
 }

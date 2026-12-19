@@ -11,6 +11,7 @@ import { StockController } from '../controllers/stockController.js';
 import { SupplierController } from '../controllers/supplierController.js';
 import { UnitController } from '../controllers/unitController.js';
 import { ReservationController } from '../controllers/reservationController.js';
+import { ReservationCouponController } from '../controllers/reservationCouponController.js';
 import { RoleController } from '../controllers/roleController.js';
 import { SupplierInvoiceController } from '../controllers/supplierInvoiceController.js';
 import { UserController } from '../controllers/userController.js';
@@ -26,6 +27,7 @@ import { MediaController } from '../controllers/mediaController.js';
 import { PriceHistoryController } from '../controllers/priceHistoryController.js';
 import { LogController } from '../controllers/logController.js';
 import { StorageSiteController } from '../controllers/storageSiteController.js';
+import { ServiceOrderController } from '../controllers/serviceOrderController.js';
 import { AppUpdateController } from '../controllers/appUpdateController.js';
 import { sendErrorResponse } from '../utils/errors.js';
 import { getAppVersionInfo } from '../utils/version.js';
@@ -650,6 +652,72 @@ router.post('/reservations/:id/pickup', requirePermission('reservations:pickup')
 router.patch('/reservations/:id/extend-deadline', requirePermission('reservations:pickup'), ReservationController.extendDeadline);
 router.post('/reservations/:id/cancel', requirePermission('reservations:cancel'), ReservationController.cancel);
 router.post('/reservations/:id/close-partial', requirePermission('reservations:cancel'), ReservationController.closePartial);
+
+// Reservation Pickup Coupons (Kupon Pengambilan Titipan Gudang KPT-... — Issue #42)
+router.post(
+  '/reservations/:id/coupons',
+  requirePermission('reservations:pickup'),
+  ReservationCouponController.issue
+);
+router.get(
+  '/reservation-coupons/config',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getConfig
+);
+router.put(
+  '/reservation-coupons/config',
+  requirePermission('master:write'),
+  ReservationCouponController.updateConfig
+);
+router.get(
+  '/reservation-coupons/by-code/:code',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getByCode
+);
+router.get(
+  '/reservation-coupons',
+  requirePermission('reservations:read'),
+  ReservationCouponController.list
+);
+router.get(
+  '/reservation-coupons/:id',
+  requirePermission('reservations:read'),
+  ReservationCouponController.getById
+);
+router.post(
+  '/reservation-coupons/:id/cancel',
+  requireAnyPermission('reservations:pickup', 'reservations:cancel'),
+  ReservationCouponController.cancel
+);
+router.post(
+  '/reservation-coupons/:id/redeem',
+  requireAnyPermission('reservations:pickup', 'stock:adjust'),
+  ReservationCouponController.redeem
+);
+
+// Service Orders (Nota Pesanan Pelayanan P-..., Soft-Hold & Konfirmasi Kasir — Issue #33)
+router.get('/service-orders/config', requirePermission('orders:read'), ServiceOrderController.getConfig);
+router.put('/service-orders/config', requirePermission('master:write'), ServiceOrderController.updateConfig);
+router.get('/service-orders/by-code/:code', requirePermission('orders:read'), ServiceOrderController.getByCode);
+router.get('/service-orders', requirePermission('orders:read'), ServiceOrderController.list);
+router.get('/service-orders/:id', requirePermission('orders:read'), ServiceOrderController.getById);
+router.post('/service-orders', requirePermission('orders:create'), ServiceOrderController.create);
+router.put(
+  '/service-orders/:id',
+  requireAnyPermission('orders:create', 'orders:confirm'),
+  ServiceOrderController.update
+);
+router.post('/service-orders/:id/confirm', requirePermission('orders:confirm'), ServiceOrderController.confirm);
+router.post('/service-orders/:id/cancel', requirePermission('orders:cancel'), ServiceOrderController.cancel);
+
+// Warehouse Pickup Tickets (Tiket Ambil Gudang PKP-... hasil konfirmasi kasir)
+router.get('/pickup-tickets', requirePermission('orders:read'), ServiceOrderController.listPickupTickets);
+router.get('/pickup-tickets/by-code/:code', requirePermission('orders:read'), ServiceOrderController.getPickupTicketByCode);
+router.post(
+  '/pickup-tickets/:id/complete',
+  requireAnyPermission('reservations:pickup', 'stock:adjust', 'orders:confirm'),
+  ServiceOrderController.completePickupTicket
+);
 
 // Bulk Import Data (.xlsx / .csv)
 router.get(

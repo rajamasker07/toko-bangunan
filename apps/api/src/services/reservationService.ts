@@ -11,6 +11,7 @@ import {
 } from '../utils/idempotency.js';
 import { roundStockQty } from '../validators/stockValidator.js';
 import { MediaService } from './mediaService.js';
+import { ReservationCouponService } from './reservationCouponService.js';
 import { SiteStockService, validateOptionalSiteIdentifier } from './siteStockService.js';
 
 export interface CreateReservationItemDto {
@@ -103,10 +104,7 @@ export class ReservationService {
     return `TTP-${dateStr}-${randomSuffix}`;
   }
 
-  /**
-   * Create a new reservation with hold on variant stocks
-   */
-  static async createReservation(input: CreateReservationDto) {
+  private static validateCreateReservationInput(input: CreateReservationDto) {
     if (!input.customer_name || !input.customer_name.trim()) {
       throw new Error('Nama pelanggan wajib diisi');
     }
@@ -116,131 +114,148 @@ export class ReservationService {
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new Error('Daftar barang reservasi tidak boleh kosong');
     }
+  }
+
+  /**
+   * Create a new reservation using an existing PostgreSQL transaction client.
+   * Allows callers (e.g. ServiceOrderService confirmation) to compose hold release +
+   * reservation creation atomically without nested connection/lock deadlocks.
+   */
+  static async createReservationWithClient(client: PoolClient, input: CreateReservationDto) {
+    this.validateCreateReservationInput(input);
 
     const requestedSiteId = validateOptionalSiteIdentifier(input.site_id);
+    const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
+
+    const reservationId = generateUUIDv7();
+    let reservationCode = this.generateReservationCode();
+
+    // Check unique reservation code (in rare case of collision)
+    let codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
+    while ((codeExists.rowCount ?? 0) > 0) {
+      reservationCode = this.generateReservationCode();
+      codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
+    }
+
+    const creator = (input.created_by || 'Admin').trim().slice(0, 100) || 'Admin';
+    const actorUserId = input.user_id || null;
+
+    // 1. Insert reservation header (dengan site_id)
+    await client.query(
+      `INSERT INTO stock_reservations (
+        id, reservation_code, site_id, invoice_no, customer_name, customer_phone, customer_address,
+        status, pickup_deadline, notes, created_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, $9, $10)`,
+      [
+        reservationId,
+        reservationCode,
+        targetSite.id,
+        input.invoice_no?.trim() || null,
+        input.customer_name.trim(),
+        input.customer_phone?.trim() || null,
+        input.customer_address?.trim() || null,
+        new Date(input.pickup_deadline),
+        input.notes?.trim() || null,
+        creator
+      ]
+    );
+
+    // 2. Process and validate each item terhadap saldo lokasi targetSite
+    for (const item of input.items) {
+      if (!item.variant_id || !item.unit_name) {
+        throw new Error('Setiap item reservasi wajib memiliki variant_id dan unit_name');
+      }
+
+      const qtyOrdered = Number(item.qty_ordered_unit);
+      if (isNaN(qtyOrdered) || qtyOrdered <= 0) {
+        throw new Error(`Jumlah pesanan untuk ${item.unit_name} harus lebih besar dari 0`);
+      }
+
+      const convFactor = Number(item.conversion_factor) > 0 ? Number(item.conversion_factor) : 1;
+      const qtyReservedBase = roundStockQty(
+        item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
+          ? Number(item.qty_reserved_base)
+          : qtyOrdered * convFactor
+      );
+
+      let lockedInfo;
+      try {
+        lockedInfo = await SiteStockService.lockVariantAndGetSiteStock(
+          client,
+          item.variant_id,
+          targetSite.id
+        );
+      } catch (err) {
+        if (err instanceof AppHttpError && err.code === 'VARIANT_NOT_FOUND') {
+          throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
+        }
+        throw err;
+      }
+
+      const { variant, siteStock } = lockedInfo;
+      const productId = item.product_id || variant.product_id;
+      const currentStock = siteStock.current_stock;
+      const currentReserved = roundStockQty(
+        siteStock.reserved_stock + siteStock.soft_hold_stock
+      );
+      const availableStock = siteStock.available_stock;
+
+      if (availableStock < qtyReservedBase) {
+        throw new Error(
+          `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
+        );
+      }
+
+      // Insert reservation item
+      const itemId = generateUUIDv7();
+      await client.query(
+        `INSERT INTO stock_reservation_items (
+          id, reservation_id, product_id, variant_id, unit_name, conversion_factor,
+          qty_ordered_unit, qty_reserved_base, qty_picked_up_base
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)`,
+        [
+          itemId,
+          reservationId,
+          productId,
+          item.variant_id,
+          item.unit_name,
+          convFactor,
+          qtyOrdered,
+          qtyReservedBase
+        ]
+      );
+
+      // Tambah reserved_stock pada lokasi targetSite + sinkronkan agregat product_variants + log RESERVATION_HOLD
+      await SiteStockService.mutateSiteStock(client, {
+        variantId: item.variant_id,
+        targetSite,
+        reservedDelta: qtyReservedBase,
+        movement: {
+          movementType: 'RESERVATION_HOLD',
+          quantityChangeOverride: 0,
+          referenceNo: reservationCode,
+          notes: `Penahanan stok reservasi ${reservationCode} di ${targetSite.name} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
+          createdBy: creator,
+          userId: actorUserId,
+        },
+      });
+    }
+
+    return await this.getReservationById(reservationId, client);
+  }
+
+  /**
+   * Create a new reservation with hold on variant stocks
+   */
+  static async createReservation(input: CreateReservationDto) {
+    this.validateCreateReservationInput(input);
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-
-      const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
-
-      const reservationId = generateUUIDv7();
-      let reservationCode = this.generateReservationCode();
-
-      // Check unique reservation code (in rare case of collision)
-      let codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
-      while ((codeExists.rowCount ?? 0) > 0) {
-        reservationCode = this.generateReservationCode();
-        codeExists = await client.query('SELECT 1 FROM stock_reservations WHERE reservation_code = $1', [reservationCode]);
-      }
-
-      const creator = (input.created_by || 'Admin').trim().slice(0, 100) || 'Admin';
-      const actorUserId = input.user_id || null;
-
-      // 1. Insert reservation header (dengan site_id)
-      await client.query(
-        `INSERT INTO stock_reservations (
-          id, reservation_code, site_id, invoice_no, customer_name, customer_phone, customer_address,
-          status, pickup_deadline, notes, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, $9, $10)`,
-        [
-          reservationId,
-          reservationCode,
-          targetSite.id,
-          input.invoice_no?.trim() || null,
-          input.customer_name.trim(),
-          input.customer_phone?.trim() || null,
-          input.customer_address?.trim() || null,
-          new Date(input.pickup_deadline),
-          input.notes?.trim() || null,
-          creator
-        ]
-      );
-
-      // 2. Process and validate each item terhadap saldo lokasi targetSite
-      for (const item of input.items) {
-        if (!item.variant_id || !item.unit_name) {
-          throw new Error('Setiap item reservasi wajib memiliki variant_id dan unit_name');
-        }
-
-        const qtyOrdered = Number(item.qty_ordered_unit);
-        if (isNaN(qtyOrdered) || qtyOrdered <= 0) {
-          throw new Error(`Jumlah pesanan untuk ${item.unit_name} harus lebih besar dari 0`);
-        }
-
-        const convFactor = Number(item.conversion_factor) > 0 ? Number(item.conversion_factor) : 1;
-        const qtyReservedBase = roundStockQty(
-          item.qty_reserved_base !== undefined && Number(item.qty_reserved_base) > 0
-            ? Number(item.qty_reserved_base)
-            : qtyOrdered * convFactor
-        );
-
-        let lockedInfo;
-        try {
-          lockedInfo = await SiteStockService.lockVariantAndGetSiteStock(
-            client,
-            item.variant_id,
-            targetSite.id
-          );
-        } catch (err) {
-          if (err instanceof AppHttpError && err.code === 'VARIANT_NOT_FOUND') {
-            throw new Error(`Varian produk dengan ID ${item.variant_id} tidak ditemukan.`);
-          }
-          throw err;
-        }
-
-        const { variant, siteStock } = lockedInfo;
-        const productId = item.product_id || variant.product_id;
-        const currentStock = siteStock.current_stock;
-        const currentReserved = roundStockQty(
-          siteStock.reserved_stock + siteStock.soft_hold_stock
-        );
-        const availableStock = siteStock.available_stock;
-
-        if (availableStock < qtyReservedBase) {
-          throw new Error(
-            `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
-          );
-        }
-
-        // Insert reservation item
-        const itemId = generateUUIDv7();
-        await client.query(
-          `INSERT INTO stock_reservation_items (
-            id, reservation_id, product_id, variant_id, unit_name, conversion_factor,
-            qty_ordered_unit, qty_reserved_base, qty_picked_up_base
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)`,
-          [
-            itemId,
-            reservationId,
-            productId,
-            item.variant_id,
-            item.unit_name,
-            convFactor,
-            qtyOrdered,
-            qtyReservedBase
-          ]
-        );
-
-        // Tambah reserved_stock pada lokasi targetSite + sinkronkan agregat product_variants + log RESERVATION_HOLD
-        await SiteStockService.mutateSiteStock(client, {
-          variantId: item.variant_id,
-          targetSite,
-          reservedDelta: qtyReservedBase,
-          movement: {
-            movementType: 'RESERVATION_HOLD',
-            quantityChangeOverride: 0,
-            referenceNo: reservationCode,
-            notes: `Penahanan stok reservasi ${reservationCode} di ${targetSite.name} untuk ${input.customer_name} (${qtyOrdered} ${item.unit_name} = ${qtyReservedBase} unit dasar)`,
-            createdBy: creator,
-            userId: actorUserId,
-          },
-        });
-      }
-
+      const created = await this.createReservationWithClient(client, input);
       await client.query('COMMIT');
-      return await this.getReservationById(reservationId);
+      return created;
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -253,6 +268,8 @@ export class ReservationService {
    * Get list of reservations with filtering, search, alert calculation, and pagination
    */
   static async getReservations(filters?: ReservationFilterOptions) {
+    await ReservationCouponService.releaseExpiredCoupons();
+
     const params: any[] = [];
     const conditions: string[] = [];
 
@@ -306,6 +323,7 @@ export class ReservationService {
         r.*,
         st.code as site_code,
         st.name as site_name,
+        st.site_type as site_type,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -350,7 +368,21 @@ export class ReservationService {
               'qty_reserved_base', sri.qty_reserved_base,
               'qty_picked_up_base', sri.qty_picked_up_base,
               'remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
-              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base)
+              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
+              'qty_active_coupons_base', COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0),
+              'available_for_coupon_base', GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0))
             ) ORDER BY sri.id ASC
           )
           FROM stock_reservation_items sri
@@ -425,6 +457,18 @@ export class ReservationService {
         r.*,
         st.code as site_code,
         st.name as site_name,
+        st.site_type as site_type,
+        (
+          SELECT COUNT(*)::int
+          FROM reservation_pickup_coupons rpc
+          WHERE rpc.reservation_id = r.id AND rpc.status = 'PENDING_PICKUP'
+        ) as active_coupons_count,
+        (
+          SELECT COALESCE(SUM(rpci.qty_coupon_base), 0)::numeric
+          FROM reservation_pickup_coupon_items rpci
+          JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+          WHERE rpc.reservation_id = r.id AND rpc.status = 'PENDING_PICKUP'
+        ) as total_active_coupons_base,
         CASE
           WHEN r.status IN ('PENDING', 'PARTIAL') AND r.pickup_deadline < CURRENT_TIMESTAMP THEN TRUE
           ELSE FALSE
@@ -464,7 +508,21 @@ export class ReservationService {
               'qty_reserved_base', sri.qty_reserved_base,
               'qty_picked_up_base', sri.qty_picked_up_base,
               'remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
-              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base)
+              'qty_remaining_base', (sri.qty_reserved_base - sri.qty_picked_up_base),
+              'qty_active_coupons_base', COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0),
+              'available_for_coupon_base', GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+                SELECT SUM(rpci.qty_coupon_base)
+                FROM reservation_pickup_coupon_items rpci
+                JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+                WHERE rpci.reservation_item_id = sri.id
+                  AND rpc.status = 'PENDING_PICKUP'
+              ), 0))
             ) ORDER BY sri.id ASC
           )
           FROM stock_reservation_items sri
@@ -472,6 +530,60 @@ export class ReservationService {
           JOIN product_variants pv ON sri.variant_id = pv.id
           WHERE sri.reservation_id = r.id
         ) as items,
+        (
+          SELECT json_agg(
+            json_build_object(
+              'id', rpc.id,
+              'coupon_code', rpc.coupon_code,
+              'reservation_id', rpc.reservation_id,
+              'site_id', rpc.site_id,
+              'status', rpc.status,
+              'receiver_name', rpc.receiver_name,
+              'vehicle_plate', rpc.vehicle_plate,
+              'notes', rpc.notes,
+              'expires_at', rpc.expires_at,
+              'issued_by_name', rpc.issued_by_name,
+              'handed_by_name', rpc.handed_by_name,
+              'picked_up_at', rpc.picked_up_at,
+              'cancelled_at', rpc.cancelled_at,
+              'cancel_reason', rpc.cancel_reason,
+              'expired_at', rpc.expired_at,
+              'created_at', rpc.created_at,
+              'total_qty_coupon_base', (
+                SELECT COALESCE(SUM(rpci.qty_coupon_base), 0)::float8
+                FROM reservation_pickup_coupon_items rpci
+                WHERE rpci.coupon_id = rpc.id
+              ),
+              'total_qty_actual_loaded_base', (
+                SELECT SUM(rpci.qty_actual_loaded_base)::float8
+                FROM reservation_pickup_coupon_items rpci
+                WHERE rpci.coupon_id = rpc.id
+              ),
+              'items', (
+                SELECT json_agg(
+                  json_build_object(
+                    'id', rpci.id,
+                    'coupon_id', rpci.coupon_id,
+                    'reservation_item_id', rpci.reservation_item_id,
+                    'product_id', rpci.product_id,
+                    'product_name', p2.name,
+                    'variant_id', rpci.variant_id,
+                    'variant_name', pv2.variant_name,
+                    'unit_name', rpci.unit_name,
+                    'qty_coupon_base', rpci.qty_coupon_base::float8,
+                    'qty_actual_loaded_base', rpci.qty_actual_loaded_base::float8
+                  ) ORDER BY rpci.created_at ASC, rpci.id ASC
+                )
+                FROM reservation_pickup_coupon_items rpci
+                JOIN products p2 ON p2.id = rpci.product_id
+                JOIN product_variants pv2 ON pv2.id = rpci.variant_id
+                WHERE rpci.coupon_id = rpc.id
+              )
+            ) ORDER BY rpc.created_at DESC
+          )
+          FROM reservation_pickup_coupons rpc
+          WHERE rpc.reservation_id = r.id
+        ) as coupons,
         (
           SELECT json_agg(
             json_build_object(
@@ -514,6 +626,9 @@ export class ReservationService {
         'INVALID_RESERVATION_ID'
       );
     }
+    if (db === pool) {
+      await ReservationCouponService.releaseExpiredCoupons();
+    }
     return this.queryReservationSingle('r.id = $1', trimmedId, db);
   }
 
@@ -525,6 +640,7 @@ export class ReservationService {
     if (!code) {
       throw new AppHttpError(400, 'Kode reservasi wajib diisi.', 'INVALID_RESERVATION_CODE');
     }
+    await ReservationCouponService.releaseExpiredCoupons();
     return this.queryReservationSingle(
       'UPPER(BTRIM(r.reservation_code)) = UPPER(BTRIM($1))',
       code
@@ -623,13 +739,34 @@ export class ReservationService {
         throw new Error('Reservasi ini telah dibatalkan dan tidak dapat diambil');
       }
 
-      // 2. Fetch reservation items
+      // Sweep kupon kadaluarsa milik reservasi ini agar kunci saldo akurat
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'EXPIRED',
+             expired_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'
+           AND expires_at <= CURRENT_TIMESTAMP`,
+        [trimmedId]
+      );
+
+      // 2. Fetch reservation items + saldo terkunci kupon aktif
       const itemsRes = await client.query(
         `SELECT sri.*, p.name as product_name, pv.variant_name, pv.sku,
-                (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = true LIMIT 1) as base_unit_name
+                (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = true LIMIT 1) as base_unit_name,
+                COALESCE(active.active_qty, 0)::numeric as active_coupon_qty
          FROM stock_reservation_items sri
          JOIN products p ON sri.product_id = p.id
          JOIN product_variants pv ON sri.variant_id = pv.id
+         LEFT JOIN (
+           SELECT rpci.reservation_item_id, SUM(rpci.qty_coupon_base) as active_qty
+           FROM reservation_pickup_coupon_items rpci
+           JOIN reservation_pickup_coupons rpc ON rpc.id = rpci.coupon_id
+           WHERE rpc.reservation_id = $1
+             AND rpc.status = 'PENDING_PICKUP'
+           GROUP BY rpci.reservation_item_id
+         ) active ON active.reservation_item_id = sri.id
          WHERE sri.reservation_id = $1`,
         [id]
       );
@@ -667,9 +804,18 @@ export class ReservationService {
         const pickupQtyBase = roundStockQty(rawPickupQty);
 
         const remainingBase = roundStockQty(Number(itemRow.qty_reserved_base) - Number(itemRow.qty_picked_up_base));
+        const activeCouponQty = roundStockQty(Number(itemRow.active_coupon_qty || 0));
+        const availableWithoutCoupon = roundStockQty(remainingBase - activeCouponQty);
         if (pickupQtyBase > remainingBase) {
           throw new Error(
             `Jumlah pengambilan (${pickupQtyBase}) melebihi sisa barang yang ditahan (${remainingBase}) untuk "${itemRow.product_name} - ${itemRow.variant_name}"`
+          );
+        }
+        if (pickupQtyBase > availableWithoutCoupon) {
+          throw new AppHttpError(
+            409,
+            `Jumlah pengambilan langsung (${pickupQtyBase}) melebihi sisa saldo bebas (${availableWithoutCoupon}) untuk "${itemRow.product_name} - ${itemRow.variant_name}". Sebanyak ${activeCouponQty} unit sedang terkunci kupon KPT-... aktif.`,
+            'RESERVATION_LOCKED_BY_COUPONS'
           );
         }
 
@@ -914,6 +1060,20 @@ export class ReservationService {
         }
       }
 
+      // 1b. Batalkan kupon KPT-... yang masih PENDING_PICKUP agar tidak menggantung
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'CANCELLED',
+             cancel_reason = $2,
+             cancelled_by = $3,
+             cancelled_by_name = $4,
+             cancelled_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'`,
+        [id, `Reservasi induk dibatalkan: ${cancelReason.trim()}`, actorUserId, creator]
+      );
+
       // 2. Update reservation status to CANCELLED
       await client.query(
         `UPDATE stock_reservations
@@ -1013,6 +1173,20 @@ export class ReservationService {
           });
         }
       }
+
+      // 3b. Batalkan kupon KPT-... yang masih PENDING_PICKUP agar tidak menggantung
+      await client.query(
+        `UPDATE reservation_pickup_coupons
+         SET status = 'CANCELLED',
+             cancel_reason = $2,
+             cancelled_by = $3,
+             cancelled_by_name = $4,
+             cancelled_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE reservation_id = $1
+           AND status = 'PENDING_PICKUP'`,
+        [id, `Reservasi diselesaikan sebagian (${input.settlement_type}): ${input.reason.trim()}`, actorUserId, closer]
+      );
 
       // 4. Update stock_reservations set status = 'CLOSED_PARTIAL', settlement_type = $1, settlement_notes = $2, closed_at = CURRENT_TIMESTAMP, completed_at = CURRENT_TIMESTAMP
       await client.query(

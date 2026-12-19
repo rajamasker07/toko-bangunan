@@ -940,6 +940,23 @@ export type {
   StoreReplenishmentWarehouseSource,
   StoreReplenishmentAlertItem,
   StoreReplenishmentAlertsResponse,
+  WarehousePickupTicketStatus,
+  WarehousePickupTicketItem,
+  WarehousePickupTicket,
+  WarehousePickupTicketSiteSummary,
+  WarehousePickupTicketSummary,
+  WarehousePickupTicketListFilters,
+  WarehousePickupTicketListResponse,
+  CompletePickupTicketRequest,
+  ReservationPickupCouponStatus,
+  ReservationPickupCouponConfig,
+  ReservationPickupCouponItem,
+  ReservationPickupCoupon,
+  ReservationPickupCouponSiteSummary,
+  ReservationPickupCouponSummary,
+  ReservationPickupCouponListFilters,
+  ReservationPickupCouponListResponse,
+  CancelReservationPickupCouponRequest,
 } from '@sahabat/shared/types';
 
 export type GoodsReceiptItemRecord = SharedGoodsReceiptItemRecord<VariantUnit>;

@@ -56,7 +56,7 @@ const DEFAULT_BARCODE_TYPES: BarcodeType[] = [
 export const WarehouseBarcodeScanner: React.FC<WarehouseBarcodeScannerProps> = ({
   visible,
   title = 'Pindai Barcode / QR Gudang',
-  subtitle = 'Arahkan kamera ke barcode kemasan, QR rak (udsahabat://), atau tiket TTP-...',
+  subtitle = 'Arahkan kamera ke barcode kemasan, QR rak (udsahabat://), atau tiket PKP-... / TTP-...',
   supportedTypes = DEFAULT_BARCODE_TYPES,
   cooldownMs = 1500,
   onClose,
@@ -327,7 +327,7 @@ export const WarehouseBarcodeScanner: React.FC<WarehouseBarcodeScannerProps> = (
               autoFocus={isWeb}
               returnKeyType="search"
               onSubmitEditing={handleManualSubmit}
-              placeholder="Barcode / udsahabat://v/... / TTP-..."
+              placeholder="Barcode / udsahabat://... / PKP-... / TTP-..."
               placeholderTextColor={colors.textMuted}
               style={[
                 styles.manualInput,

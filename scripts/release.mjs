@@ -13,6 +13,7 @@ const ROOT_PKG_PATH = path.join(ROOT_DIR, 'package.json');
 const BACKEND_PKG_PATH = path.join(ROOT_DIR, 'apps', 'api', 'package.json');
 const FRONTEND_PKG_PATH = path.join(ROOT_DIR, 'apps', 'admin-web', 'package.json');
 const MOBILE_PKG_PATH = path.join(ROOT_DIR, 'apps', 'gudang-mobile', 'package.json');
+const KASIR_MOBILE_PKG_PATH = path.join(ROOT_DIR, 'apps', 'kasir-mobile', 'package.json');
 const SHARED_PKG_PATH = path.join(ROOT_DIR, 'packages', 'shared', 'package.json');
 const CHANGELOG_PATH = path.join(ROOT_DIR, 'CHANGELOG.md');
 
@@ -196,6 +197,7 @@ function main() {
       BACKEND_PKG_PATH,
       FRONTEND_PKG_PATH,
       MOBILE_PKG_PATH,
+      KASIR_MOBILE_PKG_PATH,
       SHARED_PKG_PATH,
     ]) {
       if (fs.existsSync(pkgPath)) {
@@ -255,6 +257,7 @@ function main() {
     BACKEND_PKG_PATH,
     FRONTEND_PKG_PATH,
     MOBILE_PKG_PATH,
+    KASIR_MOBILE_PKG_PATH,
     SHARED_PKG_PATH,
   ]) {
     if (fs.existsSync(pkgPath)) {
@@ -275,6 +278,7 @@ function main() {
       'apps/api/package.json',
       'apps/admin-web/package.json',
       ...(fs.existsSync(MOBILE_PKG_PATH) ? ['apps/gudang-mobile/package.json'] : []),
+      ...(fs.existsSync(KASIR_MOBILE_PKG_PATH) ? ['apps/kasir-mobile/package.json'] : []),
       ...(fs.existsSync(SHARED_PKG_PATH) ? ['packages/shared/package.json'] : []),
       'CHANGELOG.md',
     ].join(' ');

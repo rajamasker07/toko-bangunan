@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -59,6 +61,19 @@ export default function WarehouseLocationsDirectoryScreen() {
   const [searchText, setSearchText] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [fabExpanded, setFabExpanded] = useState(true);
+  const lastScrollY = useRef(0);
+
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y;
+    const prev = lastScrollY.current;
+    if (y > prev + 10 && y > 32 && fabExpanded) {
+      setFabExpanded(false);
+    } else if ((y < prev - 8 || y <= 10) && !fabExpanded) {
+      setFabExpanded(true);
+    }
+    lastScrollY.current = y;
+  };
 
   // Modal Tambah Lokasi Baru
   const [createOpen, setCreateOpen] = useState(false);
@@ -162,6 +177,8 @@ export default function WarehouseLocationsDirectoryScreen() {
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
       <ScrollView
         contentContainerStyle={styles.content}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
         refreshControl={
           <RefreshControl
             refreshing={(summaryFetching || listFetching) && !listLoading}
@@ -219,28 +236,7 @@ export default function WarehouseLocationsDirectoryScreen() {
           </View>
         </View>
 
-        {/* 2. Tombol Aksi Utama */}
-        <View style={styles.actionsRow}>
-          <FieldButton
-            label="Scan QR Lokasi"
-            compact
-            style={styles.flex}
-            icon={<Ionicons name="qr-code-outline" size={18} color={colors.primaryText} />}
-            onPress={() => setScannerOpen(true)}
-          />
-          {canManageLocations ? (
-            <FieldButton
-              label="Tambah Lokasi"
-              variant="secondary"
-              compact
-              style={styles.flex}
-              icon={<Ionicons name="add-circle-outline" size={18} color={colors.text} />}
-              onPress={() => setCreateOpen(true)}
-            />
-          ) : null}
-        </View>
-
-        {/* 3. Pencarian & Filter */}
+        {/* 2. Pencarian & Filter */}
         <View
           style={[
             styles.searchBox,
@@ -454,6 +450,53 @@ export default function WarehouseLocationsDirectoryScreen() {
         )}
       </ScrollView>
 
+      {/* Dual Stacked FABs: Scan QR (sekunder) + Tambah Lokasi (primer) */}
+      <View style={styles.fabStack}>
+        <Pressable
+          onPress={() => {
+            triggerFieldFeedback('tap');
+            setScannerOpen(true);
+          }}
+          accessibilityLabel="Scan QR lokasi rak"
+          style={({ pressed }) => [
+            styles.fabSecondary,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.borderStrong,
+              borderWidth: colors.borderWidth,
+              opacity: pressed ? 0.9 : 1,
+              transform: [{ scale: pressed ? 0.95 : 1 }],
+            },
+          ]}
+        >
+          <Ionicons name="qr-code-outline" size={22} color={colors.primary} />
+        </Pressable>
+
+        {canManageLocations ? (
+          <Pressable
+            onPress={() => {
+              triggerFieldFeedback('tap');
+              setCreateOpen(true);
+            }}
+            accessibilityLabel="Tambah lokasi rak baru"
+            style={({ pressed }) => [
+              styles.fabPrimary,
+              fabExpanded ? styles.fabExpanded : styles.fabShrunk,
+              {
+                backgroundColor: colors.primary,
+                opacity: pressed ? 0.9 : 1,
+                transform: [{ scale: pressed ? 0.96 : 1 }],
+              },
+            ]}
+          >
+            <Ionicons name="add" size={24} color={colors.primaryText} />
+            {fabExpanded ? (
+              <Text style={[styles.fabLabel, { color: colors.primaryText }]}>Tambah Lokasi</Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+      </View>
+
       {/* Scanner QR Lokasi */}
       <WarehouseBarcodeScanner
         visible={scannerOpen}
@@ -637,7 +680,50 @@ export default function WarehouseLocationsDirectoryScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   container: { flex: 1 },
-  content: { padding: 16, gap: 12, paddingBottom: 32 },
+  content: { padding: 16, gap: 12, paddingBottom: 156 },
+  fabStack: {
+    position: 'absolute',
+    right: 18,
+    bottom: 22,
+    alignItems: 'flex-end',
+    gap: 12,
+  },
+  fabSecondary: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.2,
+    shadowRadius: 5,
+    elevation: 5,
+  },
+  fabPrimary: {
+    height: 54,
+    borderRadius: 27,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 7,
+  },
+  fabExpanded: {
+    paddingHorizontal: 18,
+    gap: 6,
+  },
+  fabShrunk: {
+    width: 54,
+    paddingHorizontal: 0,
+  },
+  fabLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
   kpiRow: { flexDirection: 'row', gap: 8 },
   kpiCard: { flex: 1, borderRadius: RADII.lg, padding: 12, alignItems: 'center' },
   kpiVal: { fontSize: 22, fontWeight: '900' },

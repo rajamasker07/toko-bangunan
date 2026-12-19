@@ -22,11 +22,10 @@ import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { FieldButton } from '../../src/components/ui/FieldButton';
 import { MovementAuditCard } from '../../src/components/audit/MovementAuditCard';
 import { SwitchOperatorModal } from '../../src/components/operations/SwitchOperatorModal';
-import { MIN_TOUCH_SIZE, RADII, THEME_LABELS } from '../../src/theme/tokens';
+import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { getRoleDisplayLabel } from '../../src/utils/rbac';
 import { getSiteTypeLabel } from '../../src/utils/siteStock';
-import type { ThemeMode } from '../../src/storage/preferences';
 
 /**
  * Dashboard Tugas Harian & Ringkasan Audit Mutasi (E1)
@@ -36,7 +35,7 @@ export default function HomeDashboardScreen() {
   const router = useRouter();
   const { user, pinEnabled, biometricEnabled, lockSession, can } = useAuth();
   const { activeSite, openSitePicker } = useActiveSite();
-  const { colors, mode, setThemeMode } = useAppTheme();
+  const { colors } = useAppTheme();
   const { isOffline, mirrorStats, pendingCount, conflictCount, failedCount } = useOfflineSync();
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
 
@@ -115,7 +114,6 @@ export default function HomeDashboardScreen() {
     refetchInterval: 60_000,
   });
 
-  const themeOptions: ThemeMode[] = ['light', 'dark', 'outdoor'];
   const lowStockItems = summary?.low_stock_items || [];
   const recentMovements = (summary?.recent_movements || []).slice(0, 5);
 
@@ -131,20 +129,8 @@ export default function HomeDashboardScreen() {
     void refetchNotifUnread();
   };
 
-  const opnameBadgeLabel = (() => {
-    const pending = opnameSummary?.pending_approval_count ?? 0;
-    const active = opnameSummary?.in_progress_count ?? 0;
-    if (pending > 0 && active > 0) {
-      return `Stock Opname (${active} Aktif • ${pending} Approval)`;
-    }
-    if (pending > 0) {
-      return `Stock Opname (${pending} Menunggu Approval)`;
-    }
-    if (active > 0) {
-      return `Stock Opname (${active} Berlangsung)`;
-    }
-    return 'Stock Opname Terstruktur (Cycle Count)';
-  })();
+  const opnameAlertCount =
+    (opnameSummary?.pending_approval_count ?? 0) + (opnameSummary?.in_progress_count ?? 0);
 
   return (
     <ScrollView
@@ -320,40 +306,6 @@ export default function HomeDashboardScreen() {
             <Ionicons name="chevron-down" size={14} color={colors.text} />
           </View>
         </Pressable>
-
-        {/* Compact Theme Switcher */}
-        <View style={styles.themeRow}>
-          {themeOptions.map((opt) => {
-            const active = mode === opt;
-            return (
-              <Pressable
-                key={opt}
-                onPress={() => {
-                  triggerFieldFeedback('tap');
-                  setThemeMode(opt);
-                }}
-                style={[
-                  styles.themeChip,
-                  {
-                    backgroundColor: active ? colors.primary : colors.surfaceAlt,
-                    borderColor: active ? colors.primary : colors.borderStrong,
-                    borderWidth: colors.borderWidth,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.themeChipText,
-                    { color: active ? colors.primaryText : colors.text },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {THEME_LABELS[opt]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
       </View>
 
       {/* 1b. Status Mode Offline, Cermin Lokal & Antrean Sync (Issue #20) */}
@@ -488,8 +440,8 @@ export default function HomeDashboardScreen() {
             onPress={() => {
               triggerFieldFeedback('tap');
               router.push({
-                pathname: '/(tabs)/reservations',
-                params: { filter: 'overdue' },
+                pathname: '/(tabs)/queue',
+                params: { section: 'reservations' },
               } as any);
             }}
             style={({ pressed }) => [
@@ -560,8 +512,8 @@ export default function HomeDashboardScreen() {
             onPress={() => {
               triggerFieldFeedback('tap');
               router.push({
-                pathname: '/(tabs)/reservations',
-                params: { filter: 'active' },
+                pathname: '/(tabs)/queue',
+                params: { section: 'reservations' },
               } as any);
             }}
             style={({ pressed }) => [
@@ -588,127 +540,122 @@ export default function HomeDashboardScreen() {
         </View>
       </View>
 
-      {/* 3. Operational 1-Tap Field Shortcuts */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: colors.borderWidth,
-          },
-        ]}
-      >
-        <Text style={[styles.cardTitle, { color: colors.text }]}>Akses Cepat Gudang</Text>
-        <View style={styles.actionsStack}>
-          <FieldButton
-            label="Scan Kamera Barcode / QR"
-            onPress={() =>
-              router.push({
-                pathname: '/(tabs)/scan',
-                params: { openScanner: String(Date.now()) },
-              } as any)
-            }
-            icon={<Ionicons name="scan-outline" size={22} color={colors.primaryText} />}
-          />
-          <View style={styles.feedbackRow}>
-            <FieldButton
-              label="Material Curah"
-              variant="secondary"
-              compact
-              style={styles.flexBtn}
-              onPress={() =>
-                router.push({ pathname: '/(tabs)/scan', params: { tab: 'bulk' } } as any)
-              }
-              icon={<Ionicons name="layers-outline" size={18} color={colors.text} />}
-            />
-            <FieldButton
-              label="Antrean Titipan"
-              variant="secondary"
-              compact
-              style={styles.flexBtn}
-              onPress={() => router.push('/(tabs)/reservations')}
-              icon={<Ionicons name="bag-handle-outline" size={18} color={colors.text} />}
-            />
+      {/* 3. Operational Quick Access — Compact 3x2 Icon Grid (tanpa duplikasi menu bawah) */}
+      {canReadMovements ? (
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>Operasional Gudang</Text>
+            <Text style={[styles.shortcutSubtitle, { color: colors.textMuted }]}>6 modul inti</Text>
           </View>
-          {canReadMovements ? (
-            <FieldButton
-              label="Transfer Stok Antar-Lokasi"
-              variant="primary"
-              compact
-              onPress={() => router.push('/transfers' as any)}
-              icon={<Ionicons name="swap-horizontal-outline" size={18} color={colors.primaryText} />}
-            />
-          ) : null}
-          {canReadMovements ? (
-            <FieldButton
-              label={
-                (giSummary?.today_count ?? 0) > 0
-                  ? `Barang Keluar / Outbound (${giSummary?.today_count} Hari Ini)`
-                  : 'Catat Barang Keluar (Multi-Item)'
-              }
-              variant="danger"
-              compact
-              onPress={() => router.push('/outbound' as any)}
-              icon={<Ionicons name="exit-outline" size={18} color="#ffffff" />}
-            />
-          ) : null}
-          {canReadMovements ? (
-            <FieldButton
-              label={
-                (grSummary?.active_count ?? 0) > 0
-                  ? `Penerimaan Truk / Nota (${grSummary?.active_count} Aktif)`
-                  : 'Penerimaan Truk / Nota Supplier'
-              }
-              variant="success"
-              compact
-              onPress={() => router.push('/receiving' as any)}
-              icon={<Ionicons name="cube-outline" size={18} color="#ffffff" />}
-            />
-          ) : null}
-          {canReadMovements ? (
-            <FieldButton
-              label={opnameBadgeLabel}
-              variant={(opnameSummary?.pending_approval_count ?? 0) > 0 ? 'primary' : 'secondary'}
-              compact
-              onPress={() => router.push('/opname' as any)}
-              icon={
-                <Ionicons
-                  name="clipboard-outline"
-                  size={18}
-                  color={
-                    (opnameSummary?.pending_approval_count ?? 0) > 0
-                      ? colors.primaryText
-                      : colors.text
-                  }
-                />
-              }
-            />
-          ) : null}
-          {canReadMovements ? (
-            <FieldButton
-              label={
-                (locationSummary?.active_locations_count ?? 0) > 0
-                  ? `Lokasi Rak / Zona (${locationSummary?.active_locations_count} Aktif)`
-                  : 'Lokasi Rak / Zona Gudang'
-              }
-              variant="secondary"
-              compact
-              onPress={() => router.push('/locations' as any)}
-              icon={<Ionicons name="location-outline" size={18} color={colors.text} />}
-            />
-          ) : null}
-          {canReadMovements ? (
-            <FieldButton
-              label="Riwayat Audit Mutasi Stok"
-              variant="outline"
-              compact
-              onPress={() => router.push('/movements' as any)}
-              icon={<Ionicons name="receipt-outline" size={18} color={colors.text} />}
-            />
-          ) : null}
+          <View style={styles.shortcutGrid}>
+            {[
+              {
+                key: 'outbound',
+                label: 'Barang Keluar',
+                icon: 'exit-outline' as const,
+                tint: colors.danger,
+                bg: colors.dangerSoft,
+                badge: giSummary?.today_count ?? 0,
+                badgeBg: colors.danger,
+                onPress: () => router.push('/outbound' as any),
+              },
+              {
+                key: 'receiving',
+                label: 'Penerimaan',
+                icon: 'cube-outline' as const,
+                tint: colors.success,
+                bg: colors.successSoft,
+                badge: grSummary?.active_count ?? 0,
+                badgeBg: colors.success,
+                onPress: () => router.push('/receiving' as any),
+              },
+              {
+                key: 'transfers',
+                label: 'Transfer Stok',
+                icon: 'swap-horizontal-outline' as const,
+                tint: colors.primary,
+                bg: colors.primarySoft,
+                badge: 0,
+                badgeBg: colors.primary,
+                onPress: () => router.push('/transfers' as any),
+              },
+              {
+                key: 'opname',
+                label: 'Stock Opname',
+                icon: 'clipboard-outline' as const,
+                tint: colors.warning,
+                bg: colors.warningSoft,
+                badge: opnameAlertCount,
+                badgeBg: colors.warning,
+                onPress: () => router.push('/opname' as any),
+              },
+              {
+                key: 'locations',
+                label: 'Lokasi Rak',
+                icon: 'location-outline' as const,
+                tint: colors.info,
+                bg: colors.infoSoft,
+                badge: locationSummary?.active_locations_count ?? 0,
+                badgeBg: colors.info,
+                onPress: () => router.push('/locations' as any),
+              },
+              {
+                key: 'movements',
+                label: 'Mutasi Stok',
+                icon: 'time-outline' as const,
+                tint: colors.textSecondary,
+                bg: colors.surfaceAlt,
+                badge: 0,
+                badgeBg: colors.primary,
+                onPress: () => router.push('/movements' as any),
+              },
+            ].map((item) => (
+              <Pressable
+                key={item.key}
+                onPress={() => {
+                  triggerFieldFeedback('tap');
+                  item.onPress();
+                }}
+                style={({ pressed }) => [
+                  styles.shortcutTile,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: colors.border,
+                    borderWidth: colors.borderWidth,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                ]}
+              >
+                {item.badge > 0 ? (
+                  <View style={[styles.shortcutBadge, { backgroundColor: item.badgeBg }]}>
+                    <Text style={styles.shortcutBadgeText}>
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </Text>
+                  </View>
+                ) : null}
+                <View style={[styles.shortcutIconWrap, { backgroundColor: item.bg }]}>
+                  <Ionicons name={item.icon} size={22} color={item.tint} />
+                </View>
+                <Text
+                  style={[styles.shortcutLabel, { color: colors.text }]}
+                  numberOfLines={2}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       {/* 4. Critical / Low Stock Quick List */}
       {lowStockItems.length > 0 ? (
@@ -949,21 +896,55 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
   },
-  themeRow: {
-    flexDirection: 'row',
-    gap: 8,
+  shortcutSubtitle: {
+    fontSize: 11,
+    fontWeight: '700',
   },
-  themeChip: {
-    flex: 1,
-    minHeight: 40,
+  shortcutGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  shortcutTile: {
+    position: 'relative',
+    width: '30.5%',
+    flexGrow: 1,
     borderRadius: RADII.lg,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
+    gap: 8,
+    minHeight: 92,
   },
-  themeChipText: {
-    fontSize: 12,
+  shortcutIconWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shortcutBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shortcutBadgeText: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  shortcutLabel: {
+    fontSize: 11,
     fontWeight: '800',
+    textAlign: 'center',
+    lineHeight: 14,
   },
   kpiSection: {
     gap: 10,

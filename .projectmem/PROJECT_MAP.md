@@ -8,9 +8,10 @@ POS & inventory system for a building-materials store. pnpm workspaces + Turbore
 | `apps/api/` | `@sahabat/api` | Express + TypeScript + PostgreSQL | REST API, all business logic |
 | `apps/admin-web/` | `@sahabat/admin-web` | React 19 + Vite + Tailwind | Admin web UI (dark/light mode) |
 | `apps/gudang-mobile/` | `@sahabat/gudang-mobile` | Expo SDK 58, expo-router, React Query | Warehouse app: barcode scan, receiving, opname, outbound, offline-first |
+| `apps/kasir-mobile/` | `@sahabat/kasir-mobile` | Expo SDK 58, expo-router, React Query | Tablet landscape cashier/pelayanan app (`com.udsahabat.kasir`): multi-site stock check, service orders `P-...`, PIN switch, incoming transfers |
 | `packages/shared/` | `@sahabat/shared` | Pure TS | Shared contracts: RBAC, decimal, format, unit conversion, WhatsApp, validation, DTOs |
 
-Dependency direction: `api`, `admin-web`, `gudang-mobile` -> `shared`. Never import between apps.
+Dependency direction: `api`, `admin-web`, `gudang-mobile`, `kasir-mobile` -> `shared`. Never import between apps.
 `shared` is built on `postinstall`; rebuild it (`pnpm --filter @sahabat/shared build`) after editing.
 
 ## API layout (`apps/api/src`)
