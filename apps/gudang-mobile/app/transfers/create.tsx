@@ -16,10 +16,16 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useActiveSite } from '../../src/context/ActiveSiteContext';
+import { useFeatureFlags } from '../../src/context/FeatureFlagContext';
+import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
-import { isNetworkOfflineError, mobileApi } from '../../src/services/apiClient';
+import {
+  isFeatureDisabledError,
+  isNetworkOfflineError,
+  mobileApi,
+} from '../../src/services/apiClient';
 import { catalogRepository } from '../../src/offline/catalogRepository';
 import { formatQty, parseDecimal, roundQty } from '../../src/utils/decimal';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
@@ -60,8 +66,12 @@ export default function CreateStockTransferScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { sites, activeSiteId, activeSite, openSitePicker } = useActiveSite();
+  const { isEnabled, getMessage, refresh: refreshFlags, markDisabled } = useFeatureFlags();
   const { colors } = useAppTheme();
   const { isOffline } = useOfflineSync();
+
+  const isTransferEnabled = isEnabled(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER);
+  const transferDisabledMessage = getMessage(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER);
 
   useWarehouseKeepAwake('stock-transfer-create-screen', true);
 
@@ -236,6 +246,11 @@ export default function CreateStockTransferScreen() {
 
   const handleSubmit = async () => {
     setErrorMsg(null);
+    if (!isTransferEnabled) {
+      setErrorMsg(transferDisabledMessage);
+      await triggerFieldFeedback('warning');
+      return;
+    }
     if (isOffline) {
       setErrorMsg('Transfer stok membutuhkan koneksi ke server.');
       await triggerFieldFeedback('warning');
@@ -293,7 +308,13 @@ export default function CreateStockTransferScreen() {
       );
     } catch (err: any) {
       await triggerFieldFeedback('error');
-      setErrorMsg(err?.message || 'Gagal memproses transfer stok.');
+      if (isFeatureDisabledError(err)) {
+        const msg = err?.message || transferDisabledMessage;
+        markDisabled(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER, msg);
+        setErrorMsg(msg);
+      } else {
+        setErrorMsg(err?.message || 'Gagal memproses transfer stok.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -309,6 +330,30 @@ export default function CreateStockTransferScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        {!isTransferEnabled ? (
+          <View
+            style={[
+              styles.errorBanner,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+                borderWidth: colors.borderWidth,
+                alignItems: 'center',
+              },
+            ]}
+          >
+            <Ionicons name="construct-outline" size={18} color={colors.warning} />
+            <Text style={[styles.errorText, { color: colors.warning }]}>
+              {transferDisabledMessage}
+            </Text>
+            <Pressable onPress={() => void refreshFlags()} hitSlop={8}>
+              <Text style={[styles.errorText, { color: colors.warning, fontWeight: '800', flex: 0 }]}>
+                Cek Ulang
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {errorMsg ? (
           <View
             style={[
@@ -609,7 +654,14 @@ export default function CreateStockTransferScreen() {
               : `Kirim ke ${selectedDestination?.name || 'Tujuan'} (${cart.length} Item)`
           }
           loading={submitting}
-          disabled={isOffline || !activeSiteId || !toSiteId || cart.length === 0 || hasInvalidLine}
+          disabled={
+            isOffline ||
+            !isTransferEnabled ||
+            !activeSiteId ||
+            !toSiteId ||
+            cart.length === 0 ||
+            hasInvalidLine
+          }
           onPress={() => void handleSubmit()}
           icon={<Ionicons name="send" size={18} color={colors.primaryText} />}
         />

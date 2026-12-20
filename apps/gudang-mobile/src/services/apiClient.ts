@@ -1,5 +1,6 @@
 import { SECURE_KEYS, secureStorage } from '../storage/secureStorage';
 import { preferencesStore } from '../storage/preferences';
+import type { FeatureFlag } from '@sahabat/shared/feature-flags';
 import type {
   AddGoodsReceiptItemRequest,
   AdjustStockRequest,
@@ -115,6 +116,12 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function isFeatureDisabledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { status?: unknown; code?: unknown };
+  return candidate.status === 503 || candidate.code === 'FEATURE_DISABLED';
 }
 
 export function isNetworkOfflineError(err: unknown): boolean {
@@ -1318,6 +1325,8 @@ export const mobileApi = {
       },
     };
   },
+
+  getFeatureFlags: () => fetchJson<FeatureFlag[]>('/features'),
 
   getStockTransferById: (id: string) =>
     fetchJson<StockTransfer>(`/stock-transfers/${encodeURIComponent(id.trim())}`),

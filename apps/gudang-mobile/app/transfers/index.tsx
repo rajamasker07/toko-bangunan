@@ -16,6 +16,8 @@ import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
+import { useFeatureFlags } from '../../src/context/FeatureFlagContext';
+import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
 import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useOfflineSync } from '../../src/context/OfflineSyncContext';
@@ -61,12 +63,15 @@ function getTransferStatusMeta(status: StockTransferStatus) {
 export default function StockTransfersListScreen() {
   const router = useRouter();
   const { can } = useAuth();
+  const { isEnabled, getMessage, refresh: refreshFlags } = useFeatureFlags();
   const { activeSiteId, activeSite, openSitePicker } = useActiveSite();
   const { colors } = useAppTheme();
   const { isOffline } = useOfflineSync();
 
   useWarehouseKeepAwake('stock-transfers-list-screen', true);
 
+  const isTransferEnabled = isEnabled(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER);
+  const transferDisabledMessage = getMessage(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER);
   const canCreateTransfer = can('transfers:create');
 
   const [tab, setTab] = useState<TransferTab>('outgoing');
@@ -231,12 +236,35 @@ export default function StockTransfersListScreen() {
             <FieldButton
               label="Kirim Stok"
               compact
-              disabled={isOffline}
+              disabled={isOffline || !isTransferEnabled}
               onPress={() => router.push('/transfers/create' as any)}
               icon={<Ionicons name="send-outline" size={16} color={colors.primaryText} />}
             />
           ) : null}
         </View>
+
+        {!isTransferEnabled ? (
+          <View
+            style={[
+              styles.routeStrip,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+                alignItems: 'center',
+              },
+            ]}
+          >
+            <Ionicons name="construct-outline" size={18} color={colors.warning} />
+            <Text style={[styles.metaText, { color: colors.warning, flex: 1 }]}>
+              {transferDisabledMessage}
+            </Text>
+            <Pressable onPress={() => void refreshFlags()} hitSlop={8}>
+              <Text style={[styles.metaText, { color: colors.warning, fontWeight: '800' }]}>
+                Cek Ulang
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {/* Summary KPI Strip */}
         {summary ? (

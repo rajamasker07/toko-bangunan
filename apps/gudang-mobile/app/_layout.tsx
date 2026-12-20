@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { ThemeProvider, useAppTheme } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
+import { FeatureFlagProvider } from '../src/context/FeatureFlagContext';
 import { ActiveSiteProvider } from '../src/context/ActiveSiteContext';
 import { OfflineSyncProvider } from '../src/context/OfflineSyncContext';
 import { AppUpdateProvider } from '../src/context/AppUpdateContext';
@@ -330,14 +331,16 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <AuthProvider>
-            <ActiveSiteProvider>
-              <OfflineSyncProvider>
-                <AppUpdateProvider>
-                  <RootNavigator />
-                  <AppUpdateModal />
-                </AppUpdateProvider>
-              </OfflineSyncProvider>
-            </ActiveSiteProvider>
+            <FeatureFlagProvider>
+              <ActiveSiteProvider>
+                <OfflineSyncProvider>
+                  <AppUpdateProvider>
+                    <RootNavigator />
+                    <AppUpdateModal />
+                  </AppUpdateProvider>
+                </OfflineSyncProvider>
+              </ActiveSiteProvider>
+            </FeatureFlagProvider>
           </AuthProvider>
         </ThemeProvider>
       </QueryClientProvider>

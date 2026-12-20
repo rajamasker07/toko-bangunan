@@ -64,7 +64,7 @@
     "web": "expo start --web",
     "prebuild:android": "expo prebuild --platform android",
     "typecheck": "tsc --noEmit",
-    "test": "tsx src/scripts/testMobileFoundation.ts && tsx src/scripts/testOfflineSyncEngine.ts",
+    "test": "tsx src/scripts/testMobileFoundation.ts && tsx src/scripts/testOfflineSyncEngine.ts && tsx src/scripts/testGudangFeatureFlagsIssue51.ts",
     "test:foundation": "tsx src/scripts/testMobileFoundation.ts",
     "test:offline": "tsx src/scripts/testOfflineSyncEngine.ts"
   },
