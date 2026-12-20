@@ -52,6 +52,11 @@
       "import": "./dist/brand.js",
       "default": "./dist/brand.js"
     },
+    "./feature-flags": {
+      "types": "./dist/featureFlags.d.ts",
+      "import": "./dist/featureFlags.js",
+      "default": "./dist/featureFlags.js"
+    },
     "./types": {
       "types": "./dist/types/index.d.ts",
       "import": "./dist/types/index.js",

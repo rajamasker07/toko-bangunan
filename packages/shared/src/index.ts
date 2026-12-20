@@ -5,4 +5,5 @@ export * from './unitConversion.js';
 export * from './whatsapp.js';
 export * from './brand.js';
 export * from './validation.js';
+export * from './featureFlags.js';
 export * from './types/index.js';

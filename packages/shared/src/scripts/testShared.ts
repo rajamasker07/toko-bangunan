@@ -35,6 +35,11 @@ import {
 } from '../whatsapp.js';
 import { brandKey, normalizeBrandName } from '../brand.js';
 import { validatePasswordStrength, validateUsernameFormat } from '../validation.js';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  FEATURE_FLAGS,
+  FEATURE_FLAG_KEYS,
+} from '../featureFlags.js';
 
 function run(): void {
   console.log('🧪 Menguji @sahabat/shared...');
@@ -150,6 +155,13 @@ function run(): void {
   assert.equal(validatePasswordStrength('Sahabat123'), null);
   assert.notEqual(validatePasswordStrength('short'), null);
   assert.equal(validateUsernameFormat('staf.gudang_01'), null);
+
+  // 5. Feature flags contract & defaults
+  assert.deepEqual(FEATURE_FLAG_KEYS, ['kasir.transaction', 'gudang.warehouse_transfer']);
+  assert.equal(FEATURE_FLAGS.KASIR_TRANSACTION, 'kasir.transaction');
+  assert.equal(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER, 'gudang.warehouse_transfer');
+  assert.equal(DEFAULT_FEATURE_FLAGS['kasir.transaction'], true);
+  assert.equal(DEFAULT_FEATURE_FLAGS['gudang.warehouse_transfer'], true);
 
   console.log('✅ Semua unit test @sahabat/shared LULUS!');
 }
