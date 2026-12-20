@@ -42,6 +42,7 @@ export type AppTab =
   | 'import'
   | 'export'
   | 'users'
+  | 'feature-flags'
   | 'docs';
 
 export interface RoleMetadata {
@@ -271,6 +272,8 @@ export function canAccessTab(
       return hasPermission(permissions, role, 'data:export');
     case 'users':
       return hasAnyPermission(permissions, role, ['users:read', 'users:manage', 'roles:manage']);
+    case 'feature-flags':
+      return hasPermission(permissions, role, 'roles:manage');
     case 'docs':
       return true;
     default:

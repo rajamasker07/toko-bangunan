@@ -22,6 +22,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Ticket,
+  ToggleRight,
   TrendingUp,
   Truck,
   Users,
@@ -359,6 +360,12 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
         label: 'Pengguna & Akses',
         icon: Users,
         keywords: ['user', 'akun', 'staff', 'karyawan', 'role', 'rbac', 'izin'],
+      },
+      {
+        id: 'feature-flags',
+        label: 'Kontrol Fitur',
+        icon: ToggleRight,
+        keywords: ['feature flag', 'fitur', 'maintenance', 'toggle', 'kasir', 'gudang'],
       },
       {
         id: 'docs',

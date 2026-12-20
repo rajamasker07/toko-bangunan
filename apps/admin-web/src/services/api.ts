@@ -1,4 +1,9 @@
 import { APP_BRAND } from '../config/branding';
+import type {
+  FeatureFlag,
+  FeatureFlagKey,
+  UpdateFeatureFlagPayload,
+} from '@sahabat/shared/feature-flags';
 import {
   AuthMePayload,
   AuthSessionPayload,
@@ -1744,4 +1749,12 @@ export const api = {
         body: JSON.stringify({ cancel_reason: cancelReason?.trim() || undefined }),
       }
     ),
+
+  getFeatureFlags: () => fetchJson<FeatureFlag[]>('/features'),
+
+  updateFeatureFlag: (key: FeatureFlagKey, payload: UpdateFeatureFlagPayload) =>
+    fetchJson<FeatureFlag>(`/admin/features/${encodeURIComponent(key)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 };

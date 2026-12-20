@@ -53,6 +53,7 @@ import { DocsView } from './components/DocsView';
 import { LoginView } from './components/LoginView';
 import { ProfileAccountModal } from './components/ProfileAccountModal';
 import { UserManagementView } from './components/UserManagementView';
+import { FeatureFlagsView } from './components/FeatureFlagsView';
 import { ImportDataView } from './components/ImportDataView';
 import { ExportDataView } from './components/ExportDataView';
 import { PriceAnalyticsView } from './components/PriceAnalyticsView';
@@ -1264,6 +1265,10 @@ export const App: React.FC = () => {
 
           {activeTab === 'users' && canAccess('users') && (
             <UserManagementView showToast={showToast} />
+          )}
+
+          {activeTab === 'feature-flags' && canAccess('feature-flags') && (
+            <FeatureFlagsView />
           )}
 
           {activeTab === 'docs' && <DocsView />}
