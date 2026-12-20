@@ -1,3 +1,4 @@
+import type { FeatureFlag } from '@sahabat/shared/feature-flags';
 import { KASIR_SECURE_KEYS, secureStorage } from '../storage/secureStorage';
 import type {
   AuthMePayload,
@@ -43,6 +44,12 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function isFeatureDisabledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { status?: unknown; code?: unknown };
+  return candidate.status === 503 || candidate.code === 'FEATURE_DISABLED';
 }
 
 let inMemoryApiOrigin: string | null = null;
@@ -354,6 +361,9 @@ export const kasirApi = {
       method: 'POST',
       body: JSON.stringify({ username, pin }),
     }),
+
+  // Feature Flags
+  getFeatureFlags: () => fetchJson<FeatureFlag[]>('/features'),
 
   // Sites & Catalog (Hybrid AI Search + Barcode)
   getSites: () => fetchJson<StorageSite[]>('/sites?isActive=true'),

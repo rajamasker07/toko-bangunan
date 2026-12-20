@@ -49,7 +49,7 @@
     "web": "expo start --web",
     "prebuild:android": "expo prebuild --platform android",
     "typecheck": "tsc --noEmit",
-    "test": "tsx src/scripts/testKasirPelayananFoundation.ts && tsx src/scripts/testKasirWorkspaceIssue35.ts && tsx src/scripts/testKasirThermalPrinterIssue37.ts && tsx src/scripts/testKasirReservationCouponsIssue43.ts"
+    "test": "tsx src/scripts/testKasirPelayananFoundation.ts && tsx src/scripts/testKasirWorkspaceIssue35.ts && tsx src/scripts/testKasirThermalPrinterIssue37.ts && tsx src/scripts/testKasirReservationCouponsIssue43.ts && tsx src/scripts/testKasirFeatureFlagsIssue50.ts"
   },
   "private": true
 }

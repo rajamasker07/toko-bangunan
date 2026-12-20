@@ -17,14 +17,16 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
+import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
 import { formatQty, formatRupiah } from '@sahabat/shared/format';
 import { getBaseUnit } from '@sahabat/shared/unit-conversion';
 import { CatalogStockBrowser } from '../../src/components/CatalogStockBrowser';
 import { OrderReceiptPreviewModal } from '../../src/components/OrderReceiptPreviewModal';
 import { useAuth } from '../../src/context/AuthContext';
+import { useFeatureFlags } from '../../src/context/FeatureFlagContext';
 import { usePrinter } from '../../src/context/PrinterContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
-import { kasirApi } from '../../src/services/apiClient';
+import { isFeatureDisabledError, kasirApi } from '../../src/services/apiClient';
 import type {
   CashierReservation,
   CatalogProduct,
@@ -83,10 +85,19 @@ export default function KasirWorkspaceScreen() {
   const isTwoCol = width >= 768;
   const queryClient = useQueryClient();
   const { can } = useAuth();
+  const {
+    isEnabled: isFeatureEnabled,
+    getMessage: getFeatureMessage,
+    markDisabled: markFeatureDisabled,
+    refresh: refreshFeatureFlags,
+    isLoading: isRefreshingFeatures,
+  } = useFeatureFlags();
   const { preferences } = usePrinter();
 
   const canConfirm = can('orders:confirm');
   const canCancel = can('orders:cancel');
+  const isTransactionEnabled = isFeatureEnabled(FEATURE_FLAGS.KASIR_TRANSACTION);
+  const transactionDisabledMessage = getFeatureMessage(FEATURE_FLAGS.KASIR_TRANSACTION);
 
   // Filter antrean sebelah kiri
   const [statusFilter, setStatusFilter] = useState<QueueStatusFilter>('WAITING_CASHIER');
@@ -546,6 +557,13 @@ export default function KasirWorkspaceScreen() {
       await invalidateKasirQueries();
     },
     onError: (err: any) => {
+      if (isFeatureDisabledError(err)) {
+        const msg = err?.message || transactionDisabledMessage;
+        markFeatureDisabled(FEATURE_FLAGS.KASIR_TRANSACTION, msg);
+        setReservationModalOpen(false);
+        setFeedbackBanner({ type: 'error', text: msg });
+        return;
+      }
       setFeedbackBanner({
         type: 'error',
         text: err?.message || 'Gagal memproses konfirmasi nota di kasir.',
@@ -760,6 +778,22 @@ export default function KasirWorkspaceScreen() {
 
       {/* PANEL KANAN: Editor & Konfirmasi Kasir */}
       <View style={styles.rightPane}>
+        {!isTransactionEnabled ? (
+          <View style={styles.maintenanceBanner}>
+            <Ionicons name="construct-outline" size={16} color="#92400e" />
+            <Text style={styles.maintenanceText}>{transactionDisabledMessage}</Text>
+            <Pressable
+              disabled={isRefreshingFeatures}
+              onPress={() => void refreshFeatureFlags()}
+              style={styles.maintenanceRefreshBtn}
+            >
+              <Text style={styles.maintenanceRefreshText}>
+                {isRefreshingFeatures ? 'Memuat...' : 'Cek Ulang'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {feedbackBanner ? (
           <View
             style={[
@@ -1086,11 +1120,16 @@ export default function KasirWorkspaceScreen() {
                   ) : null}
 
                   <Pressable
-                    disabled={confirmMutation.isPending || draftLines.length === 0}
+                    disabled={
+                      !isTransactionEnabled || confirmMutation.isPending || draftLines.length === 0
+                    }
                     onPress={openReservationModal}
                     style={[
                       styles.reserveBtn,
-                      (confirmMutation.isPending || draftLines.length === 0) && styles.btnDisabled,
+                      (!isTransactionEnabled ||
+                        confirmMutation.isPending ||
+                        draftLines.length === 0) &&
+                        styles.btnDisabled,
                     ]}
                   >
                     <Ionicons name="bookmark-outline" size={16} color="#1d4ed8" />
@@ -1098,11 +1137,16 @@ export default function KasirWorkspaceScreen() {
                   </Pressable>
 
                   <Pressable
-                    disabled={confirmMutation.isPending || draftLines.length === 0}
+                    disabled={
+                      !isTransactionEnabled || confirmMutation.isPending || draftLines.length === 0
+                    }
                     onPress={() => confirmMutation.mutate({ mode: 'PICKUP_NOW' })}
                     style={[
                       styles.pickupNowBtn,
-                      (confirmMutation.isPending || draftLines.length === 0) && styles.btnDisabled,
+                      (!isTransactionEnabled ||
+                        confirmMutation.isPending ||
+                        draftLines.length === 0) &&
+                        styles.btnDisabled,
                     ]}
                   >
                     {confirmMutation.isPending ? (
@@ -1237,9 +1281,12 @@ export default function KasirWorkspaceScreen() {
                 <Text style={styles.cancelBtnText}>Batal</Text>
               </Pressable>
               <Pressable
-                disabled={confirmMutation.isPending}
+                disabled={!isTransactionEnabled || confirmMutation.isPending}
                 onPress={handleSubmitReservation}
-                style={styles.confirmResBtn}
+                style={[
+                  styles.confirmResBtn,
+                  (!isTransactionEnabled || confirmMutation.isPending) && styles.btnDisabled,
+                ]}
               >
                 {confirmMutation.isPending ? (
                   <ActivityIndicator size="small" color="#ffffff" />
@@ -1365,6 +1412,24 @@ const styles = StyleSheet.create({
   queueMeta: { fontSize: 11, color: '#64748b', fontWeight: '600' },
   queueCountdown: { fontSize: 12, fontWeight: '800', color: '#92400e' },
   queueModeTag: { fontSize: 11, fontWeight: '700', color: '#047857' },
+  maintenanceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#fef3c7',
+    borderBottomWidth: 1,
+    borderBottomColor: '#fcd34d',
+  },
+  maintenanceText: { flex: 1, fontSize: 12, fontWeight: '700', color: '#92400e' },
+  maintenanceRefreshBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#fde68a',
+  },
+  maintenanceRefreshText: { fontSize: 11, fontWeight: '800', color: '#78350f' },
   feedbackBanner: {
     flexDirection: 'row',
     alignItems: 'center',
