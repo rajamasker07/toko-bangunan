@@ -118,7 +118,29 @@ function run(): void {
   const availLocked = getReservationCouponAvailability(warehouseAllLockedRes);
   assert.equal(availLocked.totalAvailableForCouponBase, 0);
   assert.equal(availLocked.canIssueCoupon, false);
-  console.log('✓ Percabangan lokasi & kalkulasi saldo bebas kupon valid.');
+
+  // Issue #46: Setelah kupon pertama COMPLETED parsial, sisa barang bebas kembali dan bisa diterbitkan kupon ulang
+  const warehouseAfterPartialRedeemRes: CashierReservation = {
+    ...warehousePartialRes,
+    id: 'res-gdg-reissue',
+    status: 'PARTIAL',
+    items: [
+      {
+        ...warehousePartialRes.items![0],
+        qty_reserved_base: 50,
+        qty_picked_up_base: 20, // muat aktual kupon lama hanya 20 dari 50
+        remaining_base: 30,
+        qty_active_coupons_base: 0, // kupon lama sudah COMPLETED
+        available_for_coupon_base: 30,
+      },
+    ],
+  };
+  const availReissue = getReservationCouponAvailability(warehouseAfterPartialRedeemRes);
+  assert.equal(availReissue.totalRemainingBase, 30);
+  assert.equal(availReissue.totalActiveCouponsBase, 0);
+  assert.equal(availReissue.totalAvailableForCouponBase, 30);
+  assert.equal(availReissue.canIssueCoupon, true);
+  console.log('✓ Percabangan lokasi, kalkulasi saldo bebas, dan penerbitan ulang kupon (Issue #46) valid.');
 
   // 2. Payload QR udsahabat://kpt/:code & QR matrix/SVG
   const qrPayload = buildKptCouponQrPayload('kpt-20261218-0001');

@@ -9,7 +9,9 @@ import {
   Image as ImageIcon,
   Loader2,
   PenTool,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   Ticket,
@@ -23,10 +25,12 @@ import { formatDate, formatStock } from '../utils/format';
 import { sortStorageSites } from '../utils/siteStock';
 import { Pagination } from './common/Pagination';
 import type {
+  ReservationItem,
   ReservationPickupCoupon,
   ReservationPickupCouponSiteSummary,
   ReservationPickupCouponStatus,
   ReservationPickupCouponSummary,
+  StockReservation,
   StorageSite,
 } from '../types';
 
@@ -86,6 +90,32 @@ function formatTtlCountdown(expiresAtIso: string): string {
   return remHours > 0 ? `Sisa ${days}h ${remHours}j` : `Sisa ${days} hari`;
 }
 
+function getItemAvailableForCoupon(item: ReservationItem): number {
+  if (
+    typeof item.available_for_coupon_base === 'number' &&
+    Number.isFinite(item.available_for_coupon_base)
+  ) {
+    return Math.max(0, Number(item.available_for_coupon_base));
+  }
+  const remaining = Math.max(
+    0,
+    Number(
+      item.qty_remaining_base ??
+        Number(item.qty_reserved_base) - Number(item.qty_picked_up_base || 0)
+    )
+  );
+  const activeCoupons = Math.max(0, Number(item.qty_active_coupons_base || 0));
+  return Math.max(0, Math.round((remaining - activeCoupons) * 100) / 100);
+}
+
+function getReservationAvailableTotal(reservation: StockReservation): number {
+  const total = (reservation.items || []).reduce(
+    (sum, item) => sum + getItemAvailableForCoupon(item),
+    0
+  );
+  return Math.max(0, Math.round(total * 100) / 100);
+}
+
 export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
   sites,
   initialSiteId,
@@ -96,6 +126,7 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
 }) => {
   const { can } = useAuth();
   const canEditConfig = can('master:write');
+  const canIssueCoupon = can('reservations:pickup');
   const canCancelCoupon = can('reservations:pickup') || can('reservations:cancel');
 
   const [coupons, setCoupons] = useState<ReservationPickupCoupon[]>([]);
@@ -127,6 +158,20 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
   const [selectedCoupon, setSelectedCoupon] = useState<ReservationPickupCoupon | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
+
+  // Issue / Reissue Coupon Modal (Issue #46)
+  const [isIssueOpen, setIsIssueOpen] = useState(false);
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueCandidates, setIssueCandidates] = useState<StockReservation[]>([]);
+  const [searchingCandidates, setSearchingCandidates] = useState(false);
+  const [issueReservation, setIssueReservation] = useState<StockReservation | null>(null);
+  const [loadingIssueReservation, setLoadingIssueReservation] = useState(false);
+  const [issueReceiverName, setIssueReceiverName] = useState('');
+  const [issueVehiclePlate, setIssueVehiclePlate] = useState('');
+  const [issueNotes, setIssueNotes] = useState('');
+  const [issueQtyByItem, setIssueQtyByItem] = useState<Record<string, string>>({});
+  const [issuingCoupon, setIssuingCoupon] = useState(false);
+  const [issueOpenedFromCoupon, setIssueOpenedFromCoupon] = useState<ReservationPickupCoupon | null>(null);
 
   useEffect(() => {
     if (initialSiteId) {
@@ -242,6 +287,144 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
     setCancelReason('');
   };
 
+  const canReissueFromCoupon = (coupon: ReservationPickupCoupon) =>
+    canIssueCoupon &&
+    coupon.status !== 'PENDING_PICKUP' &&
+    (coupon.reservation_status === 'PENDING' || coupon.reservation_status === 'PARTIAL') &&
+    Number(coupon.reservation_available_for_coupon_base || 0) > 0;
+
+  const hydrateIssueForm = (reservation: StockReservation, sourceCoupon?: ReservationPickupCoupon | null) => {
+    setIssueReservation(reservation);
+    setIssueReceiverName(sourceCoupon?.receiver_name || reservation.customer_name || '');
+    setIssueVehiclePlate(sourceCoupon?.vehicle_plate || '');
+    setIssueNotes('');
+    const initialQty: Record<string, string> = {};
+    for (const item of reservation.items || []) {
+      const avail = getItemAvailableForCoupon(item);
+      initialQty[item.id] = avail > 0 ? String(avail) : '0';
+    }
+    setIssueQtyByItem(initialQty);
+  };
+
+  const loadIssueCandidates = useCallback(
+    async (queryText: string) => {
+      try {
+        setSearchingCandidates(true);
+        const res = await api.getReservations({
+          search: queryText.trim() || undefined,
+          limit: 30,
+        });
+        const eligible = (res.items || []).filter(
+          (r) =>
+            r.site_type === 'WAREHOUSE' &&
+            (r.status === 'PENDING' || r.status === 'PARTIAL')
+        );
+        setIssueCandidates(eligible);
+      } catch (err: any) {
+        showToast(err?.message || 'Gagal mencari reservasi gudang aktif.', 'error');
+      } finally {
+        setSearchingCandidates(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleOpenIssueModal = async (sourceCoupon?: ReservationPickupCoupon | null) => {
+    setIssueOpenedFromCoupon(sourceCoupon || null);
+    setIsIssueOpen(true);
+    setIssueNotes('');
+    setIssueQtyByItem({});
+
+    if (sourceCoupon?.reservation_id) {
+      setIssueReservation(null);
+      setLoadingIssueReservation(true);
+      try {
+        const fresh = await api.getReservationById(sourceCoupon.reservation_id);
+        hydrateIssueForm(fresh, sourceCoupon);
+      } catch (err: any) {
+        showToast(err?.message || 'Gagal memuat detail reservasi induk.', 'error');
+        setIsIssueOpen(false);
+      } finally {
+        setLoadingIssueReservation(false);
+      }
+      return;
+    }
+
+    setIssueReservation(null);
+    setIssueSearch('');
+    setIssueReceiverName('');
+    setIssueVehiclePlate('');
+    await loadIssueCandidates('');
+  };
+
+  const handleSelectCandidate = async (candidate: StockReservation) => {
+    setLoadingIssueReservation(true);
+    try {
+      const fresh = await api.getReservationById(candidate.id);
+      hydrateIssueForm(fresh, null);
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal memuat detail reservasi.', 'error');
+    } finally {
+      setLoadingIssueReservation(false);
+    }
+  };
+
+  const handleSubmitIssueCoupon = async () => {
+    if (!issueReservation) return;
+    if (!issueReceiverName.trim()) {
+      showToast('Nama pengambil / sopir wajib diisi.', 'error');
+      return;
+    }
+
+    const itemsPayload: Array<{ item_id: string; qty_coupon_base: number }> = [];
+    for (const item of issueReservation.items || []) {
+      const raw = String(issueQtyByItem[item.id] ?? '').replace(',', '.').trim();
+      if (!raw) continue;
+      const qty = Math.round(Number(raw) * 100) / 100;
+      if (!Number.isFinite(qty) || qty < 0) {
+        showToast(`Qty kupon untuk ${item.product_name} tidak valid.`, 'error');
+        return;
+      }
+      if (qty === 0) continue;
+      const maxAvail = getItemAvailableForCoupon(item);
+      if (qty > maxAvail) {
+        showToast(
+          `Qty kupon ${item.product_name} (${formatStock(qty)}) melebihi sisa tersedia (${formatStock(maxAvail)}).`,
+          'error'
+        );
+        return;
+      }
+      itemsPayload.push({ item_id: item.id, qty_coupon_base: qty });
+    }
+
+    if (itemsPayload.length === 0) {
+      showToast('Isi minimal 1 barang dengan jumlah kupon lebih dari 0.', 'error');
+      return;
+    }
+
+    try {
+      setIssuingCoupon(true);
+      const created = await api.issueReservationCoupon(issueReservation.id, {
+        receiver_name: issueReceiverName.trim(),
+        vehicle_plate: issueVehiclePlate.trim() || null,
+        notes: issueNotes.trim() || null,
+        items: itemsPayload,
+      });
+      setIsIssueOpen(false);
+      setSelectedCoupon(created);
+      showToast(
+        `Kupon ${created.coupon_code} berhasil diterbitkan untuk ${issueReservation.reservation_code}.`,
+        'success'
+      );
+      await loadCoupons();
+      onRefreshGlobal();
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menerbitkan kupon sisa.', 'error');
+    } finally {
+      setIssuingCoupon(false);
+    }
+  };
+
   const handleCancelCoupon = async () => {
     if (!selectedCoupon || selectedCoupon.status !== 'PENDING_PICKUP' || !canCancelCoupon) return;
     const confirmed = window.confirm(
@@ -286,6 +469,16 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {canIssueCoupon && (
+            <button
+              type="button"
+              onClick={() => handleOpenIssueModal(null)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white shadow-xs transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Terbitkan Kupon</span>
+            </button>
+          )}
           {canEditConfig ? (
             <button
               type="button"
@@ -599,16 +792,34 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
                               ? `Muat: ${formatDate(c.picked_up_at)}`
                               : `Batas: ${formatDate(c.expires_at)}`}
                         </div>
+                        {canReissueFromCoupon(c) && (
+                          <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums">
+                            Sisa TTP: {formatStock(c.reservation_available_for_coupon_base || 0)} unit
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-top text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDetail(c)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Detail</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          {canReissueFromCoupon(c) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenIssueModal(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition-colors"
+                              title="Terbitkan kupon KPT baru untuk sisa barang pada reservasi induk"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Terbitkan Kupon Sisa</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(c)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Detail</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -856,6 +1067,31 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
               </div>
             )}
 
+            {/* Reissue Remaining Coupon Section (Issue #46) */}
+            {canReissueFromCoupon(selectedCoupon) && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs space-y-0.5">
+                  <div className="font-bold text-amber-800 dark:text-amber-300">
+                    Reservasi induk {selectedCoupon.reservation_code} masih memiliki sisa barang
+                  </div>
+                  <div className="text-amber-700/90 dark:text-amber-400/90">
+                    Status TTP: <span className="font-bold">{selectedCoupon.reservation_status}</span> • Sisa tersedia untuk kupon baru:{' '}
+                    <span className="font-bold tabular-nums">
+                      {formatStock(selectedCoupon.reservation_available_for_coupon_base || 0)} unit dasar
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleOpenIssueModal(selectedCoupon)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Terbitkan Kupon Sisa</span>
+                </button>
+              </div>
+            )}
+
             {/* Manual Cancel Section */}
             {selectedCoupon.status === 'PENDING_PICKUP' && canCancelCoupon && (
               <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 space-y-3">
@@ -883,6 +1119,282 @@ export const ReservationCouponView: React.FC<ReservationCouponViewProps> = ({
                   )}
                   <span>Batalkan Kupon & Lepas Saldo</span>
                 </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {/* Modal Terbitkan / Terbitkan Ulang Kupon Sisa (Issue #46) */}
+      {isIssueOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Ticket className="w-5 h-5 text-amber-500" />
+                  {issueReservation
+                    ? `Terbitkan Kupon Sisa (${issueReservation.reservation_code})`
+                    : 'Terbitkan Kupon Pengambilan Gudang (KPT)'}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {issueReservation
+                    ? 'Kupon lama tetap sekali pakai. Kupon baru hanya dapat diterbitkan maksimal sebesar saldo bebas tersisa.'
+                    : 'Cari reservasi gudang berstatus PENDING / PARTIAL menggunakan TTP-..., KPT-... lama, atau nama pelanggan.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={issuingCoupon}
+                onClick={() => setIsIssueOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {loadingIssueReservation ? (
+              <div className="py-12 text-center text-sm text-slate-500">
+                <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-amber-500" />
+                Memuat saldo reservasi terbaru...
+              </div>
+            ) : !issueReservation ? (
+              <div className="space-y-3">
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={issueSearch}
+                      onChange={(e) => setIssueSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          loadIssueCandidates(issueSearch);
+                        }
+                      }}
+                      placeholder="Cari TTP-..., KPT-... lama, atau nama pelanggan..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={searchingCandidates}
+                    onClick={() => loadIssueCandidates(issueSearch)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900 disabled:opacity-60"
+                  >
+                    {searchingCandidates ? 'Mencari...' : 'Cari'}
+                  </button>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                  {searchingCandidates ? (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1 text-amber-500" />
+                      Mencari reservasi gudang aktif...
+                    </div>
+                  ) : issueCandidates.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Tidak ada reservasi gudang PENDING/PARTIAL yang cocok.
+                    </div>
+                  ) : (
+                    issueCandidates.map((cand) => {
+                      const availTotal = getReservationAvailableTotal(cand);
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          disabled={availTotal <= 0}
+                          onClick={() => handleSelectCandidate(cand)}
+                          className="w-full text-left px-4 py-3 hover:bg-amber-50/70 dark:hover:bg-slate-800/60 transition-colors flex items-center justify-between gap-3 disabled:opacity-50"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono font-black text-amber-700 dark:text-amber-400 text-sm">
+                                {cand.reservation_code}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                                {cand.status}
+                              </span>
+                            </div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                              {cand.customer_name}
+                              {cand.customer_phone ? ` • ${cand.customer_phone}` : ''}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {cand.site_name || cand.site_code || 'Gudang'}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {formatStock(availTotal)} unit
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {availTotal > 0 ? 'Tersedia kupon' : 'Terkunci kupon aktif'}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-200 dark:border-slate-700">
+                  <div className="space-y-0.5">
+                    <div>
+                      Pelanggan: <span className="font-bold text-slate-900 dark:text-white">{issueReservation.customer_name}</span> • Status:{' '}
+                      <span className="font-bold text-blue-700 dark:text-blue-300">{issueReservation.status}</span>
+                    </div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      Gudang: <span className="font-semibold text-slate-800 dark:text-slate-200">{issueReservation.site_name || '-'}</span>
+                      {issueOpenedFromCoupon ? ` • Dari kupon lama: ${issueOpenedFromCoupon.coupon_code}` : ''}
+                    </div>
+                  </div>
+                  {!issueOpenedFromCoupon && (
+                    <button
+                      type="button"
+                      onClick={() => setIssueReservation(null)}
+                      className="text-xs font-bold text-amber-700 dark:text-amber-400 hover:underline"
+                    >
+                      Ganti Reservasi
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Nama Pengambil / Supir *
+                    </label>
+                    <input
+                      type="text"
+                      value={issueReceiverName}
+                      onChange={(e) => setIssueReceiverName(e.target.value)}
+                      placeholder="Contoh: Supir Budi"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Plat Kendaraan (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={issueVehiclePlate}
+                      onChange={(e) => setIssueVehiclePlate(e.target.value)}
+                      placeholder="Contoh: B 1234 XY"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Catatan Kupon (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={issueNotes}
+                    onChange={(e) => setIssueNotes(e.target.value)}
+                    placeholder="Contoh: Pengambilan sisa muatan tahap 2"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Jumlah Kupon per Barang (Satuan Dasar)
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const maxMap: Record<string, string> = {};
+                        for (const item of issueReservation.items || []) {
+                          const avail = getItemAvailableForCoupon(item);
+                          maxMap[item.id] = avail > 0 ? String(avail) : '0';
+                        }
+                        setIssueQtyByItem(maxMap);
+                      }}
+                      className="text-[11px] font-bold text-amber-700 dark:text-amber-400 hover:underline"
+                    >
+                      Isi Maksimal Semua Sisa
+                    </button>
+                  </div>
+
+                  <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Barang</th>
+                          <th className="px-3 py-2 text-right">Tersedia</th>
+                          <th className="px-3 py-2 text-right w-36">Qty Kupon Baru</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {(issueReservation.items || []).map((item) => {
+                          const avail = getItemAvailableForCoupon(item);
+                          const locked = Math.max(0, Number(item.qty_active_coupons_base || 0));
+                          const base = item.base_unit_name || item.unit_name;
+                          return (
+                            <tr key={item.id}>
+                              <td className="px-3 py-2">
+                                <div className="font-bold text-slate-900 dark:text-white">
+                                  {item.product_name}
+                                </div>
+                                <div className="text-slate-500">
+                                  {item.variant_name}
+                                  {locked > 0 ? ` • Terkunci kupon aktif: ${formatStock(locked)} ${base}` : ''}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums font-semibold">
+                                {formatStock(avail)} {base}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={avail}
+                                  step="any"
+                                  disabled={avail <= 0}
+                                  value={issueQtyByItem[item.id] ?? '0'}
+                                  onChange={(e) =>
+                                    setIssueQtyByItem((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-24 px-2.5 py-1.5 text-right rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold tabular-nums text-slate-900 dark:text-white disabled:opacity-50"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={issuingCoupon}
+                    onClick={() => setIsIssueOpen(false)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={issuingCoupon}
+                    onClick={handleSubmitIssueCoupon}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-60"
+                  >
+                    {issuingCoupon && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Terbitkan Kupon KPT</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

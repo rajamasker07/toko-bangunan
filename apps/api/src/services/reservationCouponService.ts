@@ -100,6 +100,16 @@ function mapCouponRow(row: any): ReservationPickupCoupon {
     ...(row.reservation_code !== undefined
       ? { reservation_code: String(row.reservation_code) }
       : {}),
+    ...(row.reservation_status !== undefined
+      ? { reservation_status: String(row.reservation_status) }
+      : {}),
+    ...(row.reservation_available_for_coupon_base !== undefined
+      ? {
+          reservation_available_for_coupon_base: roundStockQty(
+            Math.max(0, Number(row.reservation_available_for_coupon_base || 0))
+          ),
+        }
+      : {}),
     ...(row.customer_name !== undefined ? { customer_name: row.customer_name ?? null } : {}),
     ...(row.customer_phone !== undefined ? { customer_phone: row.customer_phone ?? null } : {}),
     site_id: String(row.site_id),
@@ -263,6 +273,18 @@ export class ReservationCouponService {
       `SELECT
         rpc.*,
         sr.reservation_code,
+        sr.status AS reservation_status,
+        (
+          SELECT COALESCE(SUM(GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+            SELECT SUM(rpci_a.qty_coupon_base)
+            FROM reservation_pickup_coupon_items rpci_a
+            JOIN reservation_pickup_coupons rpc_a ON rpc_a.id = rpci_a.coupon_id
+            WHERE rpci_a.reservation_item_id = sri.id
+              AND rpc_a.status = 'PENDING_PICKUP'
+          ), 0))), 0)::float8
+          FROM stock_reservation_items sri
+          WHERE sri.reservation_id = sr.id
+        ) AS reservation_available_for_coupon_base,
         sr.customer_name,
         sr.customer_phone,
         ss.code AS site_code,
@@ -458,6 +480,18 @@ export class ReservationCouponService {
         `SELECT
           rpc.*,
           sr.reservation_code,
+          sr.status AS reservation_status,
+          (
+            SELECT COALESCE(SUM(GREATEST(0, (sri.qty_reserved_base - sri.qty_picked_up_base) - COALESCE((
+              SELECT SUM(rpci_a.qty_coupon_base)
+              FROM reservation_pickup_coupon_items rpci_a
+              JOIN reservation_pickup_coupons rpc_a ON rpc_a.id = rpci_a.coupon_id
+              WHERE rpci_a.reservation_item_id = sri.id
+                AND rpc_a.status = 'PENDING_PICKUP'
+            ), 0))), 0)::float8
+            FROM stock_reservation_items sri
+            WHERE sri.reservation_id = sr.id
+          ) AS reservation_available_for_coupon_base,
           sr.customer_name,
           sr.customer_phone,
           ss.code AS site_code,

@@ -330,6 +330,8 @@ export interface ReservationItem {
   qty_picked_up_base: number;
   qty_remaining_base: number;
   base_unit_name?: string;
+  qty_active_coupons_base?: number;
+  available_for_coupon_base?: number;
 }
 
 export interface ReservationPickupItem {
@@ -368,6 +370,7 @@ export interface StockReservation {
   site_id?: string | null;
   site_code?: string | null;
   site_name?: string | null;
+  site_type?: import('@sahabat/shared/types').StorageSiteType | null;
   invoice_no?: string | null;
   customer_name: string;
   customer_phone?: string | null;
@@ -956,6 +959,8 @@ export type {
   ReservationPickupCouponSummary,
   ReservationPickupCouponListFilters,
   ReservationPickupCouponListResponse,
+  IssueReservationPickupCouponItemInput,
+  IssueReservationPickupCouponRequest,
   CancelReservationPickupCouponRequest,
 } from '@sahabat/shared/types';
 

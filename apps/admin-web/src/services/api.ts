@@ -1724,6 +1724,18 @@ export const api = {
       `/reservation-coupons/${encodeURIComponent(id)}`
     ),
 
+  issueReservationCoupon: (
+    reservationId: string,
+    payload: import('../types').IssueReservationPickupCouponRequest
+  ) =>
+    fetchJson<import('../types').ReservationPickupCoupon>(
+      `/reservations/${encodeURIComponent(reservationId)}/coupons`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   cancelReservationCoupon: (idOrCode: string, cancelReason?: string) =>
     fetchJson<import('../types').ReservationPickupCoupon>(
       `/reservation-coupons/${encodeURIComponent(idOrCode)}/cancel`,

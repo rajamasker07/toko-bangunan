@@ -295,7 +295,13 @@ export class ReservationService {
         LOWER(r.customer_name) LIKE $${pIdx} OR
         LOWER(COALESCE(r.customer_phone, '')) LIKE $${pIdx} OR
         LOWER(r.reservation_code) LIKE $${pIdx} OR
-        LOWER(COALESCE(r.invoice_no, '')) LIKE $${pIdx}
+        LOWER(COALESCE(r.invoice_no, '')) LIKE $${pIdx} OR
+        EXISTS (
+          SELECT 1
+          FROM reservation_pickup_coupons rpc_s
+          WHERE rpc_s.reservation_id = r.id
+            AND LOWER(rpc_s.coupon_code) LIKE $${pIdx}
+        )
       )`);
     }
 

@@ -497,7 +497,7 @@ export default function KasirReservationsScreen() {
             <TextInput
               value={searchInput}
               onChangeText={setSearchInput}
-              placeholder="Cari kode TTP-..., nama pelanggan, atau P-..."
+              placeholder="Cari TTP-..., KPT-..., nama pelanggan, atau P-..."
               placeholderTextColor="#94a3b8"
               style={styles.searchInput}
             />

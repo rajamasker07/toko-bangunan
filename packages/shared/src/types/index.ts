@@ -1233,6 +1233,8 @@ export interface ReservationPickupCoupon {
   coupon_code: string;
   reservation_id: string;
   reservation_code?: string;
+  reservation_status?: string;
+  reservation_available_for_coupon_base?: number;
   customer_name?: string | null;
   customer_phone?: string | null;
   site_id: string;
