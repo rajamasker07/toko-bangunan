@@ -13,14 +13,14 @@ export const FEATURE_FLAGS = {
 export interface FeatureFlag {
   key: FeatureFlagKey;
   enabled: boolean;
-  description?: string | null;
+  message?: string | null;
   updated_at?: string;
   updated_by?: string | null;
 }
 
 export interface UpdateFeatureFlagPayload {
   enabled: boolean;
-  description?: string | null;
+  message?: string | null;
 }
 
 export const DEFAULT_FEATURE_FLAGS: Record<FeatureFlagKey, boolean> = {

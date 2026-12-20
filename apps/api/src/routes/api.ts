@@ -29,6 +29,9 @@ import { LogController } from '../controllers/logController.js';
 import { StorageSiteController } from '../controllers/storageSiteController.js';
 import { ServiceOrderController } from '../controllers/serviceOrderController.js';
 import { AppUpdateController } from '../controllers/appUpdateController.js';
+import { FeatureFlagController } from '../controllers/featureFlagController.js';
+import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
+import { requireFeature } from '../middleware/requireFeature.js';
 import { sendErrorResponse } from '../utils/errors.js';
 import { getAppVersionInfo } from '../utils/version.js';
 import {
@@ -63,6 +66,14 @@ router.get('/media/:id/file', MediaController.serveFile);
 // FAIL-CLOSED AUTH GATE (All routes below require valid active session)
 // ==========================================
 router.use(requireAuth);
+
+// Feature Flags (remote toggle untuk fitur mobile — Issue #48)
+router.get('/features', FeatureFlagController.list);
+router.patch(
+  '/admin/features/:key',
+  requirePermission('roles:manage'),
+  FeatureFlagController.update
+);
 
 // Self-service Auth & Profile
 router.post('/auth/logout', AuthController.logout);
@@ -470,7 +481,11 @@ router.get('/stock-transfers/:id', requirePermission('stock:read'), async (req, 
   }
 });
 
-router.post('/stock-transfers', requirePermission('transfers:create'), async (req, res) => {
+router.post(
+  '/stock-transfers',
+  requirePermission('transfers:create'),
+  requireFeature(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER),
+  async (req, res) => {
   try {
     const user = (req as any).user;
     const transfer = await StockTransferService.createTransfer(req.body, {
@@ -647,7 +662,12 @@ router.get(
   ReservationController.getByCode
 );
 router.get('/reservations/:id', requirePermission('reservations:read'), ReservationController.getById);
-router.post('/reservations', requirePermission('reservations:create'), ReservationController.create);
+router.post(
+  '/reservations',
+  requirePermission('reservations:create'),
+  requireFeature(FEATURE_FLAGS.KASIR_TRANSACTION),
+  ReservationController.create
+);
 router.post('/reservations/:id/pickup', requirePermission('reservations:pickup'), ReservationController.pickup);
 router.patch('/reservations/:id/extend-deadline', requirePermission('reservations:pickup'), ReservationController.extendDeadline);
 router.post('/reservations/:id/cancel', requirePermission('reservations:cancel'), ReservationController.cancel);
@@ -707,7 +727,12 @@ router.put(
   requireAnyPermission('orders:create', 'orders:confirm'),
   ServiceOrderController.update
 );
-router.post('/service-orders/:id/confirm', requirePermission('orders:confirm'), ServiceOrderController.confirm);
+router.post(
+  '/service-orders/:id/confirm',
+  requirePermission('orders:confirm'),
+  requireFeature(FEATURE_FLAGS.KASIR_TRANSACTION),
+  ServiceOrderController.confirm
+);
 router.post('/service-orders/:id/cancel', requirePermission('orders:cancel'), ServiceOrderController.cancel);
 
 // Warehouse Pickup Tickets (Tiket Ambil Gudang PKP-... hasil konfirmasi kasir)

@@ -6,6 +6,10 @@ import { brandKey, normalizeBrandName } from '../utils/brand.js';
 import { generateRandomPassword, hashPassword } from '../utils/password.js';
 import { ALL_PERMISSIONS } from '../types/auth.js';
 import { DEFAULT_ROLE_PERMISSIONS, syncRolesCacheFromDb } from '../config/rbac.js';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  FEATURE_FLAG_KEYS,
+} from '@sahabat/shared/feature-flags';
 
 async function columnExists(client: PoolClient, table: string, column: string): Promise<boolean> {
   const res = await client.query(
@@ -1948,6 +1952,25 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_reservation_coupon_items_res_item
         ON reservation_pickup_coupon_items(reservation_item_id);
     `);
+
+    // 8s. Feature Flags (toggle fitur operasional secara remote — Issue #48)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS feature_flags (
+        key VARCHAR(100) PRIMARY KEY,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        message TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_by UUID REFERENCES users(id) ON DELETE SET NULL
+      );
+    `);
+    for (const key of FEATURE_FLAG_KEYS) {
+      await client.query(
+        `INSERT INTO feature_flags (key, enabled)
+         VALUES ($1, $2)
+         ON CONFLICT (key) DO NOTHING`,
+        [key, DEFAULT_FEATURE_FLAGS[key]]
+      );
+    }
 
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
