@@ -36,7 +36,8 @@ Sistem import Toko Bangunan menggunakan arsitektur **_Row-Based Grouping_**:
 | `merek` | Opsional | Boleh dikosongkan |
 | `kode_supplier` | Opsional | Boleh dikosongkan |
 | `sku_varian` | Wajib jika multi-varian | Wajib diisi sama untuk varian yang sama |
-| `stok_awal` | Diisi (hanya di satuan dasar) | **Wajib dikosongkan** pada satuan turunan |
+| `atribut_varian` | Opsional (untuk multi-varian) | Boleh dikosongkan / sama |
+| `stok_awal` | Diisi (hanya di satuan dasar) | Disarankan dikosongkan (jika diisi, nilainya wajib sama) |
 | `nama_satuan` | **Wajib diisi** | **Wajib diisi** |
 | `satuan_dasar` | Diisi **`YA`** | Diisi **`TIDAK`** |
 | `faktor_konversi` | Diisi **`1`** | Diisi nilai konversi ke satuan dasar |
@@ -73,7 +74,9 @@ Misalkan Anda menjual kran air atau fitting pipa:
 
 ### Aturan Satuan Dasar (*Base Unit*):
 1. **Tepat 1 Satuan Dasar per Varian**: Setiap varian **wajib memiliki tepat satu baris** dengan `satuan_dasar = YA` dan `faktor_konversi = 1`.
-2. **Stok Awal Hanya pada Satuan Dasar**: Kolom `stok_awal` hanya boleh diisi pada baris satuan dasar. Nilai ini menyatakan jumlah fisik barang dalam satuan terkecil.
+   - Jika `satuan_dasar` dikosongkan pada varian baru, sistem otomatis memilih baris tunggal yang memiliki `faktor_konversi = 1`. Jika tidak ada atau lebih dari satu, sistem menandai `MISSING_BASE_UNIT`.
+   - Pada varian existing (mode *UPSERT*), satuan dasar yang sudah memiliki stok (`current_stock > 0`) atau reservasi (`reserved_stock > 0`) tidak dapat diganti (`BASE_UNIT_LOCKED_BY_STOCK`).
+2. **Stok Awal Hanya pada Satuan Dasar**: Kolom `stok_awal` disarankan hanya diisi pada baris satuan dasar (dalam satuan terkecil). Jika diisi juga di baris lanjutan varian yang sama, nilainya wajib sama persis agar tidak memicu `INCONSISTENT_STOCK`.
    - *Contoh*: Jika di gudang ada 10 Koli (@ 120 Pcs), isi `stok_awal` = `1200` pada baris **Pcs**, dan kosongkan `stok_awal` pada baris Lusin dan Koli.
 
 ---
@@ -98,7 +101,11 @@ Contoh:
      - `PPA-RCK-050` (untuk ukuran 1/2")
      - `PPA-RCK-075` (untuk ukuran 3/4")
 2. Kolom `nama_varian` **wajib diisi** secara deskriptif (misal: `"Ukuran 1/2 Inch (4 Meter)"`).
-3. Masing-masing varian memiliki stok awal dan struktur satuannya sendiri.
+3. Kolom `atribut_varian` *(opsional)* dapat diisi spesifikasi varian dalam format `Kunci: Nilai` yang dipisahkan tanda pipa `|` atau baris baru.
+   - *Contoh*: `Kemasan: 50kg | Tipe: PCC` atau `Ukuran: 1/2 Inch | Panjang: 4m`.
+   - Sistem otomatis memperbarui `variant_options` produk dari kunci atribut yang terdeteksi.
+   - *Catatan*: Saat ini pemisah yang didukung parser adalah `|` atau baris baru (jangan gunakan koma `,` untuk memisah antar atribut).
+4. Masing-masing varian memiliki stok awal dan struktur satuannya sendiri.
 
 ---
 
@@ -111,7 +118,7 @@ Sistem Toko Bangunan POS dirancang cerdas untuk mempercepat proses on-boarding d
 | **Kategori (`kategori`)** | **YA** ✅ | Gunakan pemisah tanda `>` untuk hierarki.<br>Contoh: `Bahan Bangunan Dasar > Semen & Mortar`. Jika kategori belum ada, sistem akan membuat pohon kategori secara otomatis. |
 | **Merek (`merek`)** | **YA** ✅ | Tuliskan nama merek (misal: `Tiga Roda`, `Rucika`, `Onda`). Sistem menerapkan normalisasi anti-duplikat (mengabaikan huruf besar/kecil dan spasi berlebih). |
 | **Satuan (`nama_satuan`)** | **YA** ✅ | Tuliskan nama satuan (misal: `Sak`, `Batang`, `Pcs`, `Dus`, `Ikat`, `Truk`). Otomatis didaftarkan ke Master Satuan jika belum ada. |
-| **Supplier (`kode_supplier`)** | **TIDAK** ❌ | **Wajib sudah terdaftar** di Master Supplier, atau **dikosongkan**! |
+| **Supplier (`kode_supplier`)** | **TIDAK** ❌ | **Wajib sudah terdaftar** di Master Supplier, atau **dikosongkan**! Sistem menerima kode supplier maupun nama persis supplier (kode lebih disarankan untuk menghindari `AMBIGUOUS_SUPPLIER`). |
 
 ### Mengapa Supplier Tidak Dibuat Otomatis?
 Supplier berkaitan erat dengan buku besar utang piutang, termin jatuh tempo nota, rekening bank, dan kontak sales lapangan. Mengizinkan auto-create dari salah ketik nama supplier akan mengotori laporan keuangan toko.
@@ -141,7 +148,21 @@ Excel secara default menganggap barcode angka seperti `089912345` sebagai angka 
 Pada kolom seperti `satuan_dasar`, `status_produk`, dan `status_varian`:
 - Nilai Benar / Aktif: `YA`, `1`, `TRUE`, `AKTIF`.
 - Nilai Salah / Nonaktif: `TIDAK`, `0`, `FALSE`, `NONAKTIF`.
-- Jika dikosongkan: `satuan_dasar` default `TIDAK`, sedangkan status produk/varian default `AKTIF`.
+- Jika dikosongkan:
+  - `status_produk` dan `status_varian` default `AKTIF`.
+  - `satuan_dasar` pada varian baru otomatis mengikuti baris tunggal dengan `faktor_konversi = 1` (jika tidak ada baris bertanda `YA`). Pada varian existing saat *UPSERT*, mengikuti status di database.
+
+### 4. Hak Akses (RBAC) Saat Import
+- **`harga_beli`**: Memerlukan izin `products:view_buy_price`. Tanpa izin ini, nilai `harga_beli` diabaikan (diset `0` untuk satuan baru / dipertahankan untuk satuan lama) dengan peringatan `BUY_PRICE_IGNORED`.
+- **Mode *UPSERT* Harga**: Memperbarui atau menambah satuan harga pada varian yang sudah ada memerlukan izin `pricing:write` (error `PRICING_PERMISSION_REQUIRED` jika tidak dimiliki).
+
+### 5. Daftar Kolom Lengkap Template Resmi (28 Kolom)
+Header wajib minimal: `sku_produk`, `nama_produk`, `nama_satuan`, `harga_jual`.
+Kolom opsional yang tersedia:
+- **Identitas & Relasi**: `kategori`, `merek`, `kode_supplier`, `barcode_produk`, `stok_minimum_produk` (default `5`), `status_produk`, `deskripsi`.
+- **Dimensi & Teknis**: `berat_kg`, `panjang_cm`, `lebar_cm`, `tinggi_cm`, `material`, `spesifikasi`.
+- **Varian**: `sku_varian`, `nama_varian`, `atribut_varian`, `barcode_varian`, `stok_awal`, `stok_minimum_varian`, `status_varian`.
+- **Satuan & Harga**: `satuan_dasar`, `faktor_konversi`, `harga_beli`, `harga_grosir`.
 
 ---
 
