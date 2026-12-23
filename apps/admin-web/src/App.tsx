@@ -489,6 +489,7 @@ export const App: React.FC = () => {
       fetchSummary();
       fetchAlerts();
       fetchWarehouseMonitor();
+      if (storageSitesRef.current.length === 0) fetchStorageSites();
     } else if (activeTab === 'products') {
       fetchProducts();
       if (storageSitesRef.current.length === 0) fetchStorageSites();
@@ -950,15 +951,26 @@ export const App: React.FC = () => {
             <DashboardView
               summary={summary}
               loading={loadingSummary}
+              storageSites={storageSites}
+              goodsReceiptSummary={goodsReceiptSummary}
+              inTransitTransferCount={inTransitTransferCount}
               reservationAlerts={reservationAlerts}
               opnameSummary={opnameSummary}
               pickupTicketSummary={pickupTicketSummary}
               couponSummary={couponSummary}
+              onRefreshDashboard={() => {
+                loadSummary();
+                loadReservationAlerts();
+                loadWarehouseMonitorSummaries();
+                loadStorageSites();
+              }}
               onNavigateToReservations={() => setActiveTab('reservations')}
               onOpenCreateProduct={handleOpenCreateProduct}
               onOpenStockAdjust={handleOpenAdjust}
               onNavigateToProducts={handleNavigateToProducts}
               onNavigateToStockAlerts={() => handleTabChange('inventory-analytics')}
+              onNavigateToGoodsReceipts={() => handleTabChange('goods-receipts')}
+              onNavigateToStockTransfers={() => handleTabChange('stock-transfers')}
               onNavigateToPricing={() => setActiveTab('price-analytics')}
               onNavigateToOpname={(status) => {
                 setOpnameInitialStatusFilter(status || 'ALL');
@@ -976,6 +988,7 @@ export const App: React.FC = () => {
                 setAdjustInitialTab('history');
                 setActiveTab('adjust');
               }}
+              showToast={showToast}
             />
           )}
 

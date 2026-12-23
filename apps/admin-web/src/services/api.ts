@@ -531,7 +531,10 @@ export const api = {
     }),
 
   // Dashboard
-  getDashboardSummary: () => fetchJson<DashboardSummary>('/dashboard/summary'),
+  getDashboardSummary: (siteId?: string) => {
+    const q = siteId && siteId !== 'ALL' ? `?siteId=${encodeURIComponent(siteId)}` : '';
+    return fetchJson<DashboardSummary>(`/dashboard/summary${q}`);
+  },
 
   // Master Units (Satuan Bahan Bangunan)
   getUnits: () => fetchJson<UnitMaster[]>('/units'),
@@ -893,6 +896,7 @@ export const api = {
   getStockMovements: (filters?: {
     variantId?: string;
     productId?: string;
+    siteId?: string;
     type?: string;
     search?: string;
     limit?: number;
@@ -901,6 +905,7 @@ export const api = {
     const params = new URLSearchParams();
     if (filters?.variantId) params.append('variantId', filters.variantId);
     if (filters?.productId) params.append('productId', filters.productId);
+    if (filters?.siteId && filters.siteId !== 'ALL') params.append('siteId', filters.siteId);
     if (filters?.type && filters.type !== 'ALL') params.append('type', filters.type);
     if (filters?.search) params.append('search', filters.search);
     if (filters?.limit) params.append('limit', String(filters.limit));
@@ -913,6 +918,7 @@ export const api = {
   getReservations: (
     params?: {
       status?: string;
+      siteId?: string;
       search?: string;
       deadlineStatus?: string;
       limit?: number;
@@ -922,6 +928,7 @@ export const api = {
   ) => {
     const query = new URLSearchParams();
     if (params?.status && params.status !== 'ALL') query.append('status', params.status);
+    if (params?.siteId && params.siteId !== 'ALL') query.append('siteId', params.siteId);
     if (params?.search) query.append('search', params.search);
     if (params?.deadlineStatus && params.deadlineStatus !== 'all') query.append('deadlineStatus', params.deadlineStatus);
     if (params?.limit) query.append('limit', String(params.limit));
@@ -1273,6 +1280,7 @@ export const api = {
   // Inventory Analytics: Pusat Stok Kosong/Kritis & Stock Velocity (Issue #23)
   getStockAlerts: (filters?: {
     severity?: string;
+    siteId?: string;
     supplierId?: string;
     categoryId?: string;
     brand?: string;
@@ -1283,6 +1291,7 @@ export const api = {
   }) => {
     const query = new URLSearchParams();
     if (filters?.severity && filters.severity !== 'ALL') query.set('severity', filters.severity);
+    if (filters?.siteId && filters.siteId !== 'ALL') query.set('siteId', filters.siteId);
     if (filters?.supplierId) query.set('supplierId', filters.supplierId);
     if (filters?.categoryId) query.set('categoryId', filters.categoryId);
     if (filters?.brand) query.set('brand', filters.brand);
@@ -1302,6 +1311,7 @@ export const api = {
     dateTo?: string;
     targetCoverDays?: number;
     movementClass?: string;
+    siteId?: string;
     supplierId?: string;
     categoryId?: string;
     brand?: string;
@@ -1319,6 +1329,7 @@ export const api = {
     if (filters?.movementClass && filters.movementClass !== 'ALL') {
       query.set('movementClass', filters.movementClass);
     }
+    if (filters?.siteId && filters.siteId !== 'ALL') query.set('siteId', filters.siteId);
     if (filters?.supplierId) query.set('supplierId', filters.supplierId);
     if (filters?.categoryId) query.set('categoryId', filters.categoryId);
     if (filters?.brand) query.set('brand', filters.brand);
@@ -1462,6 +1473,7 @@ export const api = {
 
   getOpnameSessions: (filters?: {
     status?: string;
+    siteId?: string;
     scopeType?: string;
     categoryId?: string;
     search?: string;
@@ -1470,6 +1482,7 @@ export const api = {
   }) => {
     const query = new URLSearchParams();
     if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
+    if (filters?.siteId && filters.siteId !== 'ALL') query.set('siteId', filters.siteId);
     if (filters?.scopeType && filters.scopeType !== 'ALL') query.set('scopeType', filters.scopeType);
     if (filters?.categoryId) query.set('categoryId', filters.categoryId);
     if (filters?.search?.trim()) query.set('search', filters.search.trim());
