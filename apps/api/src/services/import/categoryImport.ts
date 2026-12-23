@@ -11,6 +11,7 @@ import {
   CategoryRegistry,
   cleanRawSpreadsheetValues,
   deriveRowStatus,
+  type ImportChangeCollector,
   type Queryable,
 } from './shared.js';
 
@@ -28,7 +29,7 @@ export async function runCategoryImport(
   rows: ParsedSpreadsheetRow[],
   mode: ImportDuplicateMode,
   db: Queryable,
-  options: { commit: boolean }
+  options: { commit: boolean; collector?: ImportChangeCollector | null }
 ): Promise<{
   previewRows: ImportPreviewRow[];
   commitSummary: ImportCommitSummary;
@@ -222,7 +223,12 @@ export async function runCategoryImport(
 
     if (item.parentSegments.length > 0) {
       const parentRaw = item.parentSegments.join(' > ');
-      const resolved = await registry.resolveCategoryPath(parentRaw, dbRunner, true);
+      const resolved = await registry.resolveCategoryPath(
+        parentRaw,
+        dbRunner,
+        true,
+        options.collector
+      );
       if (!resolved.ok) {
         messages.push({
           severity: 'error',
@@ -284,12 +290,25 @@ export async function runCategoryImport(
           action = 'update';
           const nextDescription =
             item.description !== null ? item.description : existing.description;
-          await registry.updateDescription(existing.id, item.name, nextDescription, dbRunner);
+          await registry.updateDescription(
+            existing.id,
+            item.name,
+            nextDescription,
+            dbRunner,
+            options.collector
+          );
           updatedCount++;
         }
       } else {
         action = 'create';
-        await registry.ensureCategoryNode(parentId, item.name, item.description, dbRunner, false);
+        await registry.ensureCategoryNode(
+          parentId,
+          item.name,
+          item.description,
+          dbRunner,
+          false,
+          options.collector
+        );
         createdCount++;
       }
     }

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { hasPermission } from '../config/rbac.js';
+import { ImportRollbackService } from '../services/importRollbackService.js';
 import { ImportService } from '../services/importService.js';
 import { ImportTemplateService } from '../services/importTemplateService.js';
 import type {
@@ -150,6 +151,47 @@ export class ImportController {
       res.status(200).json({
         success: true,
         message: `Import ${entity} selesai: ${result.summary.created_count} dibuat, ${result.summary.updated_count} diperbarui, ${result.summary.skipped_count} dilewati.`,
+        data: result,
+      });
+    } catch (error) {
+      sendErrorResponse(res, error);
+    }
+  }
+
+  static async listBatches(req: Request, res: Response): Promise<void> {
+    try {
+      const entityRaw = typeof req.query.entity === 'string' ? req.query.entity.trim() : '';
+      const entity = entityRaw ? parseImportEntity(entityRaw) : undefined;
+      const page = req.query.page ? Number(req.query.page) : 1;
+      const limit = req.query.limit ? Number(req.query.limit) : 20;
+
+      const data = await ImportRollbackService.listBatches(
+        { entity, page, limit },
+        req.user!.role
+      );
+
+      res.status(200).json({
+        success: true,
+        data,
+      });
+    } catch (error) {
+      sendErrorResponse(res, error);
+    }
+  }
+
+  static async rollbackBatch(req: Request, res: Response): Promise<void> {
+    try {
+      const batchId = String(req.params.id || '').trim();
+      const result = await ImportRollbackService.rollbackBatch(batchId, {
+        role: req.user!.role,
+        userId: req.user!.id,
+        actorName: req.user!.full_name || req.user!.username || 'Admin',
+      });
+
+      const s = result.rollback_summary;
+      res.status(200).json({
+        success: true,
+        message: `Rollback selesai: ${s.deleted_count} data dihapus, ${s.restored_count} data dipulihkan.`,
         data: result,
       });
     } catch (error) {

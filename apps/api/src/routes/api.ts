@@ -746,6 +746,16 @@ router.post(
 
 // Bulk Import Data (.xlsx / .csv)
 router.get(
+  '/import/batches',
+  requirePermission('data:import'),
+  ImportController.listBatches
+);
+router.post(
+  '/import/batches/:id/rollback',
+  requirePermission('data:import'),
+  ImportController.rollbackBatch
+);
+router.get(
   '/import/templates/:entity',
   requirePermission('data:import'),
   ImportController.downloadTemplate

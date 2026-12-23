@@ -1,4 +1,5 @@
 import { logger } from '../utils/logger.js';
+import { ImportRollbackService } from './importRollbackService.js';
 import { ReservationCouponService } from './reservationCouponService.js';
 import { ServiceOrderService } from './serviceOrderService.js';
 
@@ -50,6 +51,14 @@ class ServiceOrderSchedulerImpl {
       }
     } catch (err: any) {
       logger.warn('RESERVATION_COUPON', `Scheduler auto-expire kupon KPT gagal: ${err?.message || err}`);
+    }
+    try {
+      const purgeResult = await ImportRollbackService.purgeExpiredSnapshots();
+      if (purgeResult.purged_batches > 0) {
+        logger.info('IMPORT_ROLLBACK', 'Membersihkan snapshot import kadaluarsa (>30 menit)', purgeResult);
+      }
+    } catch (err: any) {
+      logger.warn('IMPORT_ROLLBACK', `Scheduler purge snapshot import gagal: ${err?.message || err}`);
     } finally {
       this.isRunning = false;
     }

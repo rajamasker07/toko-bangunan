@@ -6,10 +6,19 @@ import {
   ImportPreviewResult,
   ImportPreviewRow,
   ImportCommitResult,
+  ImportRollbackConflictItem,
+  ImportRollbackResult,
 } from '../types';
 import { api, ApiError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { Pagination } from './common/Pagination';
+import {
+  formatCountdown,
+  RollbackConfirmModal,
+  RollbackConflictModal,
+  RollbackSummaryNote,
+  useRollbackCountdown,
+} from './ImportRollbackShared';
 
 export interface IndexedImportPreviewRow extends ImportPreviewRow {
   _searchKey: string;
@@ -61,6 +70,8 @@ import {
   FileUp,
   Layers,
   Eye,
+  Clock,
+  RotateCcw,
   LucideIcon,
 } from 'lucide-react';
 
@@ -265,6 +276,20 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
   const [commitResult, setCommitResult] = useState<ImportCommitResult | null>(null);
   const [commitErrorMessage, setCommitErrorMessage] = useState<string | null>(null);
 
+  // Rollback states (Step 4)
+  const [showRollbackConfirm, setShowRollbackConfirm] = useState(false);
+  const [isRollingBack, setIsRollingBack] = useState(false);
+  const [rollbackResult, setRollbackResult] = useState<ImportRollbackResult | null>(null);
+  const [rollbackConflictState, setRollbackConflictState] = useState<{
+    open: boolean;
+    message: string;
+    conflicts: ImportRollbackConflictItem[];
+  }>({ open: false, message: '', conflicts: [] });
+  const rollbackRemainingSeconds = useRollbackCountdown(
+    commitResult?.remaining_seconds ?? 0,
+    commitResult?.batch_id ?? null
+  );
+
   // Preview table filter & pagination
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all');
   const [previewSearchInput, setPreviewSearchInput] = useState('');
@@ -454,6 +479,8 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       setCommitErrorMessage(null);
       const result = await api.commitImport(selectedEntity, selectedFile, duplicateMode, false);
       setCommitResult(result);
+      setRollbackResult(null);
+      setRollbackConflictState({ open: false, message: '', conflicts: [] });
       setCurrentStep(4);
       showToast(
         `Import ${activeConfig.shortLabel} selesai (${result.summary.created_count} ditambah, ${result.summary.updated_count} diperbarui).`,
@@ -486,10 +513,47 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     setPreviewResult(null);
     setCommitResult(null);
     setCommitErrorMessage(null);
+    setRollbackResult(null);
+    setShowRollbackConfirm(false);
+    setRollbackConflictState({ open: false, message: '', conflicts: [] });
     setPreviewFilter('all');
     setPreviewSearchInput('');
     setCurrentPage(1);
     setCurrentStep(goToStep);
+  };
+
+  const handleConfirmStep4Rollback = async () => {
+    if (!commitResult?.batch_id) return;
+    try {
+      setIsRollingBack(true);
+      const res = await api.rollbackImportBatch(commitResult.batch_id);
+      setRollbackResult(res);
+      setShowRollbackConfirm(false);
+      showToast(
+        `Rollback berhasil: ${res.rollback_summary.deleted_count} dihapus, ${res.rollback_summary.restored_count} dipulihkan.`,
+        'success'
+      );
+      onImportSuccess?.(selectedEntity, commitResult);
+    } catch (err: any) {
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === 'IMPORT_ROLLBACK_CONFLICT'
+      ) {
+        const details = err.details as { conflicts?: ImportRollbackConflictItem[] } | undefined;
+        setShowRollbackConfirm(false);
+        setRollbackConflictState({
+          open: true,
+          message: err.message,
+          conflicts: Array.isArray(details?.conflicts) ? details.conflicts : [],
+        });
+        return;
+      }
+      showToast(err?.message || 'Gagal melakukan rollback import.', 'error');
+      setShowRollbackConfirm(false);
+    } finally {
+      setIsRollingBack(false);
+    }
   };
 
   // Filtered preview rows (dihitung secara instan dari _searchKey tanpa alokasi memori berulang)
@@ -1705,6 +1769,65 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             </div>
           )}
 
+          {/* Rollback Window Banner (30 Minutes) */}
+          {commitResult.batch_id && (
+            <div
+              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                rollbackResult
+                  ? 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                  : rollbackRemainingSeconds > 0
+                    ? 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/60'
+                    : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <div className="space-y-1 text-xs">
+                {rollbackResult ? (
+                  <>
+                    <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                      <span>Import Telah Di-rollback</span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">
+                      Seluruh perubahan pada batch ini telah dibatalkan oleh{' '}
+                      <strong>{rollbackResult.rolled_back_by}</strong>.
+                    </p>
+                    <RollbackSummaryNote summary={rollbackResult.rollback_summary} />
+                  </>
+                ) : rollbackRemainingSeconds > 0 ? (
+                  <>
+                    <div className="font-extrabold text-rose-800 dark:text-rose-200 flex items-center gap-2">
+                      <Clock className="w-4 h-4" />
+                      <span>Jendela Rollback Tersedia</span>
+                      <span className="font-mono px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-700 text-rose-600 dark:text-rose-300">
+                        {formatCountdown(rollbackRemainingSeconds)}
+                      </span>
+                    </div>
+                    <p className="text-rose-700/90 dark:text-rose-300/90">
+                      Menemukan kesalahan data? Anda dapat membatalkan seluruh import ini dalam 30 menit selama data belum diubah atau dipakai transaksi lain.
+                    </p>
+                  </>
+                ) : (
+                  <div className="font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4" />
+                    <span>Batas waktu rollback 30 menit telah berakhir dan snapshot otomatis dibersihkan.</span>
+                  </div>
+                )}
+              </div>
+
+              {!rollbackResult && (
+                <button
+                  type="button"
+                  disabled={rollbackRemainingSeconds <= 0 || isRollingBack}
+                  onClick={() => setShowRollbackConfirm(true)}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Rollback Import Ini</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Footer actions */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
@@ -1742,6 +1865,24 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
           </div>
         </div>
       )}
+      <RollbackConfirmModal
+        open={showRollbackConfirm}
+        entityLabel={activeConfig.label}
+        fileName={selectedFile?.name}
+        createdCount={commitResult?.summary.created_count ?? 0}
+        updatedCount={commitResult?.summary.updated_count ?? 0}
+        remainingSeconds={rollbackRemainingSeconds}
+        isSubmitting={isRollingBack}
+        onCancel={() => setShowRollbackConfirm(false)}
+        onConfirm={() => void handleConfirmStep4Rollback()}
+      />
+
+      <RollbackConflictModal
+        open={rollbackConflictState.open}
+        message={rollbackConflictState.message}
+        conflicts={rollbackConflictState.conflicts}
+        onClose={() => setRollbackConflictState({ open: false, message: '', conflicts: [] })}
+      />
     </div>
   );
 };

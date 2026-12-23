@@ -6,11 +6,113 @@ import type {
   ImportPreviewSummary,
   ImportRowAction,
   ImportRowStatus,
+  ImportSnapshotAction,
+  ImportSnapshotTable,
 } from '../../types/import.js';
 import { generateUUIDv7 } from '../../utils/uuid.js';
 import { normalizeWhitespace } from '../../utils/spreadsheetParser.js';
 
 export type Queryable = Pool | PoolClient;
+
+export interface ImportChangeRecord {
+  seq: number;
+  table_name: ImportSnapshotTable;
+  record_id: string;
+  action: ImportSnapshotAction;
+  identifier: string | null;
+  label: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+}
+
+const EXCLUDED_SNAPSHOT_COLUMNS = new Set([
+  'embedding',
+  'embedding_text',
+  'embedding_updated_at',
+]);
+
+/**
+ * Normalizes a database row into a compact JSON-safe snapshot while omitting
+ * background-mutated AI embedding columns that should never cause rollback conflicts.
+ */
+export function sanitizeSnapshotRow(
+  row: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!row) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (EXCLUDED_SNAPSHOT_COLUMNS.has(key)) continue;
+    if (value instanceof Date) {
+      out[key] = value.toISOString();
+    } else if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Collects ordered DB mutations during an import commit transaction so they can
+ * be persisted to `import_batch_items` and cleanly reversed on rollback.
+ * Automatically deduplicates repeated mutations on the same (table_name, record_id).
+ */
+export class ImportChangeCollector {
+  private seqCounter = 0;
+  private records: ImportChangeRecord[] = [];
+  private indexByKey = new Map<string, number>();
+
+  record(input: {
+    table: ImportSnapshotTable;
+    id: string;
+    action: ImportSnapshotAction;
+    identifier?: string | null;
+    label?: string | null;
+    before?: Record<string, unknown> | null;
+    after?: Record<string, unknown> | null;
+  }): void {
+    const key = `${input.table}:${input.id}`;
+    const existingIdx = this.indexByKey.get(key);
+    const cleanBefore = sanitizeSnapshotRow(input.before);
+    const cleanAfter = sanitizeSnapshotRow(input.after);
+
+    if (existingIdx !== undefined) {
+      const existing = this.records[existingIdx];
+      // Preserve original action (create / auto_create stays create/auto_create)
+      // and preserve original before_data for updates touched more than once.
+      if (cleanAfter) {
+        existing.after_data = cleanAfter;
+      }
+      if (input.identifier) existing.identifier = input.identifier;
+      if (input.label) existing.label = input.label;
+      return;
+    }
+
+    const record: ImportChangeRecord = {
+      seq: ++this.seqCounter,
+      table_name: input.table,
+      record_id: input.id,
+      action: input.action,
+      identifier: input.identifier ? String(input.identifier).slice(0, 255) : null,
+      label: input.label ? String(input.label).slice(0, 255) : null,
+      before_data: input.action === 'update' ? cleanBefore : null,
+      after_data: cleanAfter,
+    };
+    this.indexByKey.set(key, this.records.length);
+    this.records.push(record);
+  }
+
+  hasChanges(): boolean {
+    return this.records.length > 0;
+  }
+
+  getRecords(): ImportChangeRecord[] {
+    return [...this.records];
+  }
+
+  getLastSeq(): number {
+    return this.seqCounter;
+  }
+}
 
 export interface ExistingCategoryRow {
   id: string;
@@ -190,7 +292,8 @@ export class CategoryRegistry {
     rawName: string,
     description: string | null,
     db: Queryable | null,
-    recordAsAutoCreated = true
+    recordAsAutoCreated = true,
+    collector?: ImportChangeCollector | null
   ): Promise<{ category: ExistingCategoryRow; created: boolean }> {
     const name = normalizeWhitespace(rawName);
     const existing = this.findByParentAndName(parentId, name);
@@ -199,15 +302,17 @@ export class CategoryRegistry {
     }
 
     let createdRow: ExistingCategoryRow;
+    let rawInserted: Record<string, unknown> | null = null;
     if (db) {
       const id = generateUUIDv7();
       const inserted = await db.query(
         `INSERT INTO categories (id, name, parent_id, description)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, name, parent_id, description`,
+         RETURNING *`,
         [id, name, parentId, description]
       );
-      createdRow = inserted.rows[0] as ExistingCategoryRow;
+      rawInserted = inserted.rows[0] as Record<string, unknown>;
+      createdRow = rawInserted as unknown as ExistingCategoryRow;
     } else {
       this.virtualCounter++;
       createdRow = {
@@ -219,11 +324,22 @@ export class CategoryRegistry {
     }
 
     this.registerRow(createdRow);
+    const fullPath = this.getFullPath(createdRow.id);
     if (recordAsAutoCreated) {
-      const fullPath = this.getFullPath(createdRow.id);
       if (!this.autoCreatedPaths.includes(fullPath)) {
         this.autoCreatedPaths.push(fullPath);
       }
+    }
+
+    if (db && collector && rawInserted) {
+      collector.record({
+        table: 'categories',
+        id: createdRow.id,
+        action: recordAsAutoCreated ? 'auto_create' : 'create',
+        identifier: fullPath,
+        label: createdRow.name,
+        after: rawInserted,
+      });
     }
 
     return { category: createdRow, created: true };
@@ -237,7 +353,8 @@ export class CategoryRegistry {
   async resolveCategoryPath(
     rawPath: string,
     db: Queryable | null,
-    recordAsAutoCreated = true
+    recordAsAutoCreated = true,
+    collector?: ImportChangeCollector | null
   ): Promise<
     | { ok: true; category: ExistingCategoryRow; autoCreatedCount: number }
     | { ok: false; error: string }
@@ -282,7 +399,8 @@ export class CategoryRegistry {
         singleName,
         null,
         db,
-        recordAsAutoCreated
+        recordAsAutoCreated,
+        collector
       );
       return { ok: true, category, autoCreatedCount: created ? 1 : 0 };
     }
@@ -297,7 +415,8 @@ export class CategoryRegistry {
         seg,
         null,
         db,
-        recordAsAutoCreated
+        recordAsAutoCreated,
+        collector
       );
       if (created) autoCreatedCount++;
       currentParentId = category.id;
@@ -311,19 +430,37 @@ export class CategoryRegistry {
     id: string,
     name: string,
     description: string | null,
-    db: Queryable | null
+    db: Queryable | null,
+    collector?: ImportChangeCollector | null
   ): Promise<void> {
     const existing = this.byId.get(id);
     if (!existing) return;
 
     const nextName = normalizeWhitespace(name);
     if (db) {
-      await db.query(
+      let beforeRow: Record<string, unknown> | null = null;
+      if (collector) {
+        const beforeRes = await db.query('SELECT * FROM categories WHERE id = $1', [id]);
+        beforeRow = (beforeRes.rows[0] as Record<string, unknown>) || null;
+      }
+      const updated = await db.query(
         `UPDATE categories
          SET name = $1, description = $2, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $3`,
+         WHERE id = $3
+         RETURNING *`,
         [nextName, description, id]
       );
+      if (collector && beforeRow && updated.rows[0]) {
+        collector.record({
+          table: 'categories',
+          id,
+          action: 'update',
+          identifier: this.getFullPath(id),
+          label: nextName,
+          before: beforeRow,
+          after: updated.rows[0] as Record<string, unknown>,
+        });
+      }
     }
 
     const oldKey = this.makeParentKey(existing.parent_id, existing.name);

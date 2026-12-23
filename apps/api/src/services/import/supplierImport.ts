@@ -15,7 +15,12 @@ import {
 } from '../../utils/spreadsheetParser.js';
 import { generateUUIDv7 } from '../../utils/uuid.js';
 import { isValidOptionalEmail } from '../../validators/importValidator.js';
-import { cleanRawSpreadsheetValues, deriveRowStatus, type Queryable } from './shared.js';
+import {
+  cleanRawSpreadsheetValues,
+  deriveRowStatus,
+  type ImportChangeCollector,
+  type Queryable,
+} from './shared.js';
 
 interface ExistingSupplier {
   id: string;
@@ -77,7 +82,9 @@ async function insertSupplierSalesRecord(
     isActive: boolean;
     phones: ParsedSalesPhone[];
     notes: string | null;
-  }
+  },
+  collector?: ImportChangeCollector | null,
+  supplierIdentifier?: string | null
 ): Promise<void> {
   const salesId = generateUUIDv7();
   const inserted = await db.query(
@@ -94,6 +101,16 @@ async function insertSupplierSalesRecord(
       input.notes,
     ]
   );
+  if (collector && inserted.rows[0]) {
+    collector.record({
+      table: 'supplier_sales',
+      id: salesId,
+      action: 'create',
+      identifier: supplierIdentifier ? `${supplierIdentifier} / ${input.name}` : input.name,
+      label: input.name,
+      after: inserted.rows[0] as Record<string, unknown>,
+    });
+  }
   salesByKey.set(
     `${supplierId}::${input.name.toLowerCase()}`,
     inserted.rows[0] as ExistingSupplierSales
@@ -104,7 +121,7 @@ export async function runSupplierImport(
   rows: ParsedSpreadsheetRow[],
   mode: ImportDuplicateMode,
   db: Queryable,
-  options: { commit: boolean }
+  options: { commit: boolean; collector?: ImportChangeCollector | null }
 ): Promise<{
   previewRows: ImportPreviewRow[];
   commitSummary: ImportCommitSummary;
@@ -452,6 +469,16 @@ export async function runSupplierImport(
             ]
           );
           targetSupplier = inserted.rows[0] as ExistingSupplier;
+          if (options.collector && inserted.rows[0]) {
+            options.collector.record({
+              table: 'suppliers',
+              id: newId,
+              action: 'create',
+              identifier: finalCode,
+              label: name,
+              after: inserted.rows[0] as Record<string, unknown>,
+            });
+          }
           supplierByCode.set(finalCode.toLowerCase(), targetSupplier);
           const list = supplierByName.get(name.toLowerCase()) ?? [];
           list.push(targetSupplier);
@@ -480,13 +507,20 @@ export async function runSupplierImport(
       } else {
         action = 'create';
         if (salesName && options.commit) {
-          await insertSupplierSalesRecord(db, salesByKey, targetSupplier.id, {
-            name: salesName,
-            email: salesEmail,
-            isActive: salesStatusExplicit ?? true,
-            phones: salesPhones,
-            notes: salesNotes,
-          });
+          await insertSupplierSalesRecord(
+            db,
+            salesByKey,
+            targetSupplier.id,
+            {
+              name: salesName,
+              email: salesEmail,
+              isActive: salesStatusExplicit ?? true,
+              phones: salesPhones,
+              notes: salesNotes,
+            },
+            options.collector,
+            targetSupplier.code || targetSupplier.name
+          );
         }
         createdCount++;
       }
@@ -526,13 +560,20 @@ export async function runSupplierImport(
             message: `Supplier "${targetSupplier.name}" sudah ada (profil dilewati), kontak sales baru "${salesName}" akan ditambahkan.`,
           });
           if (options.commit) {
-            await insertSupplierSalesRecord(db, salesByKey, targetSupplier.id, {
-              name: salesName,
-              email: salesEmail,
-              isActive: salesStatusExplicit ?? true,
-              phones: salesPhones,
-              notes: salesNotes,
-            });
+            await insertSupplierSalesRecord(
+              db,
+              salesByKey,
+              targetSupplier.id,
+              {
+                name: salesName,
+                email: salesEmail,
+                isActive: salesStatusExplicit ?? true,
+                phones: salesPhones,
+                notes: salesNotes,
+              },
+              options.collector,
+              targetSupplier.code || targetSupplier.name
+            );
           }
           createdCount++;
         }
@@ -553,6 +594,14 @@ export async function runSupplierImport(
               const nextCity = city ?? targetSupplier.city;
               const nextNotes = notes ?? targetSupplier.notes;
               const nextActive = isActiveExplicit ?? targetSupplier.is_active;
+
+              let beforeSupp: Record<string, unknown> | null = null;
+              if (options.collector) {
+                const bRes = await db.query('SELECT * FROM suppliers WHERE id = $1', [
+                  targetSupplier.id,
+                ]);
+                beforeSupp = (bRes.rows[0] as Record<string, unknown>) || null;
+              }
 
               const updatedSupp = await db.query(
                 `UPDATE suppliers SET
@@ -579,6 +628,17 @@ export async function runSupplierImport(
                   targetSupplier.id,
                 ]
               );
+              if (options.collector && beforeSupp && updatedSupp.rows[0]) {
+                options.collector.record({
+                  table: 'suppliers',
+                  id: targetSupplier.id,
+                  action: 'update',
+                  identifier: targetSupplier.code || nextName,
+                  label: nextName,
+                  before: beforeSupp,
+                  after: updatedSupp.rows[0] as Record<string, unknown>,
+                });
+              }
               targetSupplier = updatedSupp.rows[0] as ExistingSupplier;
               groupEntry.resolvedSupplier = targetSupplier;
             }
@@ -593,6 +653,14 @@ export async function runSupplierImport(
                 const nextSalesPhones =
                   salesPhones.length > 0 ? salesPhones : existingSales.phones;
                 const nextSalesNotes = salesNotes ?? existingSales.notes;
+
+                let beforeSales: Record<string, unknown> | null = null;
+                if (options.collector) {
+                  const bRes = await db.query('SELECT * FROM supplier_sales WHERE id = $1', [
+                    existingSales.id,
+                  ]);
+                  beforeSales = (bRes.rows[0] as Record<string, unknown>) || null;
+                }
 
                 const updatedSales = await db.query(
                   `UPDATE supplier_sales SET
@@ -613,19 +681,37 @@ export async function runSupplierImport(
                     existingSales.id,
                   ]
                 );
+                if (options.collector && beforeSales && updatedSales.rows[0]) {
+                  options.collector.record({
+                    table: 'supplier_sales',
+                    id: existingSales.id,
+                    action: 'update',
+                    identifier: `${targetSupplier.code || targetSupplier.name} / ${salesName}`,
+                    label: salesName,
+                    before: beforeSales,
+                    after: updatedSales.rows[0] as Record<string, unknown>,
+                  });
+                }
                 salesByKey.set(
                   `${targetSupplier.id}::${salesName.toLowerCase()}`,
                   updatedSales.rows[0] as ExistingSupplierSales
                 );
               }
             } else if (options.commit) {
-              await insertSupplierSalesRecord(db, salesByKey, targetSupplier.id, {
-                name: salesName,
-                email: salesEmail,
-                isActive: salesStatusExplicit ?? true,
-                phones: salesPhones,
-                notes: salesNotes,
-              });
+              await insertSupplierSalesRecord(
+                db,
+                salesByKey,
+                targetSupplier.id,
+                {
+                  name: salesName,
+                  email: salesEmail,
+                  isActive: salesStatusExplicit ?? true,
+                  phones: salesPhones,
+                  notes: salesNotes,
+                },
+                options.collector,
+                targetSupplier.code || targetSupplier.name
+              );
             }
           }
           updatedCount++;

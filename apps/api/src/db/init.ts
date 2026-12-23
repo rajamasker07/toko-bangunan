@@ -1972,6 +1972,50 @@ export async function initializeDatabase() {
       );
     }
 
+    // 8t. Import Data Batches & Snapshot Rollback (batas rollback 30 menit)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS import_batches (
+        id UUID PRIMARY KEY,
+        entity VARCHAR(30) NOT NULL CHECK (entity IN ('products', 'suppliers', 'categories', 'brands')),
+        mode VARCHAR(20) NOT NULL CHECK (mode IN ('skip', 'upsert')),
+        file_name VARCHAR(255),
+        status VARCHAR(20) NOT NULL DEFAULT 'committed' CHECK (status IN ('committed', 'rolled_back')),
+        summary JSONB NOT NULL,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_by VARCHAR(100) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMPTZ NOT NULL DEFAULT (CURRENT_TIMESTAMP + INTERVAL '30 minutes'),
+        rolled_back_at TIMESTAMPTZ,
+        rolled_back_by VARCHAR(100),
+        rolled_back_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        rollback_summary JSONB,
+        snapshots_purged_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_batches_created_at
+        ON import_batches(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_import_batches_entity_created_at
+        ON import_batches(entity, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_import_batches_unpurged_expires
+        ON import_batches(expires_at)
+        WHERE snapshots_purged_at IS NULL;
+
+      CREATE TABLE IF NOT EXISTS import_batch_items (
+        id BIGSERIAL PRIMARY KEY,
+        batch_id UUID NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        table_name VARCHAR(40) NOT NULL,
+        record_id UUID NOT NULL,
+        action VARCHAR(20) NOT NULL CHECK (action IN ('create', 'update', 'auto_create')),
+        identifier VARCHAR(255),
+        label VARCHAR(255),
+        before_data JSONB,
+        after_data JSONB,
+        CONSTRAINT uq_import_batch_items_seq UNIQUE (batch_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_batch_items_batch_seq_desc
+        ON import_batch_items(batch_id, seq DESC);
+    `);
+
     // 9. Bootstrap akun Owner awal jika tabel users masih kosong
     await ensureBootstrapOwner(client);
 

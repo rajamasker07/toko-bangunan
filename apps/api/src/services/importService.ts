@@ -18,11 +18,14 @@ import { runProductImport } from './import/productImport.js';
 import {
   buildPreviewSummary,
   extractCommitErrorsFromPreview,
+  ImportChangeCollector,
   type Queryable,
 } from './import/shared.js';
 import { runSupplierImport } from './import/supplierImport.js';
+import { ImportRollbackService } from './importRollbackService.js';
 import { ImportTemplateService } from './importTemplateService.js';
 import { EmbeddingService } from './embeddingService.js';
+import { generateUUIDv7 } from '../utils/uuid.js';
 
 function mapPostgresError(err: any): AppHttpError | null {
   const code = err?.code;
@@ -57,7 +60,12 @@ async function executeEntityPipeline(
   mode: ImportDuplicateMode,
   db: Queryable,
   ctx: ImportExecutionContext,
-  options: { commit: boolean; skipInvalidRows?: boolean }
+  options: {
+    commit: boolean;
+    skipInvalidRows?: boolean;
+    batchId?: string;
+    collector?: ImportChangeCollector | null;
+  }
 ) {
   switch (entity) {
     case 'brands': {
@@ -168,14 +176,43 @@ export class ImportService {
         }
       }
 
+      const batchId = generateUUIDv7();
+      const collector = new ImportChangeCollector();
       const committedOutcome = await executeEntityPipeline(entity, rows, mode, client, ctx, {
         commit: true,
         skipInvalidRows,
+        batchId,
+        collector,
       });
 
       const commitErrors: ImportCommitErrorItem[] = extractCommitErrorsFromPreview(
         committedOutcome.previewRows
       );
+
+      let batchMeta: {
+        batch_id: string | null;
+        created_at: string | null;
+        expires_at: string | null;
+        remaining_seconds: number;
+      } = {
+        batch_id: null,
+        created_at: null,
+        expires_at: null,
+        remaining_seconds: 0,
+      };
+
+      if (collector.hasChanges()) {
+        batchMeta = await ImportRollbackService.persistBatchSnapshots(client, {
+          batchId,
+          entity,
+          mode,
+          fileName: ctx.filename || file.originalname || null,
+          summary: committedOutcome.commitSummary,
+          userId: ctx.userId || null,
+          createdBy: ctx.createdBy,
+          records: collector.getRecords(),
+        });
+      }
 
       await client.query('COMMIT');
 
@@ -189,6 +226,10 @@ export class ImportService {
         committed: true,
         summary: committedOutcome.commitSummary,
         errors: commitErrors,
+        batch_id: batchMeta.batch_id,
+        created_at: batchMeta.created_at,
+        expires_at: batchMeta.expires_at,
+        remaining_seconds: batchMeta.remaining_seconds,
       };
     } catch (error) {
       await client.query('ROLLBACK');

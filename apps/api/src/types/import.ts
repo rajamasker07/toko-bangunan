@@ -77,6 +77,85 @@ export interface ImportCommitResult {
   committed: boolean;
   summary: ImportCommitSummary;
   errors: ImportCommitErrorItem[];
+  batch_id?: string | null;
+  created_at?: string | null;
+  expires_at?: string | null;
+  remaining_seconds?: number;
+}
+
+export type ImportBatchStatus = 'committed' | 'rolled_back';
+export type ImportSnapshotAction = 'create' | 'update' | 'auto_create';
+export type ImportSnapshotTable =
+  | 'products'
+  | 'product_variants'
+  | 'variant_units'
+  | 'price_history'
+  | 'stock_movements'
+  | 'suppliers'
+  | 'supplier_sales'
+  | 'categories'
+  | 'brands'
+  | 'units';
+
+export interface ImportRollbackKeptDependency {
+  table: 'categories' | 'brands' | 'units';
+  id: string;
+  label: string;
+  reason: string;
+}
+
+export interface ImportRollbackSummary {
+  deleted_count: number;
+  restored_count: number;
+  deleted_auto_created_count: number;
+  kept_auto_created_count: number;
+  by_table: Record<string, { deleted: number; restored: number }>;
+  kept_auto_created: ImportRollbackKeptDependency[];
+}
+
+export interface ImportRollbackConflictItem {
+  table: string;
+  record_id: string;
+  identifier: string | null;
+  label: string | null;
+  reason: string;
+}
+
+export interface ImportBatchHistoryItem {
+  id: string;
+  entity: ImportEntityType;
+  mode: ImportDuplicateMode;
+  file_name: string | null;
+  status: ImportBatchStatus;
+  summary: ImportCommitSummary;
+  user_id: string | null;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  remaining_seconds: number;
+  can_rollback: boolean;
+  cannot_rollback_reason: string | null;
+  rolled_back_at: string | null;
+  rolled_back_by: string | null;
+  rollback_summary: ImportRollbackSummary | null;
+  snapshots_purged_at: string | null;
+}
+
+export interface ImportBatchListResponse {
+  items: ImportBatchHistoryItem[];
+  total: number;
+  page: number;
+  limit: number;
+  server_time: string;
+}
+
+export interface ImportRollbackResult {
+  batch_id: string;
+  entity: ImportEntityType;
+  status: 'rolled_back';
+  rolled_back_at: string;
+  rolled_back_by: string;
+  rollback_summary: ImportRollbackSummary;
 }
 
 export interface ImportExecutionContext {

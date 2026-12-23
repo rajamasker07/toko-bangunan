@@ -17,6 +17,13 @@ _Loose thoughts, not yet committed to._
 ## Someday / maybe
 
 ## Shipped
+### Fitur Rollback Import Data (Batas 30 Menit)
+- [x] **Skema Database (`apps/api/src/db/init.ts`)**: tabel idempoten `import_batches` (riwayat permanen + `expires_at` 30 menit) dan `import_batch_items` (snapshot `before_data` / `after_data` dengan urutan `seq`).
+- [x] **Snapshot Collector & Pipeline Commit (`apps/api/src/services/import/*`, `importService.ts`)**: rekam mutasi `create`, `update`, dan `auto_create` pada `brands`, `categories`, `suppliers` (`+ supplier_sales`), dan `products` (`+ product_variants`, `variant_units`, `price_history`, `stock_movements`) tanpa kolom vektor `embedding`.
+- [x] **Rollback Service, Deteksi Konflik All-or-Nothing & Auto-Purge (`apps/api/src/services/importRollbackService.ts`, `serviceOrderScheduler.ts`)**: validasi RBAC & batas 30 menit via jam DB, cek drift `after_data` + pemakaian transaksi hilir (`409 IMPORT_ROLLBACK_CONFLICT`), rollback mundur `seq DESC`, pembersihan kondisional master `auto_create`, serta purge otomatis `import_batch_items` setelah >30 menit atau pasca-rollback.
+- [x] **REST API (`apps/api/src/controllers/importController.ts`, `routes/api.ts`)**: perluas respons `commit` dengan `batch_id`/`expires_at`/`remaining_seconds`, tambah `GET /api/import/batches` dan `POST /api/import/batches/:id/rollback`.
+- [x] **Web Admin UI (`apps/admin-web`)**: countdown `MM:SS` + tombol Rollback di Step 4 `ImportWizard.tsx`, tab **Riwayat Import** di `ImportDataView.tsx` (`ImportHistoryPanel.tsx`), serta modal konfirmasi & modal daftar konflik (`ImportRollbackShared.tsx`).
+- [x] **Verifikasi**: `@sahabat/api` & `@sahabat/admin-web` typecheck, `@sahabat/admin-web` build, `testVersioning.ts`, dan `testImportRollback.ts` lulus. (Catatan: `testIssue26Navigation.ts` gagal pre-existing `21 !== 20`; uji DB live butuh konfigurasi `.env` PostgreSQL).
 ### Issue #46 — [Kasir/Admin] Penerbitan ulang kupon pengambilan (KPT) untuk sisa barang pada reservasi PARTIAL (Opsi A)
 - [x] **Shared & Backend Enrichment (`packages/shared`, `apps/api`)**: tambah `reservation_status` & `reservation_available_for_coupon_base` pada `ReservationPickupCoupon` (`ReservationCouponService.listCoupons` & `queryCouponSingle`) + perluas pencarian `ReservationService.getReservations` untuk mencocokkan kode kupon lama `KPT-...`.
 - [x] **API Client & Tipe (`apps/admin-web`)**: tambah `site_type`, `qty_active_coupons_base`, `available_for_coupon_base`, re-export `IssueReservationPickupCoupon*`, dan tambah `api.issueReservationCoupon()` (`POST /reservations/:id/coupons`).

@@ -29,6 +29,8 @@ import {
   ImportDuplicateMode,
   ImportPreviewResult,
   ImportCommitResult,
+  ImportBatchListResponse,
+  ImportRollbackResult,
   ExportEntityType,
   ExportFileFormat,
   ExportStatsResponse,
@@ -1090,6 +1092,23 @@ export const api = {
     formData.append('skip_invalid_rows', String(skipInvalidRows));
     const result = await fetchFormData<ImportCommitResult>(`/import/${entity}/commit`, formData, options);
     invalidateMasterDataCache(); // Clear master data caches so subsequent views receive freshly imported data
+    return result;
+  },
+
+  getImportBatches: (params?: { entity?: ImportEntityType; page?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.entity) qs.set('entity', params.entity);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<ImportBatchListResponse>(`/import/batches${suffix}`);
+  },
+
+  rollbackImportBatch: async (batchId: string) => {
+    const result = await fetchJson<ImportRollbackResult>(`/import/batches/${batchId}/rollback`, {
+      method: 'POST',
+    });
+    invalidateMasterDataCache();
     return result;
   },
 

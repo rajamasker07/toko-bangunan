@@ -9,7 +9,12 @@ import type {
 import { brandKey, normalizeBrandName } from '../../utils/brand.js';
 import { parseTextCell } from '../../utils/spreadsheetParser.js';
 import { generateUUIDv7 } from '../../utils/uuid.js';
-import { cleanRawSpreadsheetValues, deriveRowStatus, type Queryable } from './shared.js';
+import {
+  cleanRawSpreadsheetValues,
+  deriveRowStatus,
+  type ImportChangeCollector,
+  type Queryable,
+} from './shared.js';
 
 interface ExistingBrand {
   id: string;
@@ -21,7 +26,7 @@ export async function runBrandImport(
   rows: ParsedSpreadsheetRow[],
   mode: ImportDuplicateMode,
   db: Queryable,
-  options: { commit: boolean; skipInvalidRows?: boolean }
+  options: { commit: boolean; skipInvalidRows?: boolean; collector?: ImportChangeCollector | null }
 ): Promise<{
   previewRows: ImportPreviewRow[];
   commitSummary: ImportCommitSummary;
@@ -115,10 +120,26 @@ export async function runBrandImport(
           } else {
             action = 'update';
             if (options.commit) {
-              await db.query(
-                `UPDATE brands SET name = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+              let beforeRow: Record<string, unknown> | null = null;
+              if (options.collector) {
+                const bRes = await db.query('SELECT * FROM brands WHERE id = $1', [existing.id]);
+                beforeRow = (bRes.rows[0] as Record<string, unknown>) || null;
+              }
+              const updated = await db.query(
+                `UPDATE brands SET name = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`,
                 [normalizedName, existing.id]
               );
+              if (options.collector && beforeRow && updated.rows[0]) {
+                options.collector.record({
+                  table: 'brands',
+                  id: existing.id,
+                  action: 'update',
+                  identifier: key,
+                  label: normalizedName,
+                  before: beforeRow,
+                  after: updated.rows[0] as Record<string, unknown>,
+                });
+              }
               existing.name = normalizedName;
             }
             updatedCount++;
@@ -131,10 +152,21 @@ export async function runBrandImport(
               `INSERT INTO brands (id, name, name_key)
                VALUES ($1, $2, $3)
                ON CONFLICT (name_key) DO NOTHING
-               RETURNING id, name, name_key`,
+               RETURNING *`,
               [id, normalizedName, key]
             );
             if (inserted.rows[0]) {
+              const rowInserted = inserted.rows[0] as Record<string, unknown>;
+              if (options.collector) {
+                options.collector.record({
+                  table: 'brands',
+                  id: String(rowInserted.id),
+                  action: 'create',
+                  identifier: key,
+                  label: normalizedName,
+                  after: rowInserted,
+                });
+              }
               existingMap.set(key, inserted.rows[0] as ExistingBrand);
               createdCount++;
             } else {

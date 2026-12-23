@@ -22,6 +22,7 @@ import {
   CategoryRegistry,
   cleanRawSpreadsheetValues,
   deriveRowStatus,
+  type ImportChangeCollector,
   type Queryable,
 } from './shared.js';
 
@@ -197,7 +198,12 @@ export async function runProductImport(
   mode: ImportDuplicateMode,
   db: Queryable,
   ctx: ImportExecutionContext,
-  options: { commit: boolean; skipInvalidRows?: boolean }
+  options: {
+    commit: boolean;
+    skipInvalidRows?: boolean;
+    batchId?: string;
+    collector?: ImportChangeCollector | null;
+  }
 ): Promise<{
   previewRows: ImportPreviewRow[];
   commitSummary: ImportCommitSummary;
@@ -1049,7 +1055,8 @@ export async function runProductImport(
   let committedAutoUnit = 0;
 
   if (options.commit) {
-    const importBatchId = generateUUIDv7();
+    const importBatchId = options.batchId || generateUUIDv7();
+    const collector = options.collector ?? null;
     // Reload category registry fresh for real DB writes (clear virtual dry-run nodes)
     const commitCategoryRegistry = await CategoryRegistry.load(db);
 
@@ -1089,7 +1096,8 @@ export async function runProductImport(
         const catRes = await commitCategoryRegistry.resolveCategoryPath(
           grp.canonicalProduct.kategori,
           db,
-          true
+          true,
+          collector
         );
         if (!catRes.ok) {
           throw new Error(catRes.error);
@@ -1103,7 +1111,17 @@ export async function runProductImport(
       if (grp.canonicalProduct.merek) {
         const { brand, created } = await BrandService.findOrCreate(grp.canonicalProduct.merek, db);
         resolvedBrandId = brand.id;
-        if (created) committedAutoBrand++;
+        if (created) {
+          committedAutoBrand++;
+          collector?.record({
+            table: 'brands',
+            id: brand.id,
+            action: 'auto_create',
+            identifier: brand.name_key,
+            label: brand.name,
+            after: brand as unknown as Record<string, unknown>,
+          });
+        }
       }
 
       // Insert or Update Product
@@ -1125,12 +1143,13 @@ export async function runProductImport(
 
       if (!grp.existingProduct) {
         productId = generateUUIDv7();
-        await db.query(
+        const insertedProduct = await db.query(
           `INSERT INTO products (
              id, name, sku, barcode, category_id, brand_id, supplier_id,
              description, min_stock_alert, is_active, has_variants,
              weight, length, width, height, material, specifications
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+           RETURNING *`,
           [
             productId,
             grp.canonicalProduct.name,
@@ -1151,10 +1170,18 @@ export async function runProductImport(
             grp.canonicalProduct.specifications,
           ]
         );
+        collector?.record({
+          table: 'products',
+          id: productId,
+          action: 'create',
+          identifier: grp.skuProduk,
+          label: grp.canonicalProduct.name,
+          after: insertedProduct.rows[0] as Record<string, unknown>,
+        });
       } else {
         productId = grp.existingProduct.id;
         const p = grp.existingProduct;
-        await db.query(
+        const updatedProduct = await db.query(
           `UPDATE products SET
              name = $1,
              barcode = $2,
@@ -1172,7 +1199,8 @@ export async function runProductImport(
              material = $14,
              specifications = $15,
              updated_at = CURRENT_TIMESTAMP
-           WHERE id = $16`,
+           WHERE id = $16
+           RETURNING *`,
           [
             grp.canonicalProduct.name || p.name,
             grp.canonicalProduct.barcode ?? p.barcode,
@@ -1192,6 +1220,15 @@ export async function runProductImport(
             productId,
           ]
         );
+        collector?.record({
+          table: 'products',
+          id: productId,
+          action: 'update',
+          identifier: grp.skuProduk,
+          label: grp.canonicalProduct.name || p.name,
+          before: p as unknown as Record<string, unknown>,
+          after: updatedProduct.rows[0] as Record<string, unknown>,
+        });
       }
 
       // Insert or Update Variants + Units
@@ -1211,10 +1248,11 @@ export async function runProductImport(
         let variantId: string;
         if (!existingVariant) {
           variantId = generateUUIDv7();
-          await db.query(
+          const insertedVariant = await db.query(
             `INSERT INTO product_variants (
                id, product_id, variant_name, sku, barcode, current_stock, min_stock, is_active, attributes
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING *`,
             [
               variantId,
               productId,
@@ -1227,15 +1265,25 @@ export async function runProductImport(
               JSON.stringify(vAttributes),
             ]
           );
+          collector?.record({
+            table: 'product_variants',
+            id: variantId,
+            action: 'create',
+            identifier: vFirst.resolvedVariantSku,
+            label: vName,
+            after: insertedVariant.rows[0] as Record<string, unknown>,
+          });
 
           if (vInitialStock > 0) {
-            await db.query(
+            const movementId = generateUUIDv7();
+            const insertedMovement = await db.query(
               `INSERT INTO stock_movements (
                  id, product_id, variant_id, movement_type, previous_stock, quantity_change,
                  current_stock, reference_no, notes, created_by, user_id
-               ) VALUES ($1, $2, $3, 'INITIAL_STOCK', 0, $4, $4, $5, 'Stok awal dari import data', $6, $7)`,
+               ) VALUES ($1, $2, $3, 'INITIAL_STOCK', 0, $4, $4, $5, 'Stok awal dari import data', $6, $7)
+               RETURNING *`,
               [
-                generateUUIDv7(),
+                movementId,
                 productId,
                 variantId,
                 vInitialStock,
@@ -1244,6 +1292,14 @@ export async function runProductImport(
                 ctx.userId || null,
               ]
             );
+            collector?.record({
+              table: 'stock_movements',
+              id: movementId,
+              action: 'create',
+              identifier: vFirst.resolvedVariantSku,
+              label: `Stok awal ${vInitialStock} (${vName})`,
+              after: insertedMovement.rows[0] as Record<string, unknown>,
+            });
           }
         } else {
           variantId = existingVariant.id;
@@ -1251,8 +1307,10 @@ export async function runProductImport(
             ...(existingVariant.attributes && typeof existingVariant.attributes === 'object' ? existingVariant.attributes : {}),
             ...vAttributes,
           };
+          const nextVariantName =
+            vRows.find((r) => r.namaVarianRaw)?.namaVarianRaw || existingVariant.variant_name;
           // Jangan pernah menimpa current_stock / reserved_stock pada upsert!
-          await db.query(
+          const updatedVariant = await db.query(
             `UPDATE product_variants SET
                variant_name = $1,
                barcode = $2,
@@ -1260,9 +1318,10 @@ export async function runProductImport(
                is_active = $4,
                attributes = $5,
                updated_at = CURRENT_TIMESTAMP
-             WHERE id = $6`,
+             WHERE id = $6
+             RETURNING *`,
             [
-              vRows.find((r) => r.namaVarianRaw)?.namaVarianRaw || existingVariant.variant_name,
+              nextVariantName,
               vBarcode ?? existingVariant.barcode,
               vRows.find((r) => r.minStockVarian !== null)?.minStockVarian ?? existingVariant.min_stock,
               vActive ?? existingVariant.is_active,
@@ -1270,6 +1329,15 @@ export async function runProductImport(
               variantId,
             ]
           );
+          collector?.record({
+            table: 'product_variants',
+            id: variantId,
+            action: 'update',
+            identifier: existingVariant.sku,
+            label: nextVariantName,
+            before: existingVariant as unknown as Record<string, unknown>,
+            after: updatedVariant.rows[0] as Record<string, unknown>,
+          });
         }
 
         const existingUnitsMap =
@@ -1278,16 +1346,53 @@ export async function runProductImport(
         // Jika ada unit baru/update yang jadi base unit, demote base unit lama dulu
         const nextBaseRow = vRows.find((r) => r.resolvedIsBaseUnit);
         if (nextBaseRow && existingVariant) {
-          await db.query(
+          let beforeBaseUnits: Record<string, unknown>[] = [];
+          if (collector) {
+            const bRes = await db.query(
+              `SELECT * FROM variant_units WHERE variant_id = $1 AND is_base_unit = TRUE`,
+              [variantId]
+            );
+            beforeBaseUnits = bRes.rows as Record<string, unknown>[];
+          }
+          const demoted = await db.query(
             `UPDATE variant_units SET is_base_unit = FALSE, updated_at = CURRENT_TIMESTAMP
-             WHERE variant_id = $1 AND is_base_unit = TRUE`,
+             WHERE variant_id = $1 AND is_base_unit = TRUE
+             RETURNING *`,
             [variantId]
           );
+          if (collector) {
+            const beforeById = new Map(beforeBaseUnits.map((u) => [String(u.id), u]));
+            for (const row of demoted.rows as Record<string, unknown>[]) {
+              const id = String(row.id);
+              const before = beforeById.get(id);
+              if (before) {
+                collector.record({
+                  table: 'variant_units',
+                  id,
+                  action: 'update',
+                  identifier: `${vFirst.resolvedVariantSku} / ${String(row.unit_name)}`,
+                  label: `${vName} (${String(row.unit_name)})`,
+                  before,
+                  after: row,
+                });
+              }
+            }
+          }
         }
 
         for (const r of vRows) {
           const { unit, created } = await UnitService.findOrCreate(r.namaSatuan!, undefined, db);
-          if (created) committedAutoUnit++;
+          if (created) {
+            committedAutoUnit++;
+            collector?.record({
+              table: 'units',
+              id: unit.id,
+              action: 'auto_create',
+              identifier: unit.name_key,
+              label: unit.name,
+              after: unit as unknown as Record<string, unknown>,
+            });
+          }
 
           const existingUnit = existingUnitsMap.get(r.unitKeyNorm!);
           if (!existingUnit) {
@@ -1296,11 +1401,12 @@ export async function runProductImport(
             const sellVal = r.hargaJual ?? 0;
             const wholesaleVal = r.hargaGrosir;
 
-            await db.query(
+            const insertedUnit = await db.query(
               `INSERT INTO variant_units (
                  id, variant_id, unit_name, conversion_factor, is_base_unit,
                  buy_price, sell_price, wholesale_price
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               RETURNING *`,
               [
                 unitId,
                 variantId,
@@ -1312,8 +1418,16 @@ export async function runProductImport(
                 wholesaleVal,
               ]
             );
+            collector?.record({
+              table: 'variant_units',
+              id: unitId,
+              action: 'create',
+              identifier: `${vFirst.resolvedVariantSku} / ${unit.name}`,
+              label: `${vName} (${unit.name})`,
+              after: insertedUnit.rows[0] as Record<string, unknown>,
+            });
 
-            await PriceHistoryService.recordChange(db as any, {
+            const priceHistoryId = await PriceHistoryService.recordChange(db as any, {
               productId,
               variantId,
               variantUnitId: unitId,
@@ -1329,6 +1443,15 @@ export async function runProductImport(
               userId: ctx.userId,
               createdBy: ctx.createdBy,
             });
+            if (priceHistoryId) {
+              collector?.record({
+                table: 'price_history',
+                id: priceHistoryId,
+                action: 'create',
+                identifier: `${vFirst.resolvedVariantSku} / ${unit.name}`,
+                label: `Riwayat harga ${vName} (${unit.name})`,
+              });
+            }
           } else {
             const oldBuy = Number(existingUnit.buy_price) || 0;
             const oldSell = Number(existingUnit.sell_price) || 0;
@@ -1342,7 +1465,7 @@ export async function runProductImport(
               ? r.hargaGrosir
               : (existingUnit.wholesale_price !== null ? Number(existingUnit.wholesale_price) : null);
 
-            await db.query(
+            const updatedUnit = await db.query(
               `UPDATE variant_units SET
                  unit_name = $1,
                  conversion_factor = $2,
@@ -1351,7 +1474,8 @@ export async function runProductImport(
                  sell_price = $5,
                  wholesale_price = $6,
                  updated_at = CURRENT_TIMESTAMP
-               WHERE id = $7`,
+               WHERE id = $7
+               RETURNING *`,
               [
                 unit.name,
                 r.faktorKonversi,
@@ -1362,8 +1486,17 @@ export async function runProductImport(
                 existingUnit.id,
               ]
             );
+            collector?.record({
+              table: 'variant_units',
+              id: existingUnit.id,
+              action: 'update',
+              identifier: `${vFirst.resolvedVariantSku} / ${unit.name}`,
+              label: `${vName} (${unit.name})`,
+              before: existingUnit as unknown as Record<string, unknown>,
+              after: updatedUnit.rows[0] as Record<string, unknown>,
+            });
 
-            await PriceHistoryService.recordChange(db as any, {
+            const priceHistoryId = await PriceHistoryService.recordChange(db as any, {
               productId,
               variantId,
               variantUnitId: existingUnit.id,
@@ -1382,6 +1515,15 @@ export async function runProductImport(
               userId: ctx.userId,
               createdBy: ctx.createdBy,
             });
+            if (priceHistoryId) {
+              collector?.record({
+                table: 'price_history',
+                id: priceHistoryId,
+                action: 'create',
+                identifier: `${vFirst.resolvedVariantSku} / ${unit.name}`,
+                label: `Riwayat harga ${vName} (${unit.name})`,
+              });
+            }
           }
         }
       }
@@ -1400,10 +1542,20 @@ export async function runProductImport(
         }
       }
       if (keysSet.size > 0) {
-        await db.query(
-          `UPDATE products SET variant_options = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+        const updatedOpts = await db.query(
+          `UPDATE products SET variant_options = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`,
           [JSON.stringify(Array.from(keysSet)), productId]
         );
+        if (updatedOpts.rows[0]) {
+          collector?.record({
+            table: 'products',
+            id: productId,
+            action: 'update',
+            identifier: grp.skuProduk,
+            label: grp.canonicalProduct.name,
+            after: updatedOpts.rows[0] as Record<string, unknown>,
+          });
+        }
       }
 
       for (const r of grp.rows) {
