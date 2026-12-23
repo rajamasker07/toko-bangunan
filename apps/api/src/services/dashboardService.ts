@@ -2,7 +2,26 @@ import { query } from '../config/db.js';
 import { PriceHistoryService } from './priceHistoryService.js';
 
 export class DashboardService {
-  static async getSummary(options?: { includeBuyPrice?: boolean; hasAnalytics?: boolean }) {
+  static async getSummary(options?: {
+    includeBuyPrice?: boolean;
+    hasAnalytics?: boolean;
+    siteId?: string;
+  }) {
+    let resolvedSiteId: string | null = null;
+    if (options?.siteId && options.siteId.trim() && options.siteId.trim().toUpperCase() !== 'ALL') {
+      const trimmed = options.siteId.trim();
+      const siteRes = await query(
+        `SELECT id FROM storage_sites
+         WHERE (CASE WHEN $1 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN id = $1::uuid ELSE FALSE END)
+            OR UPPER(BTRIM(code)) = UPPER(BTRIM($1))
+         LIMIT 1`,
+        [trimmed]
+      );
+      if (siteRes.rows[0]?.id) {
+        resolvedSiteId = siteRes.rows[0].id;
+      }
+    }
+
     const productsRes = await query('SELECT COUNT(*) as count FROM products');
     const variantsRes = await query('SELECT COUNT(*) as count FROM product_variants');
     const categoriesRes = await query('SELECT COUNT(*) as count FROM categories');
@@ -15,51 +34,116 @@ export class DashboardService {
       FROM supplier_sales
     `);
     
-    const lowStockRes = await query(`
-      SELECT COUNT(*) as count 
-      FROM product_variants 
-      WHERE current_stock <= min_stock AND current_stock > 0
-    `);
+    const lowStockRes = resolvedSiteId
+      ? await query(
+          `SELECT COUNT(*) as count
+           FROM product_variants pv
+           LEFT JOIN site_variant_stocks svs ON svs.variant_id = pv.id AND svs.site_id = $1
+           WHERE pv.is_active = TRUE
+             AND COALESCE(svs.current_stock, 0) <= pv.min_stock
+             AND COALESCE(svs.current_stock, 0) > 0`,
+          [resolvedSiteId]
+        )
+      : await query(`
+          SELECT COUNT(*) as count 
+          FROM product_variants 
+          WHERE current_stock <= min_stock AND current_stock > 0
+        `);
 
-    const outOfStockRes = await query(`
-      SELECT COUNT(*) as count 
-      FROM product_variants 
-      WHERE current_stock <= 0
-    `);
+    const outOfStockRes = resolvedSiteId
+      ? await query(
+          `SELECT COUNT(*) as count
+           FROM product_variants pv
+           LEFT JOIN site_variant_stocks svs ON svs.variant_id = pv.id AND svs.site_id = $1
+           WHERE pv.is_active = TRUE
+             AND COALESCE(svs.current_stock, 0) <= 0`,
+          [resolvedSiteId]
+        )
+      : await query(`
+          SELECT COUNT(*) as count 
+          FROM product_variants 
+          WHERE current_stock <= 0
+        `);
 
-    const recentMovementsRes = await query(`
-      SELECT 
-        sm.*,
-        p.name as product_name,
-        pv.variant_name,
-        pv.sku as variant_sku,
-        u.username as created_by_username,
-        u.role as created_by_role
-      FROM stock_movements sm
-      JOIN products p ON sm.product_id = p.id
-      JOIN product_variants pv ON sm.variant_id = pv.id
-      LEFT JOIN users u ON sm.user_id = u.id
-      ORDER BY sm.created_at DESC
-      LIMIT 8
-    `);
+    const recentMovementsRes = resolvedSiteId
+      ? await query(
+          `SELECT 
+            sm.*,
+            ss.code as site_code,
+            ss.name as site_name,
+            p.name as product_name,
+            pv.variant_name,
+            pv.sku as variant_sku,
+            u.username as created_by_username,
+            u.role as created_by_role
+          FROM stock_movements sm
+          JOIN products p ON sm.product_id = p.id
+          JOIN product_variants pv ON sm.variant_id = pv.id
+          LEFT JOIN storage_sites ss ON sm.site_id = ss.id
+          LEFT JOIN users u ON sm.user_id = u.id
+          WHERE sm.site_id = $1
+          ORDER BY sm.created_at DESC
+          LIMIT 8`,
+          [resolvedSiteId]
+        )
+      : await query(`
+          SELECT 
+            sm.*,
+            ss.code as site_code,
+            ss.name as site_name,
+            p.name as product_name,
+            pv.variant_name,
+            pv.sku as variant_sku,
+            u.username as created_by_username,
+            u.role as created_by_role
+          FROM stock_movements sm
+          JOIN products p ON sm.product_id = p.id
+          JOIN product_variants pv ON sm.variant_id = pv.id
+          LEFT JOIN storage_sites ss ON sm.site_id = ss.id
+          LEFT JOIN users u ON sm.user_id = u.id
+          ORDER BY sm.created_at DESC
+          LIMIT 8
+        `);
 
-    const lowStockItemsRes = await query(`
-      SELECT 
-        pv.id as variant_id,
-        pv.variant_name,
-        pv.sku,
-        pv.current_stock,
-        pv.min_stock,
-        p.id as product_id,
-        p.name as product_name,
-        c.name as category_name
-      FROM product_variants pv
-      JOIN products p ON pv.product_id = p.id
-      LEFT JOIN categories c ON p.category_id = c.id
-      WHERE pv.current_stock <= pv.min_stock
-      ORDER BY pv.current_stock ASC
-      LIMIT 6
-    `);
+    const lowStockItemsRes = resolvedSiteId
+      ? await query(
+          `SELECT 
+            pv.id as variant_id,
+            pv.variant_name,
+            pv.sku,
+            COALESCE(svs.current_stock, 0) as current_stock,
+            pv.min_stock,
+            p.id as product_id,
+            p.name as product_name,
+            c.name as category_name
+          FROM product_variants pv
+          JOIN products p ON pv.product_id = p.id
+          LEFT JOIN categories c ON p.category_id = c.id
+          LEFT JOIN site_variant_stocks svs ON svs.variant_id = pv.id AND svs.site_id = $1
+          WHERE pv.is_active = TRUE
+            AND p.is_active = TRUE
+            AND COALESCE(svs.current_stock, 0) <= pv.min_stock
+          ORDER BY COALESCE(svs.current_stock, 0) ASC
+          LIMIT 6`,
+          [resolvedSiteId]
+        )
+      : await query(`
+          SELECT 
+            pv.id as variant_id,
+            pv.variant_name,
+            pv.sku,
+            pv.current_stock,
+            pv.min_stock,
+            p.id as product_id,
+            p.name as product_name,
+            c.name as category_name
+          FROM product_variants pv
+          JOIN products p ON pv.product_id = p.id
+          LEFT JOIN categories c ON p.category_id = c.id
+          WHERE pv.current_stock <= pv.min_stock
+          ORDER BY pv.current_stock ASC
+          LIMIT 6
+        `);
 
     let priceAlertsCount = 0;
     let criticalMarginCount = 0;

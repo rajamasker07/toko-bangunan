@@ -372,6 +372,24 @@ function buildDailySeries(
   return points;
 }
 
+async function resolveOptionalSiteId(rawSiteId?: string): Promise<string | null> {
+  if (!rawSiteId || !rawSiteId.trim() || rawSiteId.trim().toUpperCase() === 'ALL') {
+    return null;
+  }
+  const trimmed = rawSiteId.trim();
+  const res = await query(
+    `SELECT id FROM storage_sites
+     WHERE (CASE WHEN $1 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN id = $1::uuid ELSE FALSE END)
+        OR UPPER(BTRIM(code)) = UPPER(BTRIM($1))
+     LIMIT 1`,
+    [trimmed]
+  );
+  if (res.rows.length === 0) {
+    throw new AppHttpError(404, `Lokasi penyimpanan "${trimmed}" tidak ditemukan`, 'SITE_NOT_FOUND');
+  }
+  return res.rows[0].id;
+}
+
 export class InventoryAnalyticsService {
   /**
    * Pusat Stok Kosong & Kritis (tanpa LIMIT 6) + Pengelompokan Daftar Belanja per Supplier
@@ -386,24 +404,40 @@ export class InventoryAnalyticsService {
     const nowMs = now.getTime();
     const thirtyDaysAgo = new Date(nowMs - 30 * MS_PER_DAY);
 
+    const resolvedSiteId = await resolveOptionalSiteId(filters.siteId);
+    const params: any[] = [thirtyDaysAgo.toISOString()];
+    let siteJoin = '';
+    let smSiteFilter = '';
+    let curExpr = 'pv.current_stock';
+    let resExpr = 'pv.reserved_stock';
+    let availExpr = '(pv.current_stock - pv.reserved_stock)';
+    if (resolvedSiteId) {
+      params.push(resolvedSiteId);
+      const siteIdx = params.length;
+      siteJoin = `LEFT JOIN site_variant_stocks svs ON svs.variant_id = pv.id AND svs.site_id = $${siteIdx}`;
+      smSiteFilter = `AND sm.site_id = $${siteIdx}`;
+      curExpr = 'COALESCE(svs.current_stock, 0)';
+      resExpr = '(COALESCE(svs.reserved_stock, 0) + COALESCE(svs.soft_hold_stock, 0))';
+      availExpr = `(${curExpr} - ${resExpr})`;
+    }
+
     const conditions: string[] = [
       'p.is_active = TRUE',
       'pv.is_active = TRUE',
       `(
-        pv.current_stock <= 0
-        OR (pv.current_stock - pv.reserved_stock) <= 0
-        OR (pv.min_stock > 0 AND (pv.current_stock - pv.reserved_stock) <= pv.min_stock)
+        ${curExpr} <= 0
+        OR ${availExpr} <= 0
+        OR (pv.min_stock > 0 AND ${availExpr} <= pv.min_stock)
       )`,
     ];
-    const params: any[] = [thirtyDaysAgo.toISOString()];
 
     if (filters.severity === 'OUT_OF_STOCK') {
-      conditions.push('pv.current_stock <= 0');
+      conditions.push(`${curExpr} <= 0`);
     } else if (filters.severity === 'RESERVED_DEPLETED') {
-      conditions.push('pv.current_stock > 0 AND (pv.current_stock - pv.reserved_stock) <= 0');
+      conditions.push(`${curExpr} > 0 AND ${availExpr} <= 0`);
     } else if (filters.severity === 'LOW_STOCK') {
       conditions.push(
-        '(pv.current_stock - pv.reserved_stock) > 0 AND pv.min_stock > 0 AND (pv.current_stock - pv.reserved_stock) <= pv.min_stock'
+        `${availExpr} > 0 AND pv.min_stock > 0 AND ${availExpr} <= pv.min_stock`
       );
     }
 
@@ -455,6 +489,7 @@ export class InventoryAnalyticsService {
         LEFT JOIN goods_issues gi ON gi.id = gii.goods_issue_id
         WHERE sm.created_at >= $1
           AND sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP', 'GOODS_ISSUE_VOID')
+          ${smSiteFilter}
         GROUP BY sm.variant_id
       ),
       last_outbound AS (
@@ -463,6 +498,7 @@ export class InventoryAnalyticsService {
           MAX(sm.created_at) AS last_outbound_at
         FROM stock_movements sm
         WHERE sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP')
+          ${smSiteFilter}
         GROUP BY sm.variant_id
       ),
       oos_transition AS (
@@ -471,6 +507,7 @@ export class InventoryAnalyticsService {
           sm.created_at AS transitioned_at
         FROM stock_movements sm
         WHERE sm.current_stock <= 0 AND sm.previous_stock > 0
+          ${smSiteFilter}
         ORDER BY sm.variant_id, sm.created_at DESC
       ),
       oos_fallback AS (
@@ -479,6 +516,7 @@ export class InventoryAnalyticsService {
           sm.created_at AS fallback_at
         FROM stock_movements sm
         WHERE sm.current_stock <= 0
+          ${smSiteFilter}
         ORDER BY sm.variant_id, sm.created_at DESC
       ),
       supplier_sales_agg AS (
@@ -514,9 +552,9 @@ export class InventoryAnalyticsService {
         s.city AS supplier_city,
         COALESCE(ssa.active_sales, '[]'::json) AS active_sales,
         COALESCE(bu.unit_name, 'Pcs') AS base_unit,
-        pv.current_stock,
-        pv.reserved_stock,
-        (pv.current_stock - pv.reserved_stock) AS available_stock,
+        ${curExpr} AS current_stock,
+        ${resExpr} AS reserved_stock,
+        ${availExpr} AS available_stock,
         pv.min_stock,
         COALESCE(bu.buy_price, 0) AS base_buy_price,
         pv.created_at AS variant_created_at,
@@ -526,6 +564,7 @@ export class InventoryAnalyticsService {
         COALESCE(ot.transitioned_at, ofb.fallback_at, pv.created_at) AS oos_since_candidate
       FROM product_variants pv
       JOIN products p ON p.id = pv.product_id
+      ${siteJoin}
       LEFT JOIN LATERAL (
         SELECT vu.unit_name, vu.buy_price
         FROM variant_units vu
@@ -544,11 +583,11 @@ export class InventoryAnalyticsService {
       WHERE ${conditions.join(' AND ')}
       ORDER BY
         CASE
-          WHEN pv.current_stock <= 0 THEN 1
-          WHEN (pv.current_stock - pv.reserved_stock) <= 0 THEN 2
+          WHEN ${curExpr} <= 0 THEN 1
+          WHEN ${availExpr} <= 0 THEN 2
           ELSE 3
         END ASC,
-        (pv.current_stock - pv.reserved_stock) ASC,
+        ${availExpr} ASC,
         p.name ASC,
         pv.variant_name ASC
     `;
@@ -1080,6 +1119,21 @@ export class InventoryAnalyticsService {
 
     const conditions: string[] = ['p.is_active = TRUE', 'pv.is_active = TRUE'];
     const params: any[] = [window.startDate.toISOString(), window.endDate.toISOString()];
+    const resolvedSiteId = await resolveOptionalSiteId(filters.siteId);
+    let siteJoin = '';
+    let smSiteFilter = '';
+    let curExpr = 'pv.current_stock';
+    let resExpr = 'pv.reserved_stock';
+    let availExpr = '(pv.current_stock - pv.reserved_stock)';
+    if (resolvedSiteId) {
+      params.push(resolvedSiteId);
+      const siteIdx = params.length;
+      siteJoin = `LEFT JOIN site_variant_stocks svs ON svs.variant_id = pv.id AND svs.site_id = $${siteIdx}`;
+      smSiteFilter = `AND sm.site_id = $${siteIdx}`;
+      curExpr = 'COALESCE(svs.current_stock, 0)';
+      resExpr = '(COALESCE(svs.reserved_stock, 0) + COALESCE(svs.soft_hold_stock, 0))';
+      availExpr = `(${curExpr} - ${resExpr})`;
+    }
 
     if (filters.supplierId) {
       if (filters.supplierId.toUpperCase() === 'UNASSIGNED') {
@@ -1124,7 +1178,7 @@ export class InventoryAnalyticsService {
             THEN ABS(sm.quantity_change)
             ELSE 0
           END), 0) AS void_reversal_qty,
-          COALESCE(SUM(CASE WHEN sm.movement_type = 'RESTOCK_IN' THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
+          COALESCE(SUM(CASE WHEN sm.movement_type IN ('RESTOCK_IN', 'PURCHASE_RESTOCK', 'RETURN_IN', 'INITIAL_STOCK') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
           COALESCE(SUM(CASE
             WHEN sm.movement_type IN ('GOODS_ISSUE_INTERNAL', 'DAMAGED_EXPIRED', 'RETURN_OUT')
             THEN ABS(sm.quantity_change)
@@ -1141,6 +1195,7 @@ export class InventoryAnalyticsService {
         LEFT JOIN goods_issues gi ON gi.id = gii.goods_issue_id
         WHERE sm.created_at >= $1
           AND sm.created_at <= $2
+          ${smSiteFilter}
         GROUP BY sm.variant_id
       ),
       last_outbound AS (
@@ -1149,6 +1204,7 @@ export class InventoryAnalyticsService {
           MAX(sm.created_at) AS last_outbound_at
         FROM stock_movements sm
         WHERE sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP')
+          ${smSiteFilter}
         GROUP BY sm.variant_id
       ),
       oos_transition AS (
@@ -1157,6 +1213,7 @@ export class InventoryAnalyticsService {
           sm.created_at AS transitioned_at
         FROM stock_movements sm
         WHERE sm.current_stock <= 0 AND sm.previous_stock > 0
+          ${smSiteFilter}
         ORDER BY sm.variant_id, sm.created_at DESC
       ),
       oos_fallback AS (
@@ -1165,6 +1222,7 @@ export class InventoryAnalyticsService {
           sm.created_at AS fallback_at
         FROM stock_movements sm
         WHERE sm.current_stock <= 0
+          ${smSiteFilter}
         ORDER BY sm.variant_id, sm.created_at DESC
       )
       SELECT
@@ -1180,9 +1238,9 @@ export class InventoryAnalyticsService {
         p.supplier_id,
         s.name AS supplier_name,
         COALESCE(bu.unit_name, 'Pcs') AS base_unit,
-        pv.current_stock,
-        pv.reserved_stock,
-        (pv.current_stock - pv.reserved_stock) AS available_stock,
+        ${curExpr} AS current_stock,
+        ${resExpr} AS reserved_stock,
+        ${availExpr} AS available_stock,
         pv.min_stock,
         COALESCE(bu.buy_price, 0) AS base_buy_price,
         pv.created_at AS variant_created_at,
@@ -1196,6 +1254,7 @@ export class InventoryAnalyticsService {
         COALESCE(ot.transitioned_at, ofb.fallback_at, pv.created_at) AS oos_since_candidate
       FROM product_variants pv
       JOIN products p ON p.id = pv.product_id
+      ${siteJoin}
       LEFT JOIN LATERAL (
         SELECT vu.unit_name, vu.buy_price
         FROM variant_units vu
@@ -1217,7 +1276,7 @@ export class InventoryAnalyticsService {
     const trendSql = `
       SELECT
         TO_CHAR(DATE_TRUNC('day', sm.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        COALESCE(SUM(CASE WHEN sm.movement_type = 'RESTOCK_IN' THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
+        COALESCE(SUM(CASE WHEN sm.movement_type IN ('RESTOCK_IN', 'PURCHASE_RESTOCK', 'RETURN_IN', 'INITIAL_STOCK') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
         COALESCE(SUM(CASE WHEN sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS gross_demand_qty,
         COALESCE(SUM(CASE
           WHEN sm.movement_type = 'GOODS_ISSUE_VOID'
@@ -1233,12 +1292,14 @@ export class InventoryAnalyticsService {
       FROM stock_movements sm
       JOIN product_variants pv ON pv.id = sm.variant_id
       JOIN products p ON p.id = pv.product_id
+      ${siteJoin}
       LEFT JOIN brands b ON b.id = p.brand_id
       LEFT JOIN suppliers s ON s.id = p.supplier_id
       LEFT JOIN goods_issue_items gii ON gii.void_stock_movement_id = sm.id
       LEFT JOIN goods_issues gi ON gi.id = gii.goods_issue_id
       WHERE sm.created_at >= $1
         AND sm.created_at <= $2
+        ${smSiteFilter}
         AND ${conditions.join(' AND ')}
       GROUP BY 1
       ORDER BY 1 ASC
@@ -1485,7 +1546,7 @@ export class InventoryAnalyticsService {
             THEN ABS(sm.quantity_change)
             ELSE 0
           END), 0) AS void_reversal_qty,
-          COALESCE(SUM(CASE WHEN sm.movement_type = 'RESTOCK_IN' THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
+          COALESCE(SUM(CASE WHEN sm.movement_type IN ('RESTOCK_IN', 'PURCHASE_RESTOCK', 'RETURN_IN', 'INITIAL_STOCK') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
           COALESCE(SUM(CASE
             WHEN sm.movement_type IN ('GOODS_ISSUE_INTERNAL', 'DAMAGED_EXPIRED', 'RETURN_OUT')
             THEN ABS(sm.quantity_change)
@@ -1596,7 +1657,7 @@ export class InventoryAnalyticsService {
     const trendSql = `
       SELECT
         TO_CHAR(DATE_TRUNC('day', sm.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-        COALESCE(SUM(CASE WHEN sm.movement_type = 'RESTOCK_IN' THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
+        COALESCE(SUM(CASE WHEN sm.movement_type IN ('RESTOCK_IN', 'PURCHASE_RESTOCK', 'RETURN_IN', 'INITIAL_STOCK') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS inflow_qty,
         COALESCE(SUM(CASE WHEN sm.movement_type IN ('SALE_DEDUCT', 'RESERVATION_PICKUP') THEN ABS(sm.quantity_change) ELSE 0 END), 0) AS gross_demand_qty,
         COALESCE(SUM(CASE
           WHEN sm.movement_type = 'GOODS_ISSUE_VOID'

@@ -44,6 +44,7 @@ export type VelocitySortBy = (typeof velocitySortByValues)[number];
 
 export const stockAlertsQuerySchema = z.object({
   severity: z.enum(stockAlertSeverityValues).optional().default('ALL'),
+  siteId: optionalTrimmedString,
   supplierId: optionalTrimmedString,
   categoryId: optionalTrimmedString,
   brand: optionalTrimmedString,
@@ -70,6 +71,7 @@ export const velocityQuerySchema = z
       .optional(),
     targetCoverDays: z.coerce.number().int().min(1).max(180).optional().default(14),
     movementClass: z.enum(movementClassValues).optional().default('ALL'),
+    siteId: optionalTrimmedString,
     supplierId: optionalTrimmedString,
     categoryId: optionalTrimmedString,
     brand: optionalTrimmedString,
