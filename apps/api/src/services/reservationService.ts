@@ -25,6 +25,7 @@ export interface CreateReservationItemDto {
 
 export interface CreateReservationDto {
   site_id?: string | null;
+  allow_inactive_site?: boolean;
   customer_name: string;
   customer_phone?: string;
   customer_address?: string;
@@ -127,7 +128,9 @@ export class ReservationService {
     this.validateCreateReservationInput(input);
 
     const requestedSiteId = validateOptionalSiteIdentifier(input.site_id);
-    const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId);
+    const targetSite = await SiteStockService.resolveTargetSite(client, requestedSiteId, {
+      allowInactive: Boolean(input.allow_inactive_site),
+    });
 
     const reservationId = generateUUIDv7();
     let reservationCode = this.generateReservationCode();

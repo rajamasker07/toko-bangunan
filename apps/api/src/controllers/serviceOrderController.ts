@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { ServiceOrderService } from '../services/serviceOrderService.js';
 import { sendErrorResponse } from '../utils/errors.js';
+import { resolveIdempotencyKey } from '../utils/idempotency.js';
 
 function resolveActor(req: Request): { userId: string | null; fullName: string } {
   const userId = req.user?.id ?? null;
@@ -223,17 +224,47 @@ export class ServiceOrderController {
     }
   }
 
+  static async handoverPickupTicket(req: Request, res: Response) {
+    try {
+      const actor = resolveActor(req);
+      const idempotencyKey = resolveIdempotencyKey(req);
+      const updated = await ServiceOrderService.handoverPickupTicket(
+        String(req.params.id ?? ''),
+        req.body || {},
+        actor,
+        { key: idempotencyKey, userId: actor.userId }
+      );
+      const replayed = Boolean((updated as any)?._idempotent_replayed);
+      const msg =
+        updated.status === 'COMPLETED'
+          ? `Tiket ambil gudang ${updated.ticket_code} selesai muat dan stok fisik telah dipotong.`
+          : `Serah terima bertahap tiket ${updated.ticket_code} berhasil (trip #${updated.trip_count ?? 1}). Sisa barang masih ditahan.`;
+      res.json({
+        success: true,
+        data: updated,
+        ...(replayed ? { idempotent_replay: true } : {}),
+        message: msg,
+      });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
+
   static async completePickupTicket(req: Request, res: Response) {
     try {
       const actor = resolveActor(req);
+      const idempotencyKey = resolveIdempotencyKey(req);
       const completed = await ServiceOrderService.completePickupTicket(
         String(req.params.id ?? ''),
         req.body || {},
-        actor
+        actor,
+        { key: idempotencyKey, userId: actor.userId }
       );
+      const replayed = Boolean((completed as any)?._idempotent_replayed);
       res.json({
         success: true,
         data: completed,
+        ...(replayed ? { idempotent_replay: true } : {}),
         message: `Tiket ambil gudang ${completed.ticket_code} selesai muat dan stok fisik telah dipotong.`,
       });
     } catch (error: unknown) {
