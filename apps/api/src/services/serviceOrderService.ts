@@ -1404,7 +1404,7 @@ export class ServiceOrderService {
     filters: WarehousePickupTicketListFilters = {}
   ): Promise<WarehousePickupTicketListResponse> {
     const page = Math.max(1, Number(filters.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
+    const limit = Math.min(500, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
 
     const conditions: string[] = [];
@@ -1421,6 +1421,24 @@ export class ServiceOrderService {
       }
       params.push(normalized);
       conditions.push(`wpt.status = $${params.length}`);
+    }
+
+    if (filters.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`wpt.created_at >= $${params.length}::timestamptz`);
+      }
+    }
+
+    if (filters.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`wpt.created_at <= $${params.length}::timestamptz`);
+      }
     }
 
     if (filters.siteId && filters.siteId.trim()) {

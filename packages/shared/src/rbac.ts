@@ -36,6 +36,7 @@ export type Permission =
   | 'roles:manage'
   | 'data:import'
   | 'data:export'
+  | 'reports:read'
   | 'logs:read'
   | 'logs:manage';
 
@@ -71,6 +72,7 @@ export const ALL_PERMISSIONS: readonly Permission[] = [
   'roles:manage',
   'data:import',
   'data:export',
+  'reports:read',
   'logs:read',
   'logs:manage',
 ] as const;
@@ -353,6 +355,13 @@ export const PERMISSION_CATALOG: PermissionCatalogItem[] = [
     description:
       'Mengekspor data master, transaksi mutasi, faktur, nota titipan ke Excel/CSV, serta mencadangkan (backup) dan memulihkan (restore) database PostgreSQL',
     module: 'Import & Export Data',
+  },
+  {
+    id: 'reports:read',
+    label: 'Lihat Laporan Operasional Gudang',
+    description:
+      'Melihat dan mengekspor laporan operasional gudang (rekap barang masuk/keluar, kartu stok, selisih opname, aging titipan/PKP/KPT)',
+    module: 'Laporan',
   },
   {
     id: 'logs:read',

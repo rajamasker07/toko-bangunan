@@ -47,12 +47,48 @@ export class StockOpnameController {
     try {
       const { status, scopeType, categoryId, search, limit, offset } = req.query;
       const siteId = req.query.siteId ?? req.query.site_id;
+      const dateFrom = req.query.dateFrom ?? req.query.date_from;
+      const dateTo = req.query.dateTo ?? req.query.date_to;
       const data = await StockOpnameService.listSessions(
         {
           status: typeof status === 'string' ? status : undefined,
           siteId: typeof siteId === 'string' ? siteId : undefined,
           scopeType: typeof scopeType === 'string' ? scopeType : undefined,
           categoryId: typeof categoryId === 'string' ? categoryId : undefined,
+          search: typeof search === 'string' ? search : undefined,
+          dateFrom: typeof dateFrom === 'string' ? dateFrom : undefined,
+          dateTo: typeof dateTo === 'string' ? dateTo : undefined,
+          limit: limit !== undefined ? Number(limit) : undefined,
+          offset: offset !== undefined ? Number(offset) : undefined,
+        },
+        getActor(req)
+      );
+      res.json({ success: true, data });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
+
+  static async listVarianceItems(req: Request, res: Response) {
+    try {
+      const { status, search, limit, offset, onlyVariance } = req.query;
+      const siteId = req.query.siteId ?? req.query.site_id;
+      const sessionId = req.query.sessionId ?? req.query.session_id;
+      const dateFrom = req.query.dateFrom ?? req.query.date_from;
+      const dateTo = req.query.dateTo ?? req.query.date_to;
+      const data = await StockOpnameService.listVarianceItems(
+        {
+          status: typeof status === 'string' ? status : undefined,
+          siteId: typeof siteId === 'string' ? siteId : undefined,
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          dateFrom: typeof dateFrom === 'string' ? dateFrom : undefined,
+          dateTo: typeof dateTo === 'string' ? dateTo : undefined,
+          onlyVariance:
+            onlyVariance === 'true' || onlyVariance === '1'
+              ? true
+              : onlyVariance === 'false' || onlyVariance === '0'
+                ? false
+                : undefined,
           search: typeof search === 'string' ? search : undefined,
           limit: limit !== undefined ? Number(limit) : undefined,
           offset: offset !== undefined ? Number(offset) : undefined,

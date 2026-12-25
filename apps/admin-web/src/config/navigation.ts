@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Database,
   Download,
+  FileBarChart2,
   FileUp,
   FolderKanban,
   FolderTree,
@@ -294,6 +295,20 @@ const NAV_GROUPS: readonly RawGroupDef[] = [
         getLabel: (can) => (can('stock:adjust') ? 'Mutasi Stok' : 'Riwayat Stok'),
         icon: SlidersHorizontal,
         keywords: ['penyesuaian stok', 'kartu stok', 'log mutasi', 'riwayat', 'adjust'],
+      },
+    ],
+  },
+  {
+    id: 'laporan',
+    label: 'Laporan',
+    icon: FileBarChart2,
+    defaultOpen: false,
+    children: [
+      {
+        id: 'reports',
+        label: 'Operasional Gudang',
+        icon: FileBarChart2,
+        keywords: ['laporan', 'report', 'rekap', 'barang masuk', 'barang keluar', 'kartu stok', 'opname', 'aging', 'pdf', 'excel'],
       },
     ],
   },
