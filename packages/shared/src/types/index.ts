@@ -983,6 +983,7 @@ export type ServiceOrderFulfillmentMode = (typeof SERVICE_ORDER_FULFILLMENT_MODE
 
 export const WAREHOUSE_PICKUP_TICKET_STATUSES = [
   'PENDING_PICKUP',
+  'PARTIAL_PICKUP',
   'COMPLETED',
   'CANCELLED',
 ] as const;
@@ -1031,7 +1032,44 @@ export interface WarehousePickupTicketItem {
   conversion_factor: number;
   qty_unit: number;
   qty_base: number;
+  qty_picked?: number;
+  qty_remaining?: number;
+  qty_picked_base?: number;
+  qty_remaining_base?: number;
   notes?: string | null;
+}
+
+export interface WarehousePickupHandoverItem {
+  id: string;
+  handover_id: string;
+  order_item_id: string;
+  variant_id: string;
+  product_id?: string;
+  product_name?: string;
+  variant_name?: string;
+  sku?: string | null;
+  unit_name: string;
+  base_unit?: string;
+  conversion_factor: number;
+  qty_unit: number;
+  qty_base: number;
+  qty_remaining_after?: number;
+  qty_remaining_base_after?: number;
+  created_at?: string;
+}
+
+export interface WarehousePickupHandover {
+  id: string;
+  ticket_id: string;
+  trip_number: number;
+  receiver_name: string | null;
+  photo_url: string | null;
+  notes: string | null;
+  handed_by: string | null;
+  handed_by_name?: string | null;
+  handed_at: string;
+  created_at: string;
+  items: WarehousePickupHandoverItem[];
 }
 
 export interface WarehousePickupTicket {
@@ -1046,6 +1084,11 @@ export interface WarehousePickupTicket {
   site_name?: string;
   status: WarehousePickupTicketStatus;
   items: WarehousePickupTicketItem[];
+  handovers?: WarehousePickupHandover[];
+  trip_count?: number;
+  converted_reservation_id?: string | null;
+  converted_reservation_code?: string | null;
+  converted_at?: string | null;
   notes?: string | null;
   receiver_name?: string | null;
   photo_url?: string | null;
@@ -1062,16 +1105,28 @@ export interface CompletePickupTicketRequest {
   notes?: string | null;
 }
 
+export interface HandoverPickupTicketItemInput {
+  order_item_id: string;
+  qty_unit: number;
+}
+
+export interface HandoverPickupTicketRequest extends CompletePickupTicketRequest {
+  /** Kosong atau tidak dikirim = serahkan seluruh sisa sekaligus (1 aksi). */
+  items?: HandoverPickupTicketItemInput[];
+}
+
 export interface WarehousePickupTicketSiteSummary {
   site_id: string;
   site_code: string;
   site_name: string;
   pending_pickup_count: number;
+  partial_pickup_count?: number;
   completed_today_count: number;
 }
 
 export interface WarehousePickupTicketSummary {
   pending_pickup_count: number;
+  partial_pickup_count?: number;
   completed_today_count: number;
   completed_count: number;
   cancelled_count: number;

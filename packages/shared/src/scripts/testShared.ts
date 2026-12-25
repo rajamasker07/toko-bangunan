@@ -40,6 +40,13 @@ import {
   FEATURE_FLAGS,
   FEATURE_FLAG_KEYS,
 } from '../featureFlags.js';
+import {
+  WAREHOUSE_PICKUP_TICKET_STATUSES,
+  type HandoverPickupTicketRequest,
+  type WarehousePickupHandover,
+  type WarehousePickupTicket,
+  type WarehousePickupTicketStatus,
+} from '../types/index.js';
 
 function run(): void {
   console.log('🧪 Menguji @sahabat/shared...');
@@ -162,6 +169,77 @@ function run(): void {
   assert.equal(FEATURE_FLAGS.GUDANG_WAREHOUSE_TRANSFER, 'gudang.warehouse_transfer');
   assert.equal(DEFAULT_FEATURE_FLAGS['kasir.transaction'], true);
   assert.equal(DEFAULT_FEATURE_FLAGS['gudang.warehouse_transfer'], true);
+
+  // 6. Partial pickup ticket statuses & handover log contract (Issue #54)
+  assert.deepEqual(WAREHOUSE_PICKUP_TICKET_STATUSES, [
+    'PENDING_PICKUP',
+    'PARTIAL_PICKUP',
+    'COMPLETED',
+    'CANCELLED',
+  ]);
+  const partialStatus: WarehousePickupTicketStatus = 'PARTIAL_PICKUP';
+  const sampleHandover: WarehousePickupHandover = {
+    id: 'ho-1',
+    ticket_id: 't-1',
+    trip_number: 1,
+    receiver_name: 'Pak Budi',
+    photo_url: null,
+    notes: 'Trip pertama',
+    handed_by: 'u-1',
+    handed_by_name: 'Staf Gudang',
+    handed_at: '2026-12-26T00:00:00.000Z',
+    created_at: '2026-12-26T00:00:00.000Z',
+    items: [
+      {
+        id: 'hoi-1',
+        handover_id: 'ho-1',
+        order_item_id: 'oi-1',
+        variant_id: 'v-1',
+        unit_name: 'Sak',
+        conversion_factor: 1,
+        qty_unit: 5,
+        qty_base: 5,
+        qty_remaining_after: 5,
+        qty_remaining_base_after: 5,
+      },
+    ],
+  };
+  const sampleTicket: WarehousePickupTicket = {
+    id: 't-1',
+    ticket_code: 'PKP-001',
+    order_id: 'o-1',
+    site_id: 's-1',
+    status: partialStatus,
+    items: [
+      {
+        order_item_id: 'oi-1',
+        variant_id: 'v-1',
+        unit_name: 'Sak',
+        conversion_factor: 1,
+        qty_unit: 10,
+        qty_base: 10,
+        qty_picked: 5,
+        qty_remaining: 5,
+        qty_picked_base: 5,
+        qty_remaining_base: 5,
+      },
+    ],
+    handovers: [sampleHandover],
+    trip_count: 1,
+    converted_reservation_id: null,
+    converted_reservation_code: null,
+    converted_at: null,
+    created_at: '2026-12-26T00:00:00.000Z',
+    updated_at: '2026-12-26T00:00:00.000Z',
+  };
+  const sampleHandoverReq: HandoverPickupTicketRequest = {
+    receiver_name: 'Pak Budi',
+    items: [{ order_item_id: 'oi-1', qty_unit: 5 }],
+  };
+  assert.equal(sampleTicket.status, 'PARTIAL_PICKUP');
+  assert.equal(sampleTicket.handovers?.[0].trip_number, 1);
+  assert.equal(sampleTicket.items[0].qty_remaining, 5);
+  assert.equal(sampleHandoverReq.items?.[0].qty_unit, 5);
 
   console.log('✅ Semua unit test @sahabat/shared LULUS!');
 }

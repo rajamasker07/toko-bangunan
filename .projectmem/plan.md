@@ -13,7 +13,7 @@ _Loose thoughts, not yet committed to._
 ## Active plans
 ### Issue #52 — Pengambilan Bertahap (Partial Pickup) Tiket `PICKUP_NOW` & Auto-Convert EOD ke `RESERVATION`
 - [x] **#53 `feat(db)` (`apps/api/src/db/init.ts`, `testIssue53PartialPickupSchema.ts`)**: tambah status `PARTIAL_PICKUP` + kolom `converted_reservation_id` & `converted_at` pada `warehouse_pickup_tickets`, tabel `warehouse_pickup_handovers` & `warehouse_pickup_handover_items` (agregasi `qty_picked`/`qty_remaining` per `order_item_id`), serta index lookup & sweep job EOD.
-- [ ] **#54 `feat(shared)` (`packages/shared/src/types/index.ts`)**: tambah `'PARTIAL_PICKUP'` ke `WAREHOUSE_PICKUP_TICKET_STATUSES` beserta kontrak DTO handover per trip & field progres item.
+- [x] **#54 `feat(shared)` (`packages/shared/src/types/index.ts`, `testShared.ts`, `admin-web`, `gudang-mobile`)**: tambah `'PARTIAL_PICKUP'` ke `WAREHOUSE_PICKUP_TICKET_STATUSES`, kontrak DTO handover per trip & field progres item (`qty_picked`/`qty_remaining`), re-export konsumen, dan entri `PARTIAL_PICKUP` minimal di `STATUS_META` `PickupTicketView.tsx`.
 - [ ] **#55 `feat(api)` (`serviceOrderService.ts`, `serviceOrderController.ts`, `serviceOrderScheduler.ts`)**: endpoint partial handover (potong stok fisik per trip), kompatibilitas complete 1 aksi, dan job auto-convert EOD ke `RESERVATION`.
 - [ ] **#56 `feat(gudang-mobile)`**: UX pengambilan bertahap 1 QR, tombol cepat `+1` / "Ambil Semua Sisa", riwayat trip, dan struk update sisa PDF/WA.
 - [ ] **#57 `feat(admin-web)`**: tampilkan badge `PARTIAL_PICKUP`, progres per item, riwayat handover per trip, dan info konversi EOD di `PickupTicketView.tsx`.

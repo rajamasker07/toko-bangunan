@@ -50,6 +50,12 @@ const STATUS_META: Record<
       'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60',
     Icon: Clock,
   },
+  PARTIAL_PICKUP: {
+    label: 'Diambil Sebagian',
+    badgeClass:
+      'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/60',
+    Icon: Package,
+  },
   COMPLETED: {
     label: 'Selesai Muat',
     badgeClass:
