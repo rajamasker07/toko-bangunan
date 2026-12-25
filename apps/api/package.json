@@ -37,6 +37,7 @@
     "test:issue33": "tsx src/scripts/testIssue33ServiceOrders.ts",
     "test:issue40": "tsx src/scripts/testIssue40AdminPickupTickets.ts",
     "test:issue42": "tsx src/scripts/testIssue42ReservationCoupons.ts",
+    "test:issue53": "tsx src/scripts/testIssue53PartialPickupSchema.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",
