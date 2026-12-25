@@ -72,6 +72,8 @@ export interface ReservationFilterOptions {
   siteId?: string;
   search?: string;
   deadlineStatus?: 'all' | 'overdue' | 'due_soon' | 'on_track';
+  dateFrom?: string;
+  dateTo?: string;
   limit?: number;
   offset?: number;
 }
@@ -274,8 +276,38 @@ export class ReservationService {
     const conditions: string[] = [];
 
     if (filters?.status && filters.status !== 'ALL') {
-      params.push(filters.status.toUpperCase());
-      conditions.push(`r.status = $${params.length}`);
+      const upperStatus = filters.status.toUpperCase();
+      if (upperStatus.includes(',')) {
+        const parts = upperStatus
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (parts.length > 0) {
+          params.push(parts);
+          conditions.push(`r.status = ANY($${params.length}::text[])`);
+        }
+      } else {
+        params.push(upperStatus);
+        conditions.push(`r.status = $${params.length}`);
+      }
+    }
+
+    if (filters?.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`r.created_at >= $${params.length}::timestamptz`);
+      }
+    }
+
+    if (filters?.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`r.created_at <= $${params.length}::timestamptz`);
+      }
     }
 
     if (filters?.siteId && filters.siteId.trim() && filters.siteId.toUpperCase() !== 'ALL') {

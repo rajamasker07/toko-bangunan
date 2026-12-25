@@ -34,6 +34,7 @@ export type AppTab =
   | 'reservation-coupons'
   | 'stock-opnames'
   | 'adjust'
+  | 'reports'
   | 'reservations'
   | 'categories'
   | 'brands'
@@ -270,6 +271,8 @@ export function canAccessTab(
       );
     case 'export':
       return hasPermission(permissions, role, 'data:export');
+    case 'reports':
+      return hasPermission(permissions, role, 'reports:read');
     case 'users':
       return hasAnyPermission(permissions, role, ['users:read', 'users:manage', 'roles:manage']);
     case 'feature-flags':

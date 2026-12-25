@@ -1079,10 +1079,12 @@ export interface WarehousePickupTicketSummary {
 }
 
 export interface WarehousePickupTicketListFilters {
-  status?: 'ALL' | WarehousePickupTicketStatus;
+  status?: 'ALL' | WarehousePickupTicketStatus | string;
   siteId?: string;
   orderId?: string;
   search?: string;
+  dateFrom?: string;
+  dateTo?: string;
   page?: number;
   limit?: number;
 }
@@ -1285,10 +1287,12 @@ export interface ReservationPickupCouponSummary {
 }
 
 export interface ReservationPickupCouponListFilters {
-  status?: 'ALL' | ReservationPickupCouponStatus;
+  status?: 'ALL' | ReservationPickupCouponStatus | string;
   siteId?: string;
   reservationId?: string;
   search?: string;
+  dateFrom?: string;
+  dateTo?: string;
   page?: number;
   limit?: number;
 }

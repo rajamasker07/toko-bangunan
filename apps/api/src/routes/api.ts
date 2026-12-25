@@ -412,7 +412,11 @@ router.get(
 
 // Stock Adjustments & Movement Logs
 router.post('/stock/adjust', requirePermission('stock:adjust'), StockController.adjust);
-router.get('/stock/movements', requirePermission('stock:read'), StockController.movements);
+router.get(
+  '/stock/movements',
+  requireAnyPermission('stock:read', 'reports:read'),
+  StockController.movements
+);
 
 // Goods Receipts (Penerimaan Barang per Nota/Truk Supplier — Issue #15)
 router.get('/goods-receipts', requirePermission('stock:read'), GoodsReceiptController.list);
@@ -516,12 +520,17 @@ router.get(
 );
 router.get(
   '/stock-opnames',
-  requirePermission('stock:read'),
+  requireAnyPermission('stock:read', 'reports:read'),
   StockOpnameController.list
 );
 router.get(
+  '/stock-opnames/variance-items',
+  requireAnyPermission('stock:read', 'reports:read'),
+  StockOpnameController.listVarianceItems
+);
+router.get(
   '/stock-opnames/:id',
-  requirePermission('stock:read'),
+  requireAnyPermission('stock:read', 'reports:read'),
   StockOpnameController.getById
 );
 router.post(
@@ -654,8 +663,16 @@ router.post(
 );
 
 // Stock Reservations (Titip Barang & Alert Pengambilan Pelanggan)
-router.get('/reservations', requirePermission('reservations:read'), ReservationController.list);
-router.get('/reservations/alerts', requirePermission('reservations:read'), ReservationController.getAlertStats);
+router.get(
+  '/reservations',
+  requireAnyPermission('reservations:read', 'reports:read'),
+  ReservationController.list
+);
+router.get(
+  '/reservations/alerts',
+  requireAnyPermission('reservations:read', 'reports:read'),
+  ReservationController.getAlertStats
+);
 router.get(
   '/reservations/by-code/:code',
   requirePermission('reservations:read'),
@@ -696,7 +713,7 @@ router.get(
 );
 router.get(
   '/reservation-coupons',
-  requirePermission('reservations:read'),
+  requireAnyPermission('reservations:read', 'reports:read'),
   ReservationCouponController.list
 );
 router.get(
@@ -736,7 +753,11 @@ router.post(
 router.post('/service-orders/:id/cancel', requirePermission('orders:cancel'), ServiceOrderController.cancel);
 
 // Warehouse Pickup Tickets (Tiket Ambil Gudang PKP-... hasil konfirmasi kasir)
-router.get('/pickup-tickets', requirePermission('orders:read'), ServiceOrderController.listPickupTickets);
+router.get(
+  '/pickup-tickets',
+  requireAnyPermission('orders:read', 'reports:read'),
+  ServiceOrderController.listPickupTickets
+);
 router.get('/pickup-tickets/by-code/:code', requirePermission('orders:read'), ServiceOrderController.getPickupTicketByCode);
 router.post(
   '/pickup-tickets/:id/complete',

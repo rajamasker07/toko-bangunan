@@ -51,6 +51,14 @@ export class StockController {
       const siteId = (req.query.siteId ?? req.query.site_id) as string | undefined;
       const type = req.query.type as string;
       const search = req.query.search as string;
+      const dateFrom =
+        typeof (req.query.dateFrom ?? req.query.date_from) === 'string'
+          ? String(req.query.dateFrom ?? req.query.date_from)
+          : undefined;
+      const dateTo =
+        typeof (req.query.dateTo ?? req.query.date_to) === 'string'
+          ? String(req.query.dateTo ?? req.query.date_to)
+          : undefined;
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
       const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
 
@@ -60,6 +68,8 @@ export class StockController {
         siteId,
         type,
         search,
+        dateFrom,
+        dateTo,
         limit,
         offset
       });

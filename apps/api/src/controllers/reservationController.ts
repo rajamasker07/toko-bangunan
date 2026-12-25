@@ -16,6 +16,14 @@ export class ReservationController {
       const siteId = (req.query.siteId ?? req.query.site_id) as string | undefined;
       const search = req.query.search as string;
       const deadlineStatus = req.query.deadlineStatus as 'all' | 'overdue' | 'due_soon' | 'on_track';
+      const dateFrom =
+        typeof (req.query.dateFrom ?? req.query.date_from) === 'string'
+          ? String(req.query.dateFrom ?? req.query.date_from)
+          : undefined;
+      const dateTo =
+        typeof (req.query.dateTo ?? req.query.date_to) === 'string'
+          ? String(req.query.dateTo ?? req.query.date_to)
+          : undefined;
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
       const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
 
@@ -24,6 +32,8 @@ export class ReservationController {
         siteId,
         search,
         deadlineStatus,
+        dateFrom,
+        dateTo,
         limit,
         offset
       });

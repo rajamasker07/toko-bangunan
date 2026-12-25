@@ -333,6 +333,8 @@ export class StockService {
     siteId?: string;
     type?: string;
     search?: string;
+    dateFrom?: string;
+    dateTo?: string;
     limit?: number;
     offset?: number;
   }) {
@@ -364,11 +366,30 @@ export class StockService {
       conditions.push(`sm.movement_type = $${params.length}`);
     }
 
+    if (filters?.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`sm.created_at >= $${params.length}::timestamptz`);
+      }
+    }
+
+    if (filters?.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`sm.created_at <= $${params.length}::timestamptz`);
+      }
+    }
+
     if (filters?.search) {
       params.push(`%${filters.search.toLowerCase()}%`);
       conditions.push(`(
         LOWER(p.name) LIKE $${params.length} OR 
         LOWER(pv.variant_name) LIKE $${params.length} OR 
+        LOWER(COALESCE(pv.sku, '')) LIKE $${params.length} OR 
         LOWER(COALESCE(sm.reference_no, '')) LIKE $${params.length} OR 
         LOWER(COALESCE(sm.notes, '')) LIKE $${params.length}
       )`);
@@ -391,6 +412,12 @@ export class StockService {
         p.name as product_name,
         pv.variant_name,
         pv.sku as variant_sku,
+        (
+          SELECT vu.unit_name
+          FROM variant_units vu
+          WHERE vu.variant_id = pv.id AND vu.is_base_unit = TRUE
+          LIMIT 1
+        ) as base_unit_name,
         u.username as created_by_username,
         u.role as created_by_role
       FROM stock_movements sm

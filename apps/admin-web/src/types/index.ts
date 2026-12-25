@@ -214,6 +214,7 @@ export interface StockMovement {
   product_name: string;
   variant_name: string;
   variant_sku: string;
+  base_unit_name?: string | null;
   movement_type: string;
   previous_stock: number | string;
   quantity_change: number | string;
@@ -1041,6 +1042,45 @@ export interface GoodsReceiptListResponse {
 
 export type StockOpnameItem = SharedStockOpnameItem<VariantUnit>;
 export type StockOpnameSessionDetail = SharedStockOpnameSessionDetail<VariantUnit>;
+
+export interface StockOpnameVarianceReportItem {
+  id: string;
+  session_id: string;
+  session_code: string;
+  session_title: string;
+  session_status: import('@sahabat/shared/types').StockOpnameStatus;
+  site_id: string | null;
+  site_code: string | null;
+  site_name: string | null;
+  effective_date: string;
+  product_id: string;
+  product_name: string;
+  category_name: string | null;
+  variant_id: string;
+  variant_name: string;
+  variant_sku: string;
+  base_unit: string;
+  system_qty: number;
+  physical_qty: number;
+  variance_qty: number;
+  variance_pct: number;
+  base_buy_price: number | null;
+  estimated_buy_value: number | null;
+  base_sell_price: number;
+  estimated_sell_value: number;
+  counted_by_name: string | null;
+  reviewed_by_name: string | null;
+  location_note: string | null;
+  notes: string | null;
+}
+
+export interface StockOpnameVarianceReportResponse {
+  items: StockOpnameVarianceReportItem[];
+  total: number;
+  can_view_buy_price: boolean;
+  limit: number;
+  offset: number;
+}
 
 
 

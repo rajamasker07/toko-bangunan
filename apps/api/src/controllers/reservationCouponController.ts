@@ -76,6 +76,14 @@ export class ReservationCouponController {
             ? String(req.query.reservationId ?? req.query.reservation_id)
             : undefined,
         search: typeof req.query.search === 'string' ? req.query.search : undefined,
+        dateFrom:
+          typeof (req.query.dateFrom ?? req.query.date_from) === 'string'
+            ? String(req.query.dateFrom ?? req.query.date_from)
+            : undefined,
+        dateTo:
+          typeof (req.query.dateTo ?? req.query.date_to) === 'string'
+            ? String(req.query.dateTo ?? req.query.date_to)
+            : undefined,
         page: req.query.page ? Number(req.query.page) : undefined,
         limit: req.query.limit ? Number(req.query.limit) : undefined,
       });

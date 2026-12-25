@@ -178,6 +178,8 @@ export class StockOpnameService {
       scopeType?: string;
       categoryId?: string;
       search?: string;
+      dateFrom?: string;
+      dateTo?: string;
       limit?: number;
       offset?: number;
     } = {},
@@ -190,9 +192,40 @@ export class StockOpnameService {
       const st = filters.status.trim().toUpperCase();
       if (st === 'ACTIVE') {
         conditions.push(`s.status IN ('IN_PROGRESS', 'PENDING_APPROVAL')`);
+      } else if (st.includes(',')) {
+        const parts = st
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean);
+        if (parts.length > 0) {
+          params.push(parts);
+          conditions.push(`s.status = ANY($${params.length}::text[])`);
+        }
       } else {
         params.push(st);
         conditions.push(`s.status = $${params.length}`);
+      }
+    }
+
+    if (filters.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(
+          `COALESCE(s.committed_at, s.submitted_at, s.created_at) >= $${params.length}::timestamptz`
+        );
+      }
+    }
+
+    if (filters.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(
+          `COALESCE(s.committed_at, s.submitted_at, s.created_at) <= $${params.length}::timestamptz`
+        );
       }
     }
 
@@ -331,6 +364,246 @@ export class StockOpnameService {
     return {
       items,
       total: Number(countRes.rows[0]?.total || 0),
+      limit,
+      offset,
+    };
+  }
+
+  /**
+   * Ambil baris item hasil hitung opname lintas sesi untuk Laporan Selisih Stok Opname (Issue #61).
+   * Mendukung evaluasi nilai selisih berbasis HPP (disensor bila tanpa products:view_buy_price)
+   * maupun berbasis Harga Jual satuan dasar.
+   */
+  static async listVarianceItems(
+    filters: {
+      status?: string;
+      siteId?: string;
+      sessionId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      onlyVariance?: boolean;
+      search?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+    actor: StockOpnameActor
+  ) {
+    const approver = canApproveOpname(actor.role);
+    const includeBuyPrice = canViewOpnameBuyPrice(actor.role);
+
+    const params: any[] = [];
+    const conditions: string[] = [
+      `i.counted_qty_base IS NOT NULL`,
+      `s.status <> 'CANCELLED'`,
+    ];
+
+    if (!approver) {
+      conditions.push(`NOT (s.is_blind_count = TRUE AND s.status = 'IN_PROGRESS')`);
+    }
+
+    const rawStatus = (filters.status || 'COMPLETED').trim().toUpperCase();
+    if (rawStatus && rawStatus !== 'ALL') {
+      const parts = rawStatus
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (parts.length === 1) {
+        params.push(parts[0]);
+        conditions.push(`s.status = $${params.length}`);
+      } else if (parts.length > 1) {
+        params.push(parts);
+        conditions.push(`s.status = ANY($${params.length}::text[])`);
+      }
+    }
+
+    if (filters.siteId && filters.siteId.trim() && filters.siteId.toUpperCase() !== 'ALL') {
+      const trimmedSite = filters.siteId.trim();
+      params.push(trimmedSite);
+      if (isValidUuid(trimmedSite)) {
+        conditions.push(`s.site_id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(st.code)) = UPPER(BTRIM($${params.length}))`);
+      }
+    }
+
+    if (filters.sessionId && filters.sessionId.trim()) {
+      const trimmedSession = filters.sessionId.trim();
+      params.push(trimmedSession);
+      if (isValidUuid(trimmedSession)) {
+        conditions.push(`s.id = $${params.length}`);
+      } else {
+        conditions.push(`UPPER(BTRIM(s.session_code)) = UPPER(BTRIM($${params.length}))`);
+      }
+    }
+
+    if (filters.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(
+          `COALESCE(s.committed_at, s.submitted_at, s.created_at) >= $${params.length}::timestamptz`
+        );
+      }
+    }
+
+    if (filters.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(
+          `COALESCE(s.committed_at, s.submitted_at, s.created_at) <= $${params.length}::timestamptz`
+        );
+      }
+    }
+
+    if (filters.onlyVariance) {
+      conditions.push(
+        `COALESCE(i.committed_stock_change, i.variance_qty, i.counted_qty_base - i.system_stock_snapshot, 0) <> 0`
+      );
+    }
+
+    if (filters.search && filters.search.trim()) {
+      params.push(`%${filters.search.trim()}%`);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(p.name ILIKE ${p} OR pv.variant_name ILIKE ${p} OR COALESCE(pv.sku, '') ILIKE ${p} OR s.session_code ILIKE ${p} OR s.title ILIKE ${p} OR COALESCE(i.counted_by_name, '') ILIKE ${p} OR COALESCE(i.notes, '') ILIKE ${p})`
+      );
+    }
+
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
+    const limit = Math.min(Math.max(Number(filters.limit) || 1000, 1), 3000);
+    const offset = Math.max(Number(filters.offset) || 0, 0);
+
+    const countSql = `
+      SELECT COUNT(*)::int AS total
+      FROM stock_opname_items i
+      JOIN stock_opname_sessions s ON s.id = i.session_id
+      JOIN products p ON p.id = i.product_id
+      JOIN product_variants pv ON pv.id = i.variant_id
+      LEFT JOIN storage_sites st ON st.id = s.site_id
+      ${whereClause}
+    `;
+
+    const listParams = [...params, limit, offset];
+    const rowsSql = `
+      SELECT
+        i.id,
+        i.session_id,
+        s.session_code,
+        s.title AS session_title,
+        s.status AS session_status,
+        s.site_id,
+        st.code AS site_code,
+        st.name AS site_name,
+        COALESCE(s.committed_at, s.submitted_at, s.created_at) AS effective_date,
+        i.product_id,
+        p.name AS product_name,
+        c.name AS category_name,
+        i.variant_id,
+        pv.variant_name,
+        pv.sku AS variant_sku,
+        COALESCE(
+          (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = TRUE ORDER BY vu.created_at ASC LIMIT 1),
+          (SELECT vu.unit_name FROM variant_units vu WHERE vu.variant_id = pv.id ORDER BY vu.conversion_factor ASC, vu.created_at ASC LIMIT 1),
+          'Pcs'
+        ) AS base_unit,
+        COALESCE(i.committed_previous_stock, i.system_stock_snapshot, 0) AS system_qty,
+        COALESCE(i.committed_new_stock, i.counted_qty_base, 0) AS physical_qty,
+        COALESCE(
+          i.committed_stock_change,
+          i.variance_qty,
+          i.counted_qty_base - i.system_stock_snapshot,
+          0
+        ) AS variance_qty,
+        i.variance_pct,
+        COALESCE(
+          (SELECT vu.buy_price FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = TRUE ORDER BY vu.created_at ASC LIMIT 1),
+          (SELECT CASE WHEN vu.conversion_factor > 0 THEN vu.buy_price / vu.conversion_factor ELSE 0 END FROM variant_units vu WHERE vu.variant_id = pv.id ORDER BY vu.conversion_factor ASC, vu.created_at ASC LIMIT 1),
+          0
+        ) AS base_buy_price,
+        COALESCE(
+          (SELECT vu.sell_price FROM variant_units vu WHERE vu.variant_id = pv.id AND vu.is_base_unit = TRUE ORDER BY vu.created_at ASC LIMIT 1),
+          (SELECT CASE WHEN vu.conversion_factor > 0 THEN vu.sell_price / vu.conversion_factor ELSE 0 END FROM variant_units vu WHERE vu.variant_id = pv.id ORDER BY vu.conversion_factor ASC, vu.created_at ASC LIMIT 1),
+          0
+        ) AS base_sell_price,
+        i.counted_by_name,
+        s.reviewed_by_name,
+        i.location_note,
+        i.notes
+      FROM stock_opname_items i
+      JOIN stock_opname_sessions s ON s.id = i.session_id
+      JOIN products p ON p.id = i.product_id
+      LEFT JOIN categories c ON c.id = p.category_id
+      JOIN product_variants pv ON pv.id = i.variant_id
+      LEFT JOIN storage_sites st ON st.id = s.site_id
+      ${whereClause}
+      ORDER BY
+        COALESCE(s.committed_at, s.submitted_at, s.created_at) DESC,
+        p.name ASC,
+        pv.variant_name ASC
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+    `;
+
+    const [countRes, rowsRes] = await Promise.all([
+      query(countSql, params),
+      query(rowsSql, listParams),
+    ]);
+
+    const items = rowsRes.rows.map((r: any) => {
+      const systemQty = roundStockQty(Number(r.system_qty || 0));
+      const physicalQty = roundStockQty(Number(r.physical_qty || 0));
+      const varianceQty = roundStockQty(Number(r.variance_qty || 0));
+      const computedPct =
+        systemQty > 0
+          ? roundStockQty((varianceQty / systemQty) * 100)
+          : varianceQty === 0
+            ? 0
+            : 100;
+      const variancePct =
+        r.variance_pct !== null && r.variance_pct !== undefined
+          ? roundStockQty(Number(r.variance_pct))
+          : computedPct;
+      const buyPrice = Number(r.base_buy_price || 0);
+      const sellPrice = Number(r.base_sell_price || 0);
+
+      return {
+        id: r.id,
+        session_id: r.session_id,
+        session_code: r.session_code,
+        session_title: r.session_title,
+        session_status: r.session_status as StockOpnameStatus,
+        site_id: r.site_id ?? null,
+        site_code: r.site_code ?? null,
+        site_name: r.site_name ?? null,
+        effective_date: new Date(r.effective_date).toISOString(),
+        product_id: r.product_id,
+        product_name: r.product_name,
+        category_name: r.category_name ?? null,
+        variant_id: r.variant_id,
+        variant_name: r.variant_name,
+        variant_sku: r.variant_sku || '',
+        base_unit: r.base_unit || 'Pcs',
+        system_qty: systemQty,
+        physical_qty: physicalQty,
+        variance_qty: varianceQty,
+        variance_pct: variancePct,
+        base_buy_price: includeBuyPrice ? roundStockQty(buyPrice) : null,
+        estimated_buy_value: includeBuyPrice ? roundStockQty(varianceQty * buyPrice) : null,
+        base_sell_price: roundStockQty(sellPrice),
+        estimated_sell_value: roundStockQty(varianceQty * sellPrice),
+        counted_by_name: r.counted_by_name ?? null,
+        reviewed_by_name: r.reviewed_by_name ?? null,
+        location_note: r.location_note ?? null,
+        notes: r.notes ?? null,
+      };
+    });
+
+    return {
+      items,
+      total: Number(countRes.rows[0]?.total || 0),
+      can_view_buy_price: includeBuyPrice,
       limit,
       offset,
     };

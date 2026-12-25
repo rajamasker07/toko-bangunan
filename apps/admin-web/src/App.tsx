@@ -56,6 +56,7 @@ import { UserManagementView } from './components/UserManagementView';
 import { FeatureFlagsView } from './components/FeatureFlagsView';
 import { ImportDataView } from './components/ImportDataView';
 import { ExportDataView } from './components/ExportDataView';
+import { ReportsView } from './components/ReportsView';
 import { PriceAnalyticsView } from './components/PriceAnalyticsView';
 import { useToast } from './components/Toast';
 import { useAuth } from './context/AuthContext';
@@ -1261,6 +1262,10 @@ export const App: React.FC = () => {
               }}
               showToast={showToast}
             />
+          )}
+
+          {activeTab === 'reports' && canAccess('reports') && (
+            <ReportsView suppliers={suppliers} showToast={showToast} />
           )}
 
           {activeTab === 'export' && canAccess('export') && (

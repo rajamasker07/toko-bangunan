@@ -899,6 +899,8 @@ export const api = {
     siteId?: string;
     type?: string;
     search?: string;
+    dateFrom?: string;
+    dateTo?: string;
     limit?: number;
     offset?: number;
   }) => {
@@ -908,6 +910,8 @@ export const api = {
     if (filters?.siteId && filters.siteId !== 'ALL') params.append('siteId', filters.siteId);
     if (filters?.type && filters.type !== 'ALL') params.append('type', filters.type);
     if (filters?.search) params.append('search', filters.search);
+    if (filters?.dateFrom) params.append('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) params.append('dateTo', filters.dateTo);
     if (filters?.limit) params.append('limit', String(filters.limit));
     if (filters?.offset !== undefined) params.append('offset', String(filters.offset));
     const queryStr = params.toString() ? `?${params.toString()}` : '';
@@ -921,6 +925,8 @@ export const api = {
       siteId?: string;
       search?: string;
       deadlineStatus?: string;
+      dateFrom?: string;
+      dateTo?: string;
       limit?: number;
       offset?: number;
     },
@@ -931,6 +937,8 @@ export const api = {
     if (params?.siteId && params.siteId !== 'ALL') query.append('siteId', params.siteId);
     if (params?.search) query.append('search', params.search);
     if (params?.deadlineStatus && params.deadlineStatus !== 'all') query.append('deadlineStatus', params.deadlineStatus);
+    if (params?.dateFrom) query.append('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.append('dateTo', params.dateTo);
     if (params?.limit) query.append('limit', String(params.limit));
     if (params?.offset !== undefined) query.append('offset', String(params.offset));
     const queryStr = query.toString() ? `?${query.toString()}` : '';
@@ -1471,26 +1479,61 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getOpnameSessions: (filters?: {
-    status?: string;
-    siteId?: string;
-    scopeType?: string;
-    categoryId?: string;
-    search?: string;
-    limit?: number;
-    offset?: number;
-  }) => {
+  getOpnameSessions: (
+    filters?: {
+      status?: string;
+      siteId?: string;
+      scopeType?: string;
+      categoryId?: string;
+      search?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      limit?: number;
+      offset?: number;
+    },
+    options?: RequestInit
+  ) => {
     const query = new URLSearchParams();
     if (filters?.status && filters.status !== 'ALL') query.set('status', filters.status);
     if (filters?.siteId && filters.siteId !== 'ALL') query.set('siteId', filters.siteId);
     if (filters?.scopeType && filters.scopeType !== 'ALL') query.set('scopeType', filters.scopeType);
     if (filters?.categoryId) query.set('categoryId', filters.categoryId);
     if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
     if (filters?.limit) query.set('limit', String(filters.limit));
     if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
     const qStr = query.toString();
     return fetchJson<import('../types').StockOpnameListResponse>(
-      `/stock-opnames${qStr ? `?${qStr}` : ''}`
+      `/stock-opnames${qStr ? `?${qStr}` : ''}`,
+      options
+    );
+  },
+
+  getOpnameVarianceItems: (filters?: {
+    status?: string;
+    siteId?: string;
+    sessionId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    onlyVariance?: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.status) query.set('status', filters.status);
+    if (filters?.siteId && filters.siteId !== 'ALL') query.set('siteId', filters.siteId);
+    if (filters?.sessionId) query.set('sessionId', filters.sessionId);
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
+    if (filters?.onlyVariance !== undefined) query.set('onlyVariance', String(filters.onlyVariance));
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.limit) query.set('limit', String(filters.limit));
+    if (filters?.offset !== undefined) query.set('offset', String(filters.offset));
+    const qStr = query.toString();
+    return fetchJson<import('../types').StockOpnameVarianceReportResponse>(
+      `/stock-opnames/variance-items${qStr ? `?${qStr}` : ''}`
     );
   },
 
@@ -1660,6 +1703,8 @@ export const api = {
     if (filters?.siteId) query.set('siteId', filters.siteId);
     if (filters?.orderId) query.set('orderId', filters.orderId);
     if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
     if (filters?.page) query.set('page', String(filters.page));
     if (filters?.limit) query.set('limit', String(filters.limit));
     const qStr = query.toString();
@@ -1725,6 +1770,8 @@ export const api = {
     if (filters?.siteId) query.set('siteId', filters.siteId);
     if (filters?.reservationId) query.set('reservationId', filters.reservationId);
     if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.dateFrom) query.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) query.set('dateTo', filters.dateTo);
     if (filters?.page) query.set('page', String(filters.page));
     if (filters?.limit) query.set('limit', String(filters.limit));
     const qStr = query.toString();

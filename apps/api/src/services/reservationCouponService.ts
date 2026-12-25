@@ -376,23 +376,52 @@ export class ReservationCouponService {
     await this.releaseExpiredCoupons();
 
     const page = Math.max(1, Number(filters.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
+    const limit = Math.min(500, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
 
     const conditions: string[] = [];
     const params: unknown[] = [];
 
     if (filters.status && filters.status !== 'ALL') {
-      const normalized = String(filters.status).trim().toUpperCase();
-      if (!(RESERVATION_PICKUP_COUPON_STATUSES as readonly string[]).includes(normalized)) {
-        throw new AppHttpError(
-          400,
-          `Status kupon tidak valid. Gunakan: ${RESERVATION_PICKUP_COUPON_STATUSES.join(', ')}.`,
-          'INVALID_COUPON_STATUS'
-        );
+      const rawStatus = String(filters.status).trim().toUpperCase();
+      const parts = rawStatus
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const st of parts) {
+        if (!(RESERVATION_PICKUP_COUPON_STATUSES as readonly string[]).includes(st)) {
+          throw new AppHttpError(
+            400,
+            `Status kupon tidak valid. Gunakan: ${RESERVATION_PICKUP_COUPON_STATUSES.join(', ')}.`,
+            'INVALID_COUPON_STATUS'
+          );
+        }
       }
-      params.push(normalized);
-      conditions.push(`rpc.status = $${params.length}`);
+      if (parts.length === 1) {
+        params.push(parts[0]);
+        conditions.push(`rpc.status = $${params.length}`);
+      } else if (parts.length > 1) {
+        params.push(parts);
+        conditions.push(`rpc.status = ANY($${params.length}::text[])`);
+      }
+    }
+
+    if (filters.dateFrom && filters.dateFrom.trim()) {
+      const raw = filters.dateFrom.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`rpc.created_at >= $${params.length}::timestamptz`);
+      }
+    }
+
+    if (filters.dateTo && filters.dateTo.trim()) {
+      const raw = filters.dateTo.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T23:59:59.999`) : new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        params.push(d.toISOString());
+        conditions.push(`rpc.created_at <= $${params.length}::timestamptz`);
+      }
     }
 
     if (filters.siteId && filters.siteId.trim()) {
