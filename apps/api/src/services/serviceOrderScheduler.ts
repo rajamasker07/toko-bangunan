@@ -45,6 +45,14 @@ class ServiceOrderSchedulerImpl {
       logger.warn('SERVICE_ORDER', `Scheduler auto-expire nota pelayanan gagal: ${err?.message || err}`);
     }
     try {
+      const eodResult = await ServiceOrderService.convertOverduePickupTicketsEod();
+      if (eodResult.converted_count > 0) {
+        logger.info('SERVICE_ORDER', 'Auto-convert EOD tiket PKP ke Reservasi TTP', eodResult);
+      }
+    } catch (err: any) {
+      logger.warn('SERVICE_ORDER', `Scheduler auto-convert EOD tiket PKP gagal: ${err?.message || err}`);
+    }
+    try {
       const couponResult = await ReservationCouponService.releaseExpiredCoupons();
       if (couponResult.expired_count > 0) {
         logger.info('RESERVATION_COUPON', 'Melepaskan kunci saldo kupon KPT kadaluarsa', couponResult);

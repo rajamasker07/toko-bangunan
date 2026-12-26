@@ -4,6 +4,7 @@ import type {
   ConfirmServiceOrderRequest,
   CreateServiceOrderItemInput,
   CreateServiceOrderRequest,
+  HandoverPickupTicketRequest,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderFulfillmentMode,
@@ -13,6 +14,8 @@ import type {
   ServiceOrderReservationRef,
   ServiceOrderSummaryStats,
   UpdateServiceOrderRequest,
+  WarehousePickupHandover,
+  WarehousePickupHandoverItem,
   WarehousePickupTicket,
   WarehousePickupTicketItem,
   WarehousePickupTicketListFilters,
@@ -29,9 +32,16 @@ import {
 } from '@sahabat/shared/types';
 import { pool } from '../config/db.js';
 import { AppHttpError } from '../utils/errors.js';
-import { isValidUuid } from '../utils/idempotency.js';
+import {
+  acquireAndCheckIdempotency,
+  computeRequestHash,
+  isValidUuid,
+  saveIdempotencyResult,
+  validateOptionalIdempotencyKey,
+} from '../utils/idempotency.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 import { roundStockQty } from '../validators/stockValidator.js';
+import { MediaService } from './mediaService.js';
 import { ReservationService } from './reservationService.js';
 import { ResolvedTargetSite, SiteStockService } from './siteStockService.js';
 
@@ -69,6 +79,20 @@ function clampSoftHoldMinutes(raw: unknown): number {
   return Math.min(Math.round(num), MAX_SOFT_HOLD_TTL_MINUTES);
 }
 
+function roundQty6(val: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Math.round(num * 1_000_000) / 1_000_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function signTicketPhotoUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  return MediaService.signMediaUrl(trimmed) ?? trimmed;
+}
+
 function mapTicketRow(row: any): WarehousePickupTicket {
   const items: WarehousePickupTicketItem[] = Array.isArray(row.items)
     ? row.items.map((it: any) => ({
@@ -83,6 +107,12 @@ function mapTicketRow(row: any): WarehousePickupTicket {
         conversion_factor: Number(it.conversion_factor || 1),
         qty_unit: Number(it.qty_unit || 0),
         qty_base: Number(it.qty_base || 0),
+        ...(it.qty_picked !== undefined ? { qty_picked: Number(it.qty_picked) } : {}),
+        ...(it.qty_remaining !== undefined ? { qty_remaining: Number(it.qty_remaining) } : {}),
+        ...(it.qty_picked_base !== undefined ? { qty_picked_base: Number(it.qty_picked_base) } : {}),
+        ...(it.qty_remaining_base !== undefined
+          ? { qty_remaining_base: Number(it.qty_remaining_base) }
+          : {}),
         notes: it.notes ?? null,
       }))
     : [];
@@ -99,9 +129,20 @@ function mapTicketRow(row: any): WarehousePickupTicket {
     ...(row.site_name !== undefined ? { site_name: String(row.site_name) } : {}),
     status: row.status as WarehousePickupTicketStatus,
     items,
+    converted_reservation_id: row.converted_reservation_id
+      ? String(row.converted_reservation_id)
+      : null,
+    ...(row.converted_reservation_code !== undefined
+      ? {
+          converted_reservation_code: row.converted_reservation_code
+            ? String(row.converted_reservation_code)
+            : null,
+        }
+      : {}),
+    converted_at: row.converted_at ? new Date(row.converted_at).toISOString() : null,
     notes: row.notes ?? null,
     receiver_name: row.receiver_name ?? null,
-    photo_url: row.photo_url ?? null,
+    photo_url: signTicketPhotoUrl(row.photo_url),
     picked_up_at: row.picked_up_at ? new Date(row.picked_up_at).toISOString() : null,
     handed_by: row.handed_by ?? null,
     handed_by_name: row.handed_by_name ?? null,
@@ -1184,6 +1225,9 @@ export class ServiceOrderService {
                 'site_name', wss.name,
                 'status', wpt.status,
                 'items', wpt.items,
+                'converted_reservation_id', wpt.converted_reservation_id,
+                'converted_reservation_code', cr.reservation_code,
+                'converted_at', wpt.converted_at,
                 'notes', wpt.notes,
                 'receiver_name', wpt.receiver_name,
                 'photo_url', wpt.photo_url,
@@ -1199,6 +1243,7 @@ export class ServiceOrderService {
           FROM warehouse_pickup_tickets wpt
           JOIN storage_sites wss ON wss.id = wpt.site_id
           LEFT JOIN users hu ON hu.id = wpt.handed_by
+          LEFT JOIN stock_reservations cr ON cr.id = wpt.converted_reservation_id
           WHERE wpt.order_id = so.id
         ) AS pickup_tickets
       FROM service_orders so
@@ -1212,6 +1257,9 @@ export class ServiceOrderService {
     const res = await db.query(sql, params);
     if (res.rowCount === 0) return null;
     const mapped = mapServiceOrderRow(res.rows[0]);
+    if (Array.isArray(mapped.pickup_tickets) && mapped.pickup_tickets.length > 0) {
+      mapped.pickup_tickets = await this.enrichTicketsWithHandovers(mapped.pickup_tickets, db);
+    }
     const items = mapped.items || [];
     mapped.item_count = items.length;
     mapped.total_qty_base = roundStockQty(items.reduce((sum, it) => sum + Number(it.qty_base || 0), 0));
@@ -1358,6 +1406,9 @@ export class ServiceOrderService {
                 'site_name', wss.name,
                 'status', wpt.status,
                 'items', wpt.items,
+                'converted_reservation_id', wpt.converted_reservation_id,
+                'converted_reservation_code', cr.reservation_code,
+                'converted_at', wpt.converted_at,
                 'notes', wpt.notes,
                 'receiver_name', wpt.receiver_name,
                 'photo_url', wpt.photo_url,
@@ -1371,6 +1422,7 @@ export class ServiceOrderService {
           )
           FROM warehouse_pickup_tickets wpt
           JOIN storage_sites wss ON wss.id = wpt.site_id
+          LEFT JOIN stock_reservations cr ON cr.id = wpt.converted_reservation_id
           WHERE wpt.order_id = so.id
         ) AS pickup_tickets
       FROM service_orders so
@@ -1400,9 +1452,345 @@ export class ServiceOrderService {
     };
   }
 
+  private static async enrichTicketsWithHandovers(
+    tickets: WarehousePickupTicket[],
+    db: Pool | PoolClient = pool
+  ): Promise<WarehousePickupTicket[]> {
+    if (tickets.length === 0) return tickets;
+
+    const ticketIds = tickets.map((t) => t.id);
+    const [hoRes, hoItemsRes] = await Promise.all([
+      db.query(
+        `SELECT h.*, u.full_name AS handed_by_name
+         FROM warehouse_pickup_handovers h
+         LEFT JOIN users u ON u.id = h.handed_by
+         WHERE h.ticket_id = ANY($1::uuid[])
+         ORDER BY h.ticket_id ASC, h.trip_number ASC`,
+        [ticketIds]
+      ),
+      db.query(
+        `SELECT hi.*, h.ticket_id
+         FROM warehouse_pickup_handover_items hi
+         JOIN warehouse_pickup_handovers h ON h.id = hi.handover_id
+         WHERE h.ticket_id = ANY($1::uuid[])
+         ORDER BY h.ticket_id ASC, h.trip_number ASC, hi.created_at ASC, hi.id ASC`,
+        [ticketIds]
+      ),
+    ]);
+
+    const itemsByHandover = new Map<string, any[]>();
+    for (const row of hoItemsRes.rows) {
+      const hid = String(row.handover_id);
+      const list = itemsByHandover.get(hid);
+      if (list) list.push(row);
+      else itemsByHandover.set(hid, [row]);
+    }
+
+    const handoversByTicket = new Map<string, any[]>();
+    for (const row of hoRes.rows) {
+      const tid = String(row.ticket_id);
+      const list = handoversByTicket.get(tid);
+      if (list) list.push(row);
+      else handoversByTicket.set(tid, [row]);
+    }
+
+    return tickets.map((ticket) => {
+      const ticketItemMap = new Map<string, WarehousePickupTicketItem>();
+      for (const it of ticket.items) {
+        ticketItemMap.set(it.order_item_id, it);
+      }
+
+      const rawHandovers = handoversByTicket.get(ticket.id) || [];
+      const runningPickedUnit = new Map<string, number>();
+      const runningPickedBase = new Map<string, number>();
+
+      const handovers: WarehousePickupHandover[] = rawHandovers.map((ho) => {
+        const rawHoItems = itemsByHandover.get(String(ho.id)) || [];
+        const items: WarehousePickupHandoverItem[] = rawHoItems.map((hi) => {
+          const orderItemId = String(hi.order_item_id);
+          const meta = ticketItemMap.get(orderItemId);
+          const qtyUnit = roundQty6(Number(hi.qty_unit || 0));
+          const qtyBase = roundStockQty(Number(hi.qty_base || 0));
+
+          const prevUnit = runningPickedUnit.get(orderItemId) || 0;
+          const prevBase = runningPickedBase.get(orderItemId) || 0;
+          const nextUnit = roundQty6(prevUnit + qtyUnit);
+          const nextBase = roundStockQty(prevBase + qtyBase);
+          runningPickedUnit.set(orderItemId, nextUnit);
+          runningPickedBase.set(orderItemId, nextBase);
+
+          const orderedUnit = meta ? roundQty6(Number(meta.qty_unit || 0)) : undefined;
+          const orderedBase = meta ? roundStockQty(Number(meta.qty_base || 0)) : undefined;
+
+          return {
+            id: String(hi.id),
+            handover_id: String(hi.handover_id),
+            order_item_id: orderItemId,
+            variant_id: String(hi.variant_id),
+            ...(meta?.product_id ? { product_id: meta.product_id } : {}),
+            ...(meta?.product_name !== undefined ? { product_name: meta.product_name } : {}),
+            ...(meta?.variant_name !== undefined ? { variant_name: meta.variant_name } : {}),
+            ...(meta?.sku !== undefined ? { sku: meta.sku } : {}),
+            unit_name: String(hi.unit_name || meta?.unit_name || ''),
+            ...(meta?.base_unit !== undefined ? { base_unit: meta.base_unit } : {}),
+            conversion_factor: Number(hi.conversion_factor || meta?.conversion_factor || 1),
+            qty_unit: qtyUnit,
+            qty_base: qtyBase,
+            ...(orderedUnit !== undefined
+              ? { qty_remaining_after: Math.max(0, roundQty6(orderedUnit - nextUnit)) }
+              : {}),
+            ...(orderedBase !== undefined
+              ? { qty_remaining_base_after: Math.max(0, roundStockQty(orderedBase - nextBase)) }
+              : {}),
+            created_at: hi.created_at ? new Date(hi.created_at).toISOString() : undefined,
+          };
+        });
+
+        return {
+          id: String(ho.id),
+          ticket_id: String(ho.ticket_id),
+          trip_number: Number(ho.trip_number),
+          receiver_name: ho.receiver_name ?? null,
+          photo_url: signTicketPhotoUrl(ho.photo_url),
+          notes: ho.notes ?? null,
+          handed_by: ho.handed_by ?? null,
+          handed_by_name: ho.handed_by_name ?? null,
+          handed_at: new Date(ho.handed_at).toISOString(),
+          created_at: new Date(ho.created_at).toISOString(),
+          items,
+        };
+      });
+
+      const isLegacyCompleted =
+        ticket.status === 'COMPLETED' &&
+        handovers.length === 0 &&
+        !ticket.converted_reservation_id;
+
+      const itemsWithProgress: WarehousePickupTicketItem[] = ticket.items.map((it) => {
+        const orderedUnit = roundQty6(Number(it.qty_unit || 0));
+        const orderedBase = roundStockQty(Number(it.qty_base || 0));
+        const pickedUnit = isLegacyCompleted
+          ? orderedUnit
+          : roundQty6(runningPickedUnit.get(it.order_item_id) || 0);
+        const pickedBase = isLegacyCompleted
+          ? orderedBase
+          : roundStockQty(runningPickedBase.get(it.order_item_id) || 0);
+        return {
+          ...it,
+          qty_picked: pickedUnit,
+          qty_remaining: Math.max(0, roundQty6(orderedUnit - pickedUnit)),
+          qty_picked_base: pickedBase,
+          qty_remaining_base: Math.max(0, roundStockQty(orderedBase - pickedBase)),
+        };
+      });
+
+      return {
+        ...ticket,
+        items: itemsWithProgress,
+        handovers,
+        trip_count: handovers.length,
+      };
+    });
+  }
+
+  /**
+   * Auto-convert EOD: tiket PENDING_PICKUP / PARTIAL_PICKUP dari hari bisnis sebelumnya (WIB)
+   * yang belum dikonversi otomatis dipindahkan sisa soft-hold-nya menjadi RESERVATION (TTP-...).
+   */
+  static async convertOverduePickupTicketsEod(): Promise<{
+    converted_count: number;
+    converted_ticket_ids: string[];
+    created_reservation_codes: string[];
+  }> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const candidatesRes = await client.query<{ id: string }>(
+        `SELECT wpt.id
+         FROM warehouse_pickup_tickets wpt
+         WHERE wpt.status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP')
+           AND wpt.converted_reservation_id IS NULL
+           AND (wpt.created_at AT TIME ZONE 'Asia/Jakarta')::date
+               < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date
+         ORDER BY wpt.created_at ASC, wpt.id ASC
+         FOR UPDATE OF wpt SKIP LOCKED`
+      );
+
+      const convertedIds: string[] = [];
+      const createdReservationCodes: string[] = [];
+
+      for (const candidate of candidatesRes.rows) {
+        const ticketId = String(candidate.id);
+        const detailRes = await client.query(
+          `SELECT wpt.*, so.queue_code, so.customer_name, so.customer_phone,
+                  ss.code AS site_code, ss.name AS site_name
+           FROM warehouse_pickup_tickets wpt
+           JOIN service_orders so ON so.id = wpt.order_id
+           JOIN storage_sites ss ON ss.id = wpt.site_id
+           WHERE wpt.id = $1`,
+          [ticketId]
+        );
+        if (detailRes.rowCount === 0) continue;
+        const ticketRow = detailRes.rows[0];
+        const ticketItems: WarehousePickupTicketItem[] = Array.isArray(ticketRow.items)
+          ? ticketRow.items
+          : [];
+
+        const pickedRes = await client.query<{
+          order_item_id: string;
+          qty_unit: string;
+          qty_base: string;
+        }>(
+          `SELECT hi.order_item_id,
+                  COALESCE(SUM(hi.qty_unit), 0)::text AS qty_unit,
+                  COALESCE(SUM(hi.qty_base), 0)::text AS qty_base
+           FROM warehouse_pickup_handover_items hi
+           JOIN warehouse_pickup_handovers h ON h.id = hi.handover_id
+           WHERE h.ticket_id = $1
+           GROUP BY hi.order_item_id`,
+          [ticketId]
+        );
+
+        const pickedUnitMap = new Map<string, number>();
+        const pickedBaseMap = new Map<string, number>();
+        for (const p of pickedRes.rows) {
+          pickedUnitMap.set(String(p.order_item_id), roundQty6(Number(p.qty_unit || 0)));
+          pickedBaseMap.set(String(p.order_item_id), roundStockQty(Number(p.qty_base || 0)));
+        }
+
+        const remainingItems = ticketItems
+          .map((it) => {
+            const orderedUnit = roundQty6(Number(it.qty_unit || 0));
+            const orderedBase = roundStockQty(Number(it.qty_base || 0));
+            const pickedUnit = pickedUnitMap.get(String(it.order_item_id)) || 0;
+            const pickedBase = pickedBaseMap.get(String(it.order_item_id)) || 0;
+            return {
+              ...it,
+              qty_remaining: Math.max(0, roundQty6(orderedUnit - pickedUnit)),
+              qty_remaining_base: Math.max(0, roundStockQty(orderedBase - pickedBase)),
+            };
+          })
+          .filter((it) => it.qty_remaining_base > 0);
+
+        if (remainingItems.length === 0) {
+          await client.query(
+            `UPDATE warehouse_pickup_tickets
+             SET status = 'COMPLETED',
+                 picked_up_at = COALESCE(picked_up_at, CURRENT_TIMESTAMP),
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1`,
+            [ticketId]
+          );
+          continue;
+        }
+
+        // Lepas sisa soft_hold_stock sebelum membuat RESERVATION (reserved_stock)
+        for (const item of remainingItems) {
+          await SiteStockService.mutateSiteStock(client, {
+            variantId: String(item.variant_id),
+            siteId: String(ticketRow.site_id),
+            allowInactiveSite: true,
+            softHoldDelta: -item.qty_remaining_base,
+            skipReservedFloorCheck: true,
+            movement: null,
+          });
+        }
+
+        const defaultDeadline = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        defaultDeadline.setHours(17, 0, 0, 0);
+
+        const createdRes = await ReservationService.createReservationWithClient(client, {
+          site_id: String(ticketRow.site_id),
+          allow_inactive_site: true,
+          customer_name: ticketRow.customer_name?.trim() || 'Pelanggan Umum',
+          customer_phone: ticketRow.customer_phone?.trim() || undefined,
+          invoice_no: String(ticketRow.queue_code || ticketRow.ticket_code),
+          pickup_deadline: defaultDeadline,
+          notes: `Konversi otomatis EOD dari tiket ambil ${ticketRow.ticket_code} (Nota ${ticketRow.queue_code})`,
+          created_by: 'Sistem (Auto-Convert EOD)',
+          user_id: null,
+          items: remainingItems.map((it) => ({
+            product_id: it.product_id,
+            variant_id: String(it.variant_id),
+            unit_name: String(it.unit_name),
+            conversion_factor: Number(it.conversion_factor || 1),
+            qty_ordered_unit:
+              it.qty_remaining > 0
+                ? it.qty_remaining
+                : roundQty6(it.qty_remaining_base / (Number(it.conversion_factor) || 1)),
+            qty_reserved_base: it.qty_remaining_base,
+          })),
+        });
+
+        if (!createdRes) {
+          throw new Error(`Gagal membuat reservasi konversi EOD untuk tiket ${ticketRow.ticket_code}`);
+        }
+
+        const convertedNote = `[Auto-Convert EOD] Sisa barang dikonversi otomatis ke Reservasi ${createdRes.reservation_code}.`;
+        await client.query(
+          `UPDATE warehouse_pickup_tickets
+           SET status = 'COMPLETED',
+               converted_reservation_id = $2,
+               converted_at = CURRENT_TIMESTAMP,
+               notes = CASE
+                 WHEN notes IS NULL OR BTRIM(notes) = '' THEN $3
+                 ELSE notes || E'\n' || $3
+               END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [ticketId, createdRes.id, convertedNote]
+        );
+
+        const orderRefRow = await client.query<{ reservation_refs: unknown }>(
+          `SELECT reservation_refs FROM service_orders WHERE id = $1 FOR UPDATE`,
+          [ticketRow.order_id]
+        );
+        const existingRefs: ServiceOrderReservationRef[] = Array.isArray(
+          orderRefRow.rows[0]?.reservation_refs
+        )
+          ? (orderRefRow.rows[0].reservation_refs as ServiceOrderReservationRef[])
+          : [];
+        if (!existingRefs.some((r) => r.id === String(createdRes.id))) {
+          existingRefs.push({
+            id: String(createdRes.id),
+            reservation_code: String(createdRes.reservation_code),
+            site_id: String(ticketRow.site_id),
+            site_code: String(ticketRow.site_code),
+            site_name: String(ticketRow.site_name),
+          });
+          await client.query(
+            `UPDATE service_orders
+             SET reservation_refs = $2::jsonb,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1`,
+            [ticketRow.order_id, JSON.stringify(existingRefs)]
+          );
+        }
+
+        convertedIds.push(ticketId);
+        createdReservationCodes.push(String(createdRes.reservation_code));
+      }
+
+      await client.query('COMMIT');
+      return {
+        converted_count: convertedIds.length,
+        converted_ticket_ids: convertedIds,
+        created_reservation_codes: createdReservationCodes,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   static async listPickupTickets(
     filters: WarehousePickupTicketListFilters = {}
   ): Promise<WarehousePickupTicketListResponse> {
+    await this.convertOverduePickupTicketsEod();
+
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(500, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
@@ -1411,16 +1799,27 @@ export class ServiceOrderService {
     const params: unknown[] = [];
 
     if (filters.status && filters.status !== 'ALL') {
-      const normalized = String(filters.status).trim().toUpperCase();
-      if (!(WAREHOUSE_PICKUP_TICKET_STATUSES as readonly string[]).includes(normalized)) {
+      const statusParts = String(filters.status)
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const invalid = statusParts.find(
+        (s) => !(WAREHOUSE_PICKUP_TICKET_STATUSES as readonly string[]).includes(s)
+      );
+      if (invalid || statusParts.length === 0) {
         throw new AppHttpError(
           400,
           `Status tiket tidak valid. Gunakan: ${WAREHOUSE_PICKUP_TICKET_STATUSES.join(', ')}.`,
           'INVALID_TICKET_STATUS'
         );
       }
-      params.push(normalized);
-      conditions.push(`wpt.status = $${params.length}`);
+      if (statusParts.length === 1) {
+        params.push(statusParts[0]);
+        conditions.push(`wpt.status = $${params.length}`);
+      } else {
+        params.push(statusParts);
+        conditions.push(`wpt.status = ANY($${params.length}::text[])`);
+      }
     }
 
     if (filters.dateFrom && filters.dateFrom.trim()) {
@@ -1485,12 +1884,14 @@ export class ServiceOrderService {
       ),
       pool.query<{
         pending_pickup_count: number;
+        partial_pickup_count: number;
         completed_today_count: number;
         completed_count: number;
         cancelled_count: number;
       }>(
         `SELECT
            COUNT(*) FILTER (WHERE status = 'PENDING_PICKUP')::int AS pending_pickup_count,
+           COUNT(*) FILTER (WHERE status = 'PARTIAL_PICKUP')::int AS partial_pickup_count,
            COUNT(*) FILTER (
              WHERE status = 'COMPLETED'
                AND (picked_up_at AT TIME ZONE 'Asia/Jakarta')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date
@@ -1505,6 +1906,7 @@ export class ServiceOrderService {
            ss.code AS site_code,
            ss.name AS site_name,
            COUNT(wpt.id) FILTER (WHERE wpt.status = 'PENDING_PICKUP')::int AS pending_pickup_count,
+           COUNT(wpt.id) FILTER (WHERE wpt.status = 'PARTIAL_PICKUP')::int AS partial_pickup_count,
            COUNT(wpt.id) FILTER (
              WHERE wpt.status = 'COMPLETED'
                AND (wpt.picked_up_at AT TIME ZONE 'Asia/Jakarta')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Jakarta')::date
@@ -1515,8 +1917,8 @@ export class ServiceOrderService {
             OR wpt.id IS NOT NULL
          GROUP BY ss.id, ss.code, ss.name, ss.site_type
          HAVING ss.site_type = 'WAREHOUSE'
-             OR COUNT(wpt.id) FILTER (WHERE wpt.status = 'PENDING_PICKUP') > 0
-         ORDER BY pending_pickup_count DESC, ss.name ASC`
+             OR COUNT(wpt.id) FILTER (WHERE wpt.status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP')) > 0
+         ORDER BY (COUNT(wpt.id) FILTER (WHERE wpt.status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP'))) DESC, ss.name ASC`
       ),
       pool.query(
         `SELECT
@@ -1526,14 +1928,19 @@ export class ServiceOrderService {
           so.customer_phone,
           ss.code AS site_code,
           ss.name AS site_name,
-          hu.full_name AS handed_by_name
+          hu.full_name AS handed_by_name,
+          cr.reservation_code AS converted_reservation_code
          FROM warehouse_pickup_tickets wpt
          JOIN service_orders so ON so.id = wpt.order_id
          JOIN storage_sites ss ON ss.id = wpt.site_id
          LEFT JOIN users hu ON hu.id = wpt.handed_by
+         LEFT JOIN stock_reservations cr ON cr.id = wpt.converted_reservation_id
          ${whereClause}
          ORDER BY
-           CASE WHEN wpt.status = 'PENDING_PICKUP' THEN 0 ELSE 1 END ASC,
+           CASE
+             WHEN wpt.status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP') THEN 0
+             ELSE 1
+           END ASC,
            wpt.created_at DESC
          LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
         listParams
@@ -1543,6 +1950,7 @@ export class ServiceOrderService {
     const sumRow = summaryRes.rows[0];
     const summary: WarehousePickupTicketSummary = {
       pending_pickup_count: Number(sumRow?.pending_pickup_count || 0),
+      partial_pickup_count: Number(sumRow?.partial_pickup_count || 0),
       completed_today_count: Number(sumRow?.completed_today_count || 0),
       completed_count: Number(sumRow?.completed_count || 0),
       cancelled_count: Number(sumRow?.cancelled_count || 0),
@@ -1551,12 +1959,16 @@ export class ServiceOrderService {
         site_code: String(row.site_code),
         site_name: String(row.site_name),
         pending_pickup_count: Number(row.pending_pickup_count || 0),
+        partial_pickup_count: Number(row.partial_pickup_count || 0),
         completed_today_count: Number(row.completed_today_count || 0),
       })),
     };
 
+    const mapped = rowsRes.rows.map(mapTicketRow);
+    const enriched = await this.enrichTicketsWithHandovers(mapped);
+
     return {
-      data: rowsRes.rows.map(mapTicketRow),
+      data: enriched,
       total: Number.parseInt(countRes.rows[0]?.total || '0', 10),
       page,
       limit,
@@ -1573,6 +1985,10 @@ export class ServiceOrderService {
       throw new AppHttpError(400, 'Kode tiket ambil wajib diisi.', 'INVALID_PICKUP_TICKET_CODE');
     }
 
+    if (db === pool) {
+      await this.convertOverduePickupTicketsEod();
+    }
+
     const res = await db.query(
       `SELECT
         wpt.*,
@@ -1581,47 +1997,106 @@ export class ServiceOrderService {
         so.customer_phone,
         ss.code AS site_code,
         ss.name AS site_name,
-        hu.full_name AS handed_by_name
+        hu.full_name AS handed_by_name,
+        cr.reservation_code AS converted_reservation_code
        FROM warehouse_pickup_tickets wpt
        JOIN service_orders so ON so.id = wpt.order_id
        JOIN storage_sites ss ON ss.id = wpt.site_id
        LEFT JOIN users hu ON hu.id = wpt.handed_by
+       LEFT JOIN stock_reservations cr ON cr.id = wpt.converted_reservation_id
        WHERE UPPER(BTRIM(wpt.ticket_code)) = UPPER(BTRIM($1))
        LIMIT 1`,
       [code]
     );
 
     if (res.rowCount === 0) return null;
-    return mapTicketRow(res.rows[0]);
+    const [enriched] = await this.enrichTicketsWithHandovers([mapTicketRow(res.rows[0])], db);
+    return enriched;
   }
 
-  static async completePickupTicket(
+  static async handoverPickupTicket(
     idOrCode: string,
-    input: CompletePickupTicketRequest,
-    actor: ServiceOrderActor
+    input: HandoverPickupTicketRequest,
+    actor: ServiceOrderActor,
+    idempotencyOpts?: { key?: string; userId?: string | null }
   ): Promise<WarehousePickupTicket> {
     const trimmed = typeof idOrCode === 'string' ? idOrCode.trim() : '';
     if (!trimmed) {
       throw new AppHttpError(400, 'ID atau kode tiket ambil wajib diisi.', 'INVALID_PICKUP_TICKET_ID');
     }
 
+    await this.convertOverduePickupTicketsEod();
+
     const receiverName = input?.receiver_name?.trim()?.slice(0, 150) || null;
     const photoUrl = input?.photo_url?.trim() || null;
     const notesInput = input?.notes !== undefined ? input.notes?.trim() || null : null;
 
+    if (input?.items !== undefined) {
+      if (!Array.isArray(input.items) || input.items.length === 0) {
+        throw new AppHttpError(
+          400,
+          'Daftar item handover tidak boleh kosong. Hapus field items untuk mengambil seluruh sisa.',
+          'EMPTY_HANDOVER_ITEMS'
+        );
+      }
+    }
+
+    const idempotencyKey = validateOptionalIdempotencyKey(idempotencyOpts?.key);
+    const idempotencyUserId = idempotencyOpts?.userId || actor.userId || null;
+    const idempotencyScope = 'pickup_ticket_handover';
+    const normalizedItemsForHash = Array.isArray(input?.items)
+      ? [...input.items]
+          .map((it) => ({
+            order_item_id: String(it?.order_item_id || '').trim(),
+            qty_unit: roundQty6(Number(it?.qty_unit)),
+          }))
+          .sort((a, b) => a.order_item_id.localeCompare(b.order_item_id))
+      : null;
+
+    const requestHash =
+      idempotencyKey && idempotencyUserId
+        ? computeRequestHash({
+            ticket: trimmed,
+            receiver_name: receiverName,
+            photo_url: photoUrl,
+            notes: notesInput,
+            items: normalizedItemsForHash,
+          })
+        : null;
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      if (idempotencyKey && idempotencyUserId && requestHash) {
+        const idemCheck = await acquireAndCheckIdempotency<WarehousePickupTicket>(client, {
+          userId: idempotencyUserId,
+          scope: idempotencyScope,
+          key: idempotencyKey,
+          requestHash,
+        });
+        if (idemCheck.hit && idemCheck.responseBody) {
+          await client.query('COMMIT');
+          const replayed = { ...idemCheck.responseBody };
+          Object.defineProperty(replayed, '_idempotent_replayed', {
+            value: true,
+            enumerable: false,
+          });
+          return replayed;
+        }
+      }
 
       const whereSql = isValidUuid(trimmed)
         ? 'wpt.id = $1'
         : 'UPPER(BTRIM(wpt.ticket_code)) = UPPER(BTRIM($1))';
 
       const ticketRes = await client.query(
-        `SELECT wpt.*, so.queue_code, ss.name AS site_name
+        `SELECT wpt.*, so.queue_code, ss.name AS site_name,
+                cr.reservation_code AS converted_reservation_code
          FROM warehouse_pickup_tickets wpt
          JOIN service_orders so ON so.id = wpt.order_id
          JOIN storage_sites ss ON ss.id = wpt.site_id
+         LEFT JOIN stock_reservations cr ON cr.id = wpt.converted_reservation_id
          WHERE ${whereSql}
          FOR UPDATE OF wpt`,
         [trimmed]
@@ -1632,10 +2107,18 @@ export class ServiceOrderService {
       }
 
       const ticket = ticketRes.rows[0];
-      if (ticket.status !== 'PENDING_PICKUP') {
+      if (ticket.converted_reservation_id) {
         throw new AppHttpError(
           409,
-          `Tiket ${ticket.ticket_code} sudah berstatus ${ticket.status} dan tidak dapat diselesaikan lagi.`,
+          `Tiket ${ticket.ticket_code} sudah dikonversi otomatis ke Reservasi ${ticket.converted_reservation_code || ''}. Lanjutkan pengambilan melalui menu Reservasi.`.trim(),
+          'PICKUP_TICKET_CONVERTED_TO_RESERVATION'
+        );
+      }
+
+      if (ticket.status !== 'PENDING_PICKUP' && ticket.status !== 'PARTIAL_PICKUP') {
+        throw new AppHttpError(
+          409,
+          `Tiket ${ticket.ticket_code} sudah berstatus ${ticket.status} dan tidak dapat diproses lagi.`,
           'INVALID_PICKUP_TICKET_STATUS'
         );
       }
@@ -1651,49 +2134,244 @@ export class ServiceOrderService {
         );
       }
 
-      for (const item of ticketItems) {
-        const qtyBase = roundStockQty(Number(item.qty_base || 0));
-        if (qtyBase <= 0) continue;
+      const pickedRes = await client.query<{
+        order_item_id: string;
+        qty_unit: string;
+        qty_base: string;
+      }>(
+        `SELECT hi.order_item_id,
+                COALESCE(SUM(hi.qty_unit), 0)::text AS qty_unit,
+                COALESCE(SUM(hi.qty_base), 0)::text AS qty_base
+         FROM warehouse_pickup_handover_items hi
+         JOIN warehouse_pickup_handovers h ON h.id = hi.handover_id
+         WHERE h.ticket_id = $1
+         GROUP BY hi.order_item_id`,
+        [ticket.id]
+      );
+
+      const pickedUnitMap = new Map<string, number>();
+      const pickedBaseMap = new Map<string, number>();
+      for (const p of pickedRes.rows) {
+        pickedUnitMap.set(String(p.order_item_id), roundQty6(Number(p.qty_unit || 0)));
+        pickedBaseMap.set(String(p.order_item_id), roundStockQty(Number(p.qty_base || 0)));
+      }
+
+      const itemById = new Map<string, WarehousePickupTicketItem>();
+      const remainingUnitMap = new Map<string, number>();
+      const remainingBaseMap = new Map<string, number>();
+      for (const it of ticketItems) {
+        const oid = String(it.order_item_id);
+        const orderedUnit = roundQty6(Number(it.qty_unit || 0));
+        const orderedBase = roundStockQty(Number(it.qty_base || 0));
+        itemById.set(oid, it);
+        remainingUnitMap.set(oid, Math.max(0, roundQty6(orderedUnit - (pickedUnitMap.get(oid) || 0))));
+        remainingBaseMap.set(oid, Math.max(0, roundStockQty(orderedBase - (pickedBaseMap.get(oid) || 0))));
+      }
+
+      const handoverPlan: Array<{
+        item: WarehousePickupTicketItem;
+        qtyUnit: number;
+        qtyBase: number;
+      }> = [];
+
+      if (input?.items === undefined) {
+        for (const it of ticketItems) {
+          const oid = String(it.order_item_id);
+          const remUnit = remainingUnitMap.get(oid) || 0;
+          const remBase = remainingBaseMap.get(oid) || 0;
+          if (remBase <= 0 || remUnit <= 0) continue;
+          handoverPlan.push({ item: it, qtyUnit: remUnit, qtyBase: remBase });
+        }
+      } else {
+        const seenOrderItemIds = new Set<string>();
+        for (const raw of input.items) {
+          const oid = typeof raw?.order_item_id === 'string' ? raw.order_item_id.trim() : '';
+          const item = itemById.get(oid);
+          if (!item) {
+            throw new AppHttpError(
+              400,
+              `order_item_id "${oid}" tidak ditemukan pada tiket ${ticket.ticket_code}.`,
+              'INVALID_HANDOVER_ITEM'
+            );
+          }
+          if (seenOrderItemIds.has(oid)) {
+            throw new AppHttpError(
+              400,
+              `Duplikat order_item_id "${oid}" pada permintaan handover.`,
+              'DUPLICATE_HANDOVER_ITEM'
+            );
+          }
+          seenOrderItemIds.add(oid);
+
+          const qtyUnit = roundQty6(Number(raw?.qty_unit));
+          if (!Number.isFinite(qtyUnit) || qtyUnit <= 0) {
+            throw new AppHttpError(
+              400,
+              `Jumlah serah terima untuk "${item.product_name || item.unit_name}" harus lebih besar dari 0.`,
+              'INVALID_HANDOVER_QTY'
+            );
+          }
+
+          const remUnit = remainingUnitMap.get(oid) || 0;
+          const remBase = remainingBaseMap.get(oid) || 0;
+          if (qtyUnit > remUnit + 1e-6) {
+            throw new AppHttpError(
+              400,
+              `Jumlah serah terima (${qtyUnit} ${item.unit_name}) melebihi sisa (${remUnit} ${item.unit_name}) untuk "${item.product_name || oid}".`,
+              'HANDOVER_QTY_EXCEEDS_REMAINING'
+            );
+          }
+
+          const convFactor = Number(item.conversion_factor || 1) > 0 ? Number(item.conversion_factor) : 1;
+          const isTakingAll = Math.abs(qtyUnit - remUnit) <= 1e-6;
+          const qtyBase = isTakingAll
+            ? remBase
+            : Math.min(remBase, roundStockQty(qtyUnit * convFactor));
+          if (qtyBase <= 0) {
+            throw new AppHttpError(
+              400,
+              `Kuantitas dasar hasil konversi harus lebih besar dari 0 untuk "${item.product_name || oid}".`,
+              'INVALID_HANDOVER_QTY'
+            );
+          }
+
+          handoverPlan.push({ item, qtyUnit: isTakingAll ? remUnit : qtyUnit, qtyBase });
+        }
+      }
+
+      if (handoverPlan.length === 0) {
+        throw new AppHttpError(
+          409,
+          `Tiket ${ticket.ticket_code} tidak memiliki sisa barang untuk diserahkan.`,
+          'NO_REMAINING_PICKUP_ITEMS'
+        );
+      }
+
+      // Hitung nomor trip berikutnya
+      const tripRes = await client.query<{ next_trip: number }>(
+        `SELECT (COALESCE(MAX(trip_number), 0) + 1)::int AS next_trip
+         FROM warehouse_pickup_handovers
+         WHERE ticket_id = $1`,
+        [ticket.id]
+      );
+      const tripNumber = Number(tripRes.rows[0]?.next_trip || 1);
+
+      const handoverId = generateUUIDv7();
+      await client.query(
+        `INSERT INTO warehouse_pickup_handovers (
+           id, ticket_id, trip_number, receiver_name, photo_url, notes,
+           handed_by, handed_by_name, handed_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)`,
+        [
+          handoverId,
+          ticket.id,
+          tripNumber,
+          receiverName,
+          photoUrl,
+          notesInput,
+          actor.userId || null,
+          actor.fullName,
+        ]
+      );
+
+      for (const plan of handoverPlan) {
+        const oid = String(plan.item.order_item_id);
+        const convFactor = Number(plan.item.conversion_factor || 1) > 0 ? Number(plan.item.conversion_factor) : 1;
+
+        await client.query(
+          `INSERT INTO warehouse_pickup_handover_items (
+             id, handover_id, order_item_id, variant_id, unit_name,
+             conversion_factor, qty_unit, qty_base
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            generateUUIDv7(),
+            handoverId,
+            oid,
+            String(plan.item.variant_id),
+            String(plan.item.unit_name),
+            convFactor,
+            plan.qtyUnit,
+            plan.qtyBase,
+          ]
+        );
 
         await SiteStockService.mutateSiteStock(client, {
-          variantId: String(item.variant_id),
+          variantId: String(plan.item.variant_id),
           siteId: String(ticket.site_id),
           allowInactiveSite: true,
-          softHoldDelta: -qtyBase,
-          currentDelta: -qtyBase,
+          softHoldDelta: -plan.qtyBase,
+          currentDelta: -plan.qtyBase,
           movement: {
             movementType: 'SALE_DEDUCT',
             referenceNo: String(ticket.ticket_code),
-            notes: `Pengeluaran gudang tiket ${ticket.ticket_code} (Nota ${ticket.queue_code}) di ${ticket.site_name}${
+            notes: `Pengeluaran gudang trip #${tripNumber} tiket ${ticket.ticket_code} (Nota ${ticket.queue_code}) di ${ticket.site_name}${
               receiverName ? ` — Pengambil: ${receiverName}` : ''
             }`,
             createdBy: actor.fullName,
             userId: actor.userId,
           },
         });
+
+        remainingBaseMap.set(
+          oid,
+          Math.max(0, roundStockQty((remainingBaseMap.get(oid) || 0) - plan.qtyBase))
+        );
       }
+
+      const hasRemaining = Array.from(remainingBaseMap.values()).some((rem) => rem > 0);
+      const nextStatus: WarehousePickupTicketStatus = hasRemaining ? 'PARTIAL_PICKUP' : 'COMPLETED';
 
       await client.query(
         `UPDATE warehouse_pickup_tickets
-         SET status = 'COMPLETED',
-             picked_up_at = CURRENT_TIMESTAMP,
-             handed_by = $2,
-             receiver_name = COALESCE($3, receiver_name),
-             photo_url = COALESCE($4, photo_url),
-             notes = COALESCE($5, notes),
+         SET status = $2::text,
+             picked_up_at = CASE WHEN $2::text = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE picked_up_at END,
+             handed_by = $3,
+             receiver_name = COALESCE($4, receiver_name),
+             photo_url = COALESCE($5, photo_url),
+             notes = COALESCE($6, notes),
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
-        [ticket.id, actor.userId || null, receiverName, photoUrl, notesInput]
+        [ticket.id, nextStatus, actor.userId || null, receiverName, photoUrl, notesInput]
       );
 
-      const completed = await this.getPickupTicketByCode(String(ticket.ticket_code), client);
+      const updated = (await this.getPickupTicketByCode(String(ticket.ticket_code), client))!;
+
+      if (idempotencyKey && idempotencyUserId && requestHash) {
+        await saveIdempotencyResult(client, {
+          userId: idempotencyUserId,
+          scope: idempotencyScope,
+          key: idempotencyKey,
+          requestHash,
+          statusCode: 200,
+          responseBody: updated,
+        });
+      }
+
       await client.query('COMMIT');
-      return completed!;
+      return updated;
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
     } finally {
       client.release();
     }
+  }
+
+  static async completePickupTicket(
+    idOrCode: string,
+    input: CompletePickupTicketRequest,
+    actor: ServiceOrderActor,
+    idempotencyOpts?: { key?: string; userId?: string | null }
+  ): Promise<WarehousePickupTicket> {
+    return this.handoverPickupTicket(
+      idOrCode,
+      {
+        receiver_name: input?.receiver_name,
+        photo_url: input?.photo_url,
+        notes: input?.notes,
+      },
+      actor,
+      idempotencyOpts
+    );
   }
 }

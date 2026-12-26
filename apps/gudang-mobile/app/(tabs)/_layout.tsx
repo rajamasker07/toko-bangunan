@@ -38,7 +38,7 @@ export default function TabsLayout() {
     queryKey: ['pickup-tickets-pending-count', activeSiteId || 'all'],
     queryFn: () =>
       mobileApi.getPickupTickets({
-        status: 'PENDING_PICKUP',
+        status: 'PENDING_PICKUP,PARTIAL_PICKUP',
         siteId: activeSiteId || undefined,
         limit: 1,
       }),

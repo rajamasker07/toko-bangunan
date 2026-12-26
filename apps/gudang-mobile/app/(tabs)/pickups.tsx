@@ -19,7 +19,7 @@ import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { mobileApi } from '../../src/services/apiClient';
 import { parseWarehouseDeepLink } from '../../src/utils/deepLink';
-import { formatQty } from '../../src/utils/decimal';
+import { formatQty, parseDecimal } from '../../src/utils/decimal';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import {
   WarehouseBarcodeScanner,
@@ -29,10 +29,15 @@ import { FieldButton } from '../../src/components/ui/FieldButton';
 import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
 import type { PickupTicketListFilters, WarehousePickupTicket } from '../../src/types';
 
-type PickupFilterTab = 'PENDING_PICKUP' | 'COMPLETED' | 'ALL';
+type PickupFilterTab =
+  | 'PENDING_PICKUP,PARTIAL_PICKUP'
+  | 'PARTIAL_PICKUP'
+  | 'COMPLETED'
+  | 'ALL';
 
 const FILTER_TABS: Array<{ key: PickupFilterTab; label: string }> = [
-  { key: 'PENDING_PICKUP', label: 'Menunggu Ambil' },
+  { key: 'PENDING_PICKUP,PARTIAL_PICKUP', label: 'Aktif' },
+  { key: 'PARTIAL_PICKUP', label: 'Diambil Sebagian' },
   { key: 'COMPLETED', label: 'Selesai Muat' },
   { key: 'ALL', label: 'Semua' },
 ];
@@ -48,7 +53,7 @@ export default function PickupTicketsQueueScreen() {
 
   useWarehouseKeepAwake('pickup-tickets-queue-screen', true);
 
-  const [statusFilter, setStatusFilter] = useState<PickupFilterTab>('PENDING_PICKUP');
+  const [statusFilter, setStatusFilter] = useState<PickupFilterTab>('PENDING_PICKUP,PARTIAL_PICKUP');
   const [searchInput, setSearchInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -56,8 +61,15 @@ export default function PickupTicketsQueueScreen() {
 
   useEffect(() => {
     const raw = typeof params.status === 'string' ? params.status.toUpperCase() : '';
-    if (raw === 'PENDING_PICKUP' || raw === 'COMPLETED' || raw === 'ALL') {
+    if (
+      raw === 'PENDING_PICKUP,PARTIAL_PICKUP' ||
+      raw === 'PARTIAL_PICKUP' ||
+      raw === 'COMPLETED' ||
+      raw === 'ALL'
+    ) {
       setStatusFilter(raw);
+    } else if (raw === 'PENDING_PICKUP') {
+      setStatusFilter('PENDING_PICKUP,PARTIAL_PICKUP');
     }
   }, [params.status]);
 
@@ -119,27 +131,42 @@ export default function PickupTicketsQueueScreen() {
 
   const renderTicketCard = ({ item }: { item: WarehousePickupTicket }) => {
     const isPending = item.status === 'PENDING_PICKUP';
+    const isPartial = item.status === 'PARTIAL_PICKUP';
+    const isActionable = isPending || isPartial;
     const isCompleted = item.status === 'COMPLETED';
-    const statusColor = isPending
-      ? colors.warning
-      : isCompleted
-        ? colors.success
-        : colors.textMuted;
-    const statusBg = isPending
-      ? colors.warningSoft
-      : isCompleted
-        ? colors.successSoft
-        : colors.surfaceAlt;
-    const statusBorder = isPending
-      ? colors.warningBorder
-      : isCompleted
-        ? colors.successBorder
-        : colors.border;
-    const statusLabel = isPending
-      ? 'MENUNGGU AMBIL'
-      : isCompleted
-        ? 'SELESAI MUAT'
-        : 'DIBATALKAN';
+    const isConverted = Boolean(item.converted_reservation_code);
+    const tripCount = item.trip_count ?? (Array.isArray(item.handovers) ? item.handovers.length : 0);
+
+    const statusColor = isPartial
+      ? colors.info
+      : isPending
+        ? colors.warning
+        : isCompleted
+          ? colors.success
+          : colors.textMuted;
+    const statusBg = isPartial
+      ? colors.infoSoft
+      : isPending
+        ? colors.warningSoft
+        : isCompleted
+          ? colors.successSoft
+          : colors.surfaceAlt;
+    const statusBorder = isPartial
+      ? colors.infoBorder
+      : isPending
+        ? colors.warningBorder
+        : isCompleted
+          ? colors.successBorder
+          : colors.border;
+    const statusLabel = isPartial
+      ? `SEBAGIAN${tripCount > 0 ? ` • TRIP ${tripCount}` : ''}`
+      : isPending
+        ? 'MENUNGGU AMBIL'
+        : isCompleted
+          ? isConverted
+            ? 'DIKONVERSI TTP'
+            : 'SELESAI MUAT'
+          : 'DIBATALKAN';
 
     const previewItems = (item.items || []).slice(0, 2);
     const remainingItemsCount = Math.max(0, (item.items || []).length - previewItems.length);
@@ -154,7 +181,11 @@ export default function PickupTicketsQueueScreen() {
           styles.card,
           {
             backgroundColor: colors.surface,
-            borderColor: isPending ? colors.warningBorder : colors.border,
+            borderColor: isPartial
+              ? colors.infoBorder
+              : isPending
+                ? colors.warningBorder
+                : colors.border,
             borderWidth: colors.borderWidth,
             opacity: pressed ? 0.88 : 1,
           },
@@ -180,14 +211,34 @@ export default function PickupTicketsQueueScreen() {
 
         {previewItems.length > 0 ? (
           <View style={[styles.itemsPreviewBox, { backgroundColor: colors.surfaceAlt }]}>
-            {previewItems.map((it, idx) => (
-              <Text key={`${it.order_item_id}-${idx}`} style={[styles.itemPreviewLine, { color: colors.text }]} numberOfLines={1}>
-                • {it.product_name || 'Produk'} ({it.variant_name || '-'}) —{' '}
-                <Text style={{ fontWeight: '800' }}>
-                  {formatQty(it.qty_unit)} {it.unit_name}
+            {previewItems.map((it, idx) => {
+              const totalQty = parseDecimal(it.qty_unit, 0);
+              const pickedQty = parseDecimal(it.qty_picked ?? 0, 0);
+              const remainingQty =
+                it.qty_remaining !== undefined && it.qty_remaining !== null
+                  ? parseDecimal(it.qty_remaining, 0)
+                  : Math.max(0, totalQty - pickedQty);
+              const showProgress = isPartial || (pickedQty > 0 && remainingQty > 0);
+              return (
+                <Text
+                  key={`${it.order_item_id}-${idx}`}
+                  style={[styles.itemPreviewLine, { color: colors.text }]}
+                  numberOfLines={1}
+                >
+                  • {it.product_name || 'Produk'} ({it.variant_name || '-'}) —{' '}
+                  {showProgress ? (
+                    <Text style={{ fontWeight: '800', color: colors.info }}>
+                      {formatQty(pickedQty)}/{formatQty(totalQty)} {it.unit_name} (sisa{' '}
+                      {formatQty(remainingQty)})
+                    </Text>
+                  ) : (
+                    <Text style={{ fontWeight: '800' }}>
+                      {formatQty(totalQty)} {it.unit_name}
+                    </Text>
+                  )}
                 </Text>
-              </Text>
-            ))}
+              );
+            })}
             {remainingItemsCount > 0 ? (
               <Text style={[styles.moreItemsText, { color: colors.textMuted }]}>
                 +{remainingItemsCount} item lainnya...
@@ -200,11 +251,13 @@ export default function PickupTicketsQueueScreen() {
           <Text style={[styles.timeText, { color: colors.textMuted }]}>
             {isCompleted && item.picked_up_at
               ? `Dimuat: ${new Date(item.picked_up_at).toLocaleString('id-ID')}`
-              : `Terbit: ${new Date(item.created_at).toLocaleString('id-ID')}`}
+              : isPartial && tripCount > 0
+                ? `${tripCount} trip selesai • Lanjut muat sisa`
+                : `Terbit: ${new Date(item.created_at).toLocaleString('id-ID')}`}
           </Text>
           <View style={styles.openHint}>
             <Text style={[styles.openHintText, { color: colors.primary }]}>
-              {isPending ? 'Proses Muat' : 'Lihat Detail'}
+              {isPartial ? 'Lanjut Muat' : isActionable ? 'Proses Muat' : 'Lihat Detail'}
             </Text>
             <Ionicons name="chevron-forward" size={16} color={colors.primary} />
           </View>
@@ -311,8 +364,16 @@ export default function PickupTicketsQueueScreen() {
         >
           {FILTER_TABS.map((tab) => {
             const active = statusFilter === tab.key;
-            const activeBg = tab.key === 'PENDING_PICKUP' ? colors.warning : colors.primary;
-            const activeText = tab.key === 'PENDING_PICKUP' ? '#ffffff' : colors.primaryText;
+            const activeBg =
+              tab.key === 'PENDING_PICKUP,PARTIAL_PICKUP'
+                ? colors.warning
+                : tab.key === 'PARTIAL_PICKUP'
+                  ? colors.info
+                  : colors.primary;
+            const activeText =
+              tab.key === 'PENDING_PICKUP,PARTIAL_PICKUP' || tab.key === 'PARTIAL_PICKUP'
+                ? '#ffffff'
+                : colors.primaryText;
             return (
               <Pressable
                 key={tab.key}
@@ -386,9 +447,11 @@ export default function PickupTicketsQueueScreen() {
                 Tidak Ada Tiket Ambil Kasir
               </Text>
               <Text style={[styles.emptyDesc, { color: colors.textMuted }]}>
-                {statusFilter === 'PENDING_PICKUP'
+                {statusFilter === 'PENDING_PICKUP,PARTIAL_PICKUP'
                   ? `Belum ada struk kasir (PKP-...) yang menunggu diambil di ${activeSite ? activeSite.name : 'gudang ini'}.`
-                  : 'Belum ada riwayat tiket pada filter ini.'}
+                  : statusFilter === 'PARTIAL_PICKUP'
+                    ? 'Belum ada tiket yang sedang diambil sebagian.'
+                    : 'Belum ada riwayat tiket pada filter ini.'}
               </Text>
               <FieldButton
                 label="Scan QR Struk PKP-..."

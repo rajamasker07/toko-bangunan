@@ -908,7 +908,10 @@ export const App: React.FC = () => {
           activeReceiptCount={goodsReceiptSummary?.active_count || 0}
           pendingOpnameApprovalCount={opnameSummary?.pending_approval_count || 0}
           inTransitTransferCount={inTransitTransferCount}
-          pendingPickupTicketCount={pickupTicketSummary?.pending_pickup_count || 0}
+          pendingPickupTicketCount={
+            (pickupTicketSummary?.pending_pickup_count || 0) +
+            (pickupTicketSummary?.partial_pickup_count || 0)
+          }
           pendingReservationCouponCount={couponSummary?.pending_pickup_count || 0}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
@@ -1475,7 +1478,9 @@ export const App: React.FC = () => {
           activeReceiptCount: goodsReceiptSummary?.active_count || 0,
           pendingOpnameApprovalCount: opnameSummary?.pending_approval_count || 0,
           inTransitTransferCount,
-          pendingPickupTicketCount: pickupTicketSummary?.pending_pickup_count || 0,
+          pendingPickupTicketCount:
+            (pickupTicketSummary?.pending_pickup_count || 0) +
+            (pickupTicketSummary?.partial_pickup_count || 0),
           pendingReservationCouponCount: couponSummary?.pending_pickup_count || 0,
         }}
       />

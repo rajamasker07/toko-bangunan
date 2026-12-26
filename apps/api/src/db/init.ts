@@ -1872,13 +1872,16 @@ export async function initializeDatabase() {
         order_id UUID NOT NULL REFERENCES service_orders(id) ON DELETE RESTRICT,
         site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
         status VARCHAR(25) NOT NULL DEFAULT 'PENDING_PICKUP'
-          CHECK (status IN ('PENDING_PICKUP', 'COMPLETED', 'CANCELLED')),
+          CONSTRAINT chk_warehouse_pickup_tickets_status
+          CHECK (status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP', 'COMPLETED', 'CANCELLED')),
         items JSONB NOT NULL DEFAULT '[]'::jsonb,
         notes TEXT,
         receiver_name VARCHAR(150),
         photo_url TEXT,
         picked_up_at TIMESTAMPTZ,
         handed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        converted_reservation_id UUID REFERENCES stock_reservations(id) ON DELETE SET NULL,
+        converted_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
@@ -1886,12 +1889,102 @@ export async function initializeDatabase() {
         ADD COLUMN IF NOT EXISTS receiver_name VARCHAR(150);
       ALTER TABLE warehouse_pickup_tickets
         ADD COLUMN IF NOT EXISTS photo_url TEXT;
+    `);
+
+    // Migrasi idempoten Issue #53: kolom konversi EOD & status PARTIAL_PICKUP pada warehouse_pickup_tickets
+    if (!(await columnExists(client, 'warehouse_pickup_tickets', 'converted_reservation_id'))) {
+      await client.query(
+        'ALTER TABLE warehouse_pickup_tickets ADD COLUMN converted_reservation_id UUID REFERENCES stock_reservations(id) ON DELETE SET NULL;'
+      );
+    }
+    if (!(await columnExists(client, 'warehouse_pickup_tickets', 'converted_at'))) {
+      await client.query(
+        'ALTER TABLE warehouse_pickup_tickets ADD COLUMN converted_at TIMESTAMPTZ;'
+      );
+    }
+
+    const legacyTicketStatusConstraints = await client.query(`
+      SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE nsp.nspname = current_schema()
+        AND rel.relname = 'warehouse_pickup_tickets'
+        AND con.contype = 'c'
+        AND pg_get_constraintdef(con.oid) ILIKE '%status%'
+        AND pg_get_constraintdef(con.oid) NOT ILIKE '%PARTIAL_PICKUP%'
+    `);
+    for (const row of legacyTicketStatusConstraints.rows as Array<{ conname: string }>) {
+      await client.query(
+        `ALTER TABLE warehouse_pickup_tickets DROP CONSTRAINT IF EXISTS "${row.conname}"`
+      );
+    }
+
+    const hasPartialPickupConstraint = await client.query(`
+      SELECT 1
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE nsp.nspname = current_schema()
+        AND rel.relname = 'warehouse_pickup_tickets'
+        AND con.contype = 'c'
+        AND pg_get_constraintdef(con.oid) ILIKE '%PARTIAL_PICKUP%'
+      LIMIT 1
+    `);
+    if ((hasPartialPickupConstraint.rowCount ?? 0) === 0) {
+      await client.query(`
+        ALTER TABLE warehouse_pickup_tickets
+        ADD CONSTRAINT chk_warehouse_pickup_tickets_status
+        CHECK (status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP', 'COMPLETED', 'CANCELLED'))
+      `);
+    }
+
+    await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouse_pickup_tickets_code_upper
         ON warehouse_pickup_tickets (UPPER(BTRIM(ticket_code)));
       CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_order
         ON warehouse_pickup_tickets(order_id);
       CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_site_status
         ON warehouse_pickup_tickets(site_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_active_eod
+        ON warehouse_pickup_tickets(status, created_at ASC)
+        WHERE status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP');
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_tickets_converted_res
+        ON warehouse_pickup_tickets(converted_reservation_id)
+        WHERE converted_reservation_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS warehouse_pickup_handovers (
+        id UUID PRIMARY KEY,
+        ticket_id UUID NOT NULL REFERENCES warehouse_pickup_tickets(id) ON DELETE CASCADE,
+        trip_number INT NOT NULL CHECK (trip_number >= 1),
+        receiver_name VARCHAR(150),
+        photo_url TEXT,
+        notes TEXT,
+        handed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        handed_by_name VARCHAR(100),
+        handed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_warehouse_pickup_handovers_ticket_trip UNIQUE (ticket_id, trip_number)
+      );
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_handovers_handed_at
+        ON warehouse_pickup_handovers(handed_at DESC);
+
+      CREATE TABLE IF NOT EXISTS warehouse_pickup_handover_items (
+        id UUID PRIMARY KEY,
+        handover_id UUID NOT NULL REFERENCES warehouse_pickup_handovers(id) ON DELETE CASCADE,
+        order_item_id UUID NOT NULL REFERENCES service_order_items(id) ON DELETE CASCADE,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+        unit_name VARCHAR(50) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL DEFAULT 1,
+        qty_unit NUMERIC(18, 6) NOT NULL CHECK (qty_unit > 0),
+        qty_base NUMERIC(12, 2) NOT NULL CHECK (qty_base > 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_warehouse_pickup_handover_items_order_item UNIQUE (handover_id, order_item_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_handover_items_order_item
+        ON warehouse_pickup_handover_items(order_item_id);
+      CREATE INDEX IF NOT EXISTS idx_warehouse_pickup_handover_items_variant
+        ON warehouse_pickup_handover_items(variant_id);
     `);
 
     // 8r. Kupon Pengambilan Titipan Gudang (KPT-YYYYMMDD-XXXX) (Issue #42)

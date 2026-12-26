@@ -760,6 +760,11 @@ router.get(
 );
 router.get('/pickup-tickets/by-code/:code', requirePermission('orders:read'), ServiceOrderController.getPickupTicketByCode);
 router.post(
+  '/pickup-tickets/:id/handover',
+  requireAnyPermission('reservations:pickup', 'stock:adjust', 'orders:confirm'),
+  ServiceOrderController.handoverPickupTicket
+);
+router.post(
   '/pickup-tickets/:id/complete',
   requireAnyPermission('reservations:pickup', 'stock:adjust', 'orders:confirm'),
   ServiceOrderController.completePickupTicket

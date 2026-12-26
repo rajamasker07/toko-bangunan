@@ -1727,6 +1727,7 @@ export const api = {
       limit: Number(payload?.limit || 20),
       summary: payload?.summary || {
         pending_pickup_count: 0,
+        partial_pickup_count: 0,
         completed_today_count: 0,
         completed_count: 0,
         cancelled_count: 0,

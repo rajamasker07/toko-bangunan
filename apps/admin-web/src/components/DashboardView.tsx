@@ -459,7 +459,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const siteTaskCountMap = useMemo(() => {
     const map = new Map<string, number>();
     for (const row of pickupTicketSummary?.by_site || []) {
-      map.set(row.site_id, (map.get(row.site_id) || 0) + (row.pending_pickup_count || 0));
+      map.set(
+        row.site_id,
+        (map.get(row.site_id) || 0) +
+          (row.pending_pickup_count || 0) +
+          (row.partial_pickup_count || 0)
+      );
     }
     for (const row of couponSummary?.by_site || []) {
       map.set(row.site_id, (map.get(row.site_id) || 0) + (row.pending_pickup_count || 0));
@@ -640,10 +645,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Site-aware counts for Pickup Tickets & KPT Coupons
   const sitePickupPendingCount = useMemo(() => {
     if (!pickupTicketSummary) return 0;
-    if (!selectedSiteId) return pickupTicketSummary.pending_pickup_count || 0;
+    if (!selectedSiteId) {
+      return (
+        (pickupTicketSummary.pending_pickup_count || 0) +
+        (pickupTicketSummary.partial_pickup_count || 0)
+      );
+    }
+    const siteSummary = pickupTicketSummary.by_site.find((s) => s.site_id === selectedSiteId);
     return (
-      pickupTicketSummary.by_site.find((s) => s.site_id === selectedSiteId)
-        ?.pending_pickup_count || 0
+      (siteSummary?.pending_pickup_count || 0) +
+      (siteSummary?.partial_pickup_count || 0)
     );
   }, [pickupTicketSummary, selectedSiteId]);
 
@@ -825,7 +836,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         if (activeTriageId === 'pickup' && canReadOrders) {
           const res = await api
             .getPickupTickets({
-              status: 'PENDING_PICKUP',
+              status: 'PENDING_PICKUP,PARTIAL_PICKUP',
               siteId: selectedSiteId || undefined,
               limit: 4,
             })
@@ -835,7 +846,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             code: t.ticket_code,
             siteLabel: t.site_name || t.site_code || 'Gudang',
             title: t.customer_name || t.queue_code || 'Pelanggan Kasir',
-            meta: `${t.items?.length || 0} item • ${formatDate(t.created_at)}`,
+            meta: `${t.items?.length || 0} item${
+              t.status === 'PARTIAL_PICKUP' ? ` • Diambil sebagian (Trip ${t.trip_count || t.handovers?.length || 1})` : ''
+            } • ${formatDate(t.created_at)}`,
             ctaLabel: 'Pantau PKP',
             onClick: () => onNavigateToPickupTickets?.(t.site_id),
           }));
