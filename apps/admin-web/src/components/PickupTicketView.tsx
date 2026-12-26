@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   Clock,
   Eye,
+  History,
   Image as ImageIcon,
   Loader2,
   MapPin,
@@ -26,10 +28,56 @@ import { Pagination } from './common/Pagination';
 import type {
   StorageSite,
   WarehousePickupTicket,
+  WarehousePickupTicketItem,
   WarehousePickupTicketSiteSummary,
   WarehousePickupTicketStatus,
   WarehousePickupTicketSummary,
 } from '../types';
+
+type PickupTicketStatusFilter =
+  | 'ALL'
+  | 'PENDING_PICKUP,PARTIAL_PICKUP'
+  | WarehousePickupTicketStatus;
+
+function getItemProgress(item: WarehousePickupTicketItem, ticketStatus: WarehousePickupTicketStatus) {
+  const total = Number(item.qty_unit || 0);
+  const hasExplicit =
+    typeof item.qty_picked === 'number' || typeof item.qty_remaining === 'number';
+  const picked = hasExplicit
+    ? Math.max(0, Number(item.qty_picked ?? total - Number(item.qty_remaining ?? 0)))
+    : ticketStatus === 'COMPLETED'
+      ? total
+      : 0;
+  const remaining = hasExplicit
+    ? Math.max(0, Number(item.qty_remaining ?? total - picked))
+    : Math.max(0, total - picked);
+  const pct = total > 0 ? Math.min(100, Math.round((picked / total) * 100)) : 0;
+  return { total, picked, remaining, pct };
+}
+
+function getTicketProgress(ticket: WarehousePickupTicket) {
+  const items = ticket.items || [];
+  let totalUnit = 0;
+  let pickedUnit = 0;
+  let remainingUnit = 0;
+  let completedItems = 0;
+  for (const it of items) {
+    const p = getItemProgress(it, ticket.status);
+    totalUnit += p.total;
+    pickedUnit += p.picked;
+    remainingUnit += p.remaining;
+    if (p.remaining <= 0 && p.total > 0) completedItems += 1;
+  }
+  const pct = totalUnit > 0 ? Math.min(100, Math.round((pickedUnit / totalUnit) * 100)) : 0;
+  return {
+    totalItems: items.length,
+    completedItems,
+    totalUnit,
+    pickedUnit,
+    remainingUnit,
+    pct,
+  };
+}
 
 interface PickupTicketViewProps {
   sites: StorageSite[];
@@ -99,6 +147,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
   const [tickets, setTickets] = useState<WarehousePickupTicket[]>([]);
   const [summary, setSummary] = useState<WarehousePickupTicketSummary>({
     pending_pickup_count: 0,
+    partial_pickup_count: 0,
     completed_today_count: 0,
     completed_count: 0,
     cancelled_count: 0,
@@ -108,7 +157,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
   const [loading, setLoading] = useState(true);
 
   // Filters
-  const [statusFilter, setStatusFilter] = useState<'ALL' | WarehousePickupTicketStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<PickupTicketStatusFilter>('ALL');
   const [siteFilter, setSiteFilter] = useState<string>(initialSiteId || '');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -124,7 +173,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
   useEffect(() => {
     if (initialSiteId) {
       setSiteFilter(initialSiteId);
-      setStatusFilter('PENDING_PICKUP');
+      setStatusFilter('PENDING_PICKUP,PARTIAL_PICKUP');
       setPage(1);
       onClearInitialSiteId?.();
     }
@@ -180,14 +229,15 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
           site_code: wh.code,
           site_name: wh.name,
           pending_pickup_count: 0,
+          partial_pickup_count: 0,
           completed_today_count: 0,
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => {
-      if (b.pending_pickup_count !== a.pending_pickup_count) {
-        return b.pending_pickup_count - a.pending_pickup_count;
-      }
+      const aActive = a.pending_pickup_count + (a.partial_pickup_count || 0);
+      const bActive = b.pending_pickup_count + (b.partial_pickup_count || 0);
+      if (bActive !== aActive) return bActive - aActive;
       return a.site_name.localeCompare(b.site_name);
     });
   }, [summary.by_site, sites]);
@@ -199,11 +249,18 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
   };
 
   const handleEmergencyComplete = async () => {
-    if (!selectedTicket || selectedTicket.status !== 'PENDING_PICKUP' || !isEmergencyAdminOrOwner) {
+    if (
+      !selectedTicket ||
+      (selectedTicket.status !== 'PENDING_PICKUP' && selectedTicket.status !== 'PARTIAL_PICKUP') ||
+      !isEmergencyAdminOrOwner
+    ) {
       return;
     }
+    const isPartial = selectedTicket.status === 'PARTIAL_PICKUP';
     const confirmed = window.confirm(
-      `Konfirmasi darurat selesai muat untuk tiket ${selectedTicket.ticket_code}?\nStok fisik di ${selectedTicket.site_name || 'Gudang'} akan langsung dipotong dan status menjadi COMPLETED.`
+      isPartial
+        ? `Konfirmasi darurat selesaikan SISA muatan untuk tiket ${selectedTicket.ticket_code}?\nStok fisik sisa di ${selectedTicket.site_name || 'Gudang'} akan langsung dipotong dan status menjadi COMPLETED.`
+        : `Konfirmasi darurat selesai muat untuk tiket ${selectedTicket.ticket_code}?\nStok fisik di ${selectedTicket.site_name || 'Gudang'} akan langsung dipotong dan status menjadi COMPLETED.`
     );
     if (!confirmed) return;
 
@@ -229,8 +286,13 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
     }
   };
 
+  const partialPickupCount = summary.partial_pickup_count || 0;
+  const activePickupCount = summary.pending_pickup_count + partialPickupCount;
   const totalAllTickets =
-    summary.pending_pickup_count + summary.completed_count + summary.cancelled_count;
+    summary.pending_pickup_count +
+    partialPickupCount +
+    summary.completed_count +
+    summary.cancelled_count;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -244,7 +306,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
             Pantauan Struk Ambil Gudang (PKP)
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Pantau struk yang sudah dikonfirmasi Kasir namun belum diambil di Gudang (PENDING_PICKUP) serta riwayat selesai muat (COMPLETED).
+            Pantau struk yang menunggu diambil (PENDING_PICKUP), diambil bertahap (PARTIAL_PICKUP), dan riwayat selesai muat (COMPLETED) beserta progres per trip.
           </p>
         </div>
 
@@ -260,7 +322,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
         <button
           type="button"
           onClick={() => {
@@ -281,7 +343,31 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
             {summary.pending_pickup_count}
           </p>
           <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80 mt-0.5">
-            Tiket PKP menggantung di Gudang
+            Belum ada trip muat di Gudang
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('PARTIAL_PICKUP');
+            setPage(1);
+          }}
+          className={`text-left p-4 rounded-2xl border transition-all ${
+            statusFilter === 'PARTIAL_PICKUP'
+              ? 'bg-sky-100/80 dark:bg-sky-950/50 border-sky-400 dark:border-sky-600 ring-2 ring-sky-500/20'
+              : 'bg-sky-50/70 dark:bg-sky-950/20 border-sky-200/80 dark:border-sky-900/50 hover:border-sky-300'
+          }`}
+        >
+          <div className="flex items-center justify-between text-sky-700 dark:text-sky-400">
+            <span className="text-xs font-bold uppercase tracking-wider">Diambil Sebagian</span>
+            <Package className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-sky-900 dark:text-sky-200 mt-1 tabular-nums">
+            {partialPickupCount}
+          </p>
+          <p className="text-[11px] text-sky-700/80 dark:text-sky-400/80 mt-0.5">
+            Ada sisa barang menunggu trip berikutnya
           </p>
         </button>
 
@@ -382,7 +468,9 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {warehouseBadges.map((wh) => {
               const isSelected = siteFilter === wh.site_id;
-              const hasPending = wh.pending_pickup_count > 0;
+              const whPartial = wh.partial_pickup_count || 0;
+              const whActive = wh.pending_pickup_count + whPartial;
+              const hasPending = whActive > 0;
               return (
                 <button
                   key={wh.site_id}
@@ -406,8 +494,16 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                         {wh.site_name}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
                       <span className="font-mono">{wh.site_code}</span>
+                      {whPartial > 0 && (
+                        <>
+                          <span>•</span>
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                            {whPartial} parsial
+                          </span>
+                        </>
+                      )}
                       <span>•</span>
                       <span>{wh.completed_today_count} selesai hari ini</span>
                     </div>
@@ -418,9 +514,9 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                         ? 'bg-rose-600 text-white shadow-sm'
                         : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                     }`}
-                    title={`${wh.pending_pickup_count} tiket PENDING_PICKUP di ${wh.site_name}`}
+                    title={`${wh.pending_pickup_count} belum diambil, ${whPartial} diambil sebagian di ${wh.site_name}`}
                   >
-                    {wh.pending_pickup_count}
+                    {whActive}
                   </span>
                 </button>
               );
@@ -435,12 +531,17 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
           {(
             [
               { value: 'ALL', label: 'Semua Status' },
+              {
+                value: 'PENDING_PICKUP,PARTIAL_PICKUP',
+                label: `Aktif (${activePickupCount})`,
+              },
               { value: 'PENDING_PICKUP', label: `Belum Diambil (${summary.pending_pickup_count})` },
+              { value: 'PARTIAL_PICKUP', label: `Diambil Sebagian (${partialPickupCount})` },
               { value: 'COMPLETED', label: `Selesai (${summary.completed_count})` },
               ...(summary.cancelled_count > 0
                 ? [{ value: 'CANCELLED', label: `Dibatalkan (${summary.cancelled_count})` }]
                 : []),
-            ] as Array<{ value: 'ALL' | WarehousePickupTicketStatus; label: string }>
+            ] as Array<{ value: PickupTicketStatusFilter; label: string }>
           ).map((tab) => (
             <button
               key={tab.value}
@@ -473,7 +574,7 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
             <option value="">Semua Gudang</option>
             {warehouseBadges.map((wh) => (
               <option key={wh.site_id} value={wh.site_id}>
-                {wh.site_name} ({wh.pending_pickup_count} pending)
+                {wh.site_name} ({wh.pending_pickup_count + (wh.partial_pickup_count || 0)} aktif)
               </option>
             ))}
           </select>
@@ -543,6 +644,10 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                   const StatusIcon = meta.Icon;
                   const itemCount = ticket.items?.length || 0;
                   const previewItems = (ticket.items || []).slice(0, 2);
+                  const progress = getTicketProgress(ticket);
+                  const tripCount = ticket.trip_count ?? ticket.handovers?.length ?? 0;
+                  const isPartial = ticket.status === 'PARTIAL_PICKUP';
+                  const isActive = ticket.status === 'PENDING_PICKUP' || isPartial;
 
                   return (
                     <tr
@@ -563,10 +668,22 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                         <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
                           Terbit: {formatDate(ticket.created_at)}
                         </div>
-                        {ticket.status === 'PENDING_PICKUP' && (
-                          <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                        {isActive && (
+                          <div
+                            className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              isPartial
+                                ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
                             <Clock className="w-3 h-3" />
                             <span>{formatPendingDuration(ticket.created_at)}</span>
+                          </div>
+                        )}
+                        {ticket.converted_reservation_code && (
+                          <div className="inline-flex items-center gap-1 mt-1 ml-1 px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                            <ArrowRightLeft className="w-3 h-3" />
+                            <span className="font-mono">{ticket.converted_reservation_code}</span>
                           </div>
                         )}
                       </td>
@@ -591,18 +708,55 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 align-top max-w-xs">
-                        <div className="font-bold text-slate-800 dark:text-slate-200">
-                          {itemCount} jenis barang
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            {itemCount} jenis barang
+                          </span>
+                          {(isPartial || (tripCount > 0 && progress.totalUnit > 0)) && (
+                            <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                              {progress.pct}% diambil
+                            </span>
+                          )}
                         </div>
+                        {(isPartial || (tripCount > 0 && progress.totalUnit > 0)) && (
+                          <div className="mt-1 space-y-0.5">
+                            <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  progress.pct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'
+                                }`}
+                                style={{ width: `${progress.pct}%` }}
+                              />
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {progress.completedItems}/{progress.totalItems} item selesai
+                              {progress.remainingUnit > 0 && (
+                                <span className="text-sky-700 dark:text-sky-300 font-semibold">
+                                  {' '}
+                                  • Sisa {formatStock(progress.remainingUnit)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                         <ul className="mt-1 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          {previewItems.map((it, idx) => (
-                            <li key={`${it.order_item_id}-${idx}`} className="truncate">
-                              &bull; {it.product_name || 'Produk'} ({it.variant_name || 'Varian'}):{' '}
-                              <strong className="text-slate-700 dark:text-slate-200">
-                                {formatStock(it.qty_unit)} {it.unit_name}
-                              </strong>
-                            </li>
-                          ))}
+                          {previewItems.map((it, idx) => {
+                            const ip = getItemProgress(it, ticket.status);
+                            return (
+                              <li key={`${it.order_item_id}-${idx}`} className="truncate">
+                                &bull; {it.product_name || 'Produk'} ({it.variant_name || 'Varian'}):{' '}
+                                {isPartial || ip.picked > 0 ? (
+                                  <strong className="text-slate-700 dark:text-slate-200">
+                                    {formatStock(ip.picked)}/{formatStock(ip.total)} {it.unit_name}
+                                  </strong>
+                                ) : (
+                                  <strong className="text-slate-700 dark:text-slate-200">
+                                    {formatStock(it.qty_unit)} {it.unit_name}
+                                  </strong>
+                                )}
+                              </li>
+                            );
+                          })}
                           {itemCount > 2 && (
                             <li className="text-amber-600 dark:text-amber-400 font-semibold">
                               +{itemCount - 2} barang lainnya...
@@ -612,16 +766,24 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 align-top">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.badgeClass}`}
-                        >
-                          <StatusIcon className="w-3.5 h-3.5" />
-                          <span>{meta.label}</span>
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.badgeClass}`}
+                          >
+                            <StatusIcon className="w-3.5 h-3.5" />
+                            <span>{meta.label}</span>
+                          </span>
+                          {tripCount > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
+                              <History className="w-3 h-3" />
+                              <span>{tripCount} trip</span>
+                            </span>
+                          )}
+                        </div>
 
-                        {ticket.status === 'COMPLETED' && (
+                        {(ticket.status === 'COMPLETED' || isPartial) && (
                           <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            {ticket.picked_up_at && (
+                            {ticket.status === 'COMPLETED' && ticket.picked_up_at && (
                               <div>Selesai: {formatDate(ticket.picked_up_at)}</div>
                             )}
                             {ticket.handed_by_name && (
@@ -639,6 +801,11 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                                 <span>Ada foto muatan</span>
                               </div>
                             )}
+                          </div>
+                        )}
+                        {ticket.converted_reservation_code && (
+                          <div className="mt-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                            Konversi EOD ke Titipan
                           </div>
                         )}
                       </td>
@@ -732,6 +899,27 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
 
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* EOD Auto-Conversion Banner */}
+              {selectedTicket.converted_reservation_code && (
+                <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 flex items-start gap-2.5 text-xs">
+                  <ArrowRightLeft className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-extrabold text-indigo-900 dark:text-indigo-200">
+                      Sisa Barang Dikonversi Otomatis ke Titipan (RESERVATION)
+                    </div>
+                    <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                      Kode Titipan:{' '}
+                      <span className="font-mono font-bold">
+                        {selectedTicket.converted_reservation_code}
+                      </span>
+                      {selectedTicket.converted_at
+                        ? ` • Waktu konversi: ${formatDate(selectedTicket.converted_at)}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Metadata Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 space-y-1">
@@ -766,6 +954,30 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                       <div className="text-slate-600 dark:text-slate-300">
                         Pengambil: {selectedTicket.receiver_name || '-'}
                       </div>
+                      {(selectedTicket.trip_count ?? selectedTicket.handovers?.length ?? 0) > 0 && (
+                        <div className="text-slate-500 dark:text-slate-400">
+                          Total Trip: {selectedTicket.trip_count ?? selectedTicket.handovers?.length}
+                        </div>
+                      )}
+                    </>
+                  ) : selectedTicket.status === 'PARTIAL_PICKUP' ? (
+                    <>
+                      <div className="font-bold text-sky-700 dark:text-sky-300">
+                        Diambil Sebagian ({selectedTicket.trip_count ?? selectedTicket.handovers?.length ?? 1} trip)
+                      </div>
+                      {selectedTicket.handed_by_name && (
+                        <div className="text-slate-600 dark:text-slate-300">
+                          Staf Terakhir: {selectedTicket.handed_by_name}
+                        </div>
+                      )}
+                      {selectedTicket.receiver_name && (
+                        <div className="text-slate-600 dark:text-slate-300">
+                          Pengambil Terakhir: {selectedTicket.receiver_name}
+                        </div>
+                      )}
+                      <div className="text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
+                        {formatPendingDuration(selectedTicket.created_at)} — sisa menunggu diambil.
+                      </div>
                     </>
                   ) : (
                     <div className="text-amber-700 dark:text-amber-300 font-semibold">
@@ -792,42 +1004,180 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
                     <thead className="bg-slate-50 dark:bg-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400">
                       <tr>
                         <th className="py-2.5 px-3">Produk / Varian</th>
-                        <th className="py-2.5 px-3 text-right">Qty Ambil</th>
+                        <th className="py-2.5 px-3 text-right">Qty Total</th>
+                        <th className="py-2.5 px-3 w-40">Progres Ambil</th>
                         <th className="py-2.5 px-3 text-right">Qty Dasar</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {(selectedTicket.items || []).map((item, idx) => (
-                        <tr key={`${item.order_item_id}-${idx}`}>
-                          <td className="py-2.5 px-3">
-                            <div className="font-bold text-slate-900 dark:text-white">
-                              {item.product_name || 'Produk'}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {item.variant_name || 'Varian'}
-                              {item.sku ? ` • SKU: ${item.sku}` : ''}
-                            </div>
-                            {item.notes && (
-                              <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
-                                Catatan: {item.notes}
+                      {(selectedTicket.items || []).map((item, idx) => {
+                        const ip = getItemProgress(item, selectedTicket.status);
+                        return (
+                          <tr key={`${item.order_item_id}-${idx}`}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-slate-900 dark:text-white">
+                                {item.product_name || 'Produk'}
                               </div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatStock(item.qty_unit)} {item.unit_name}
-                          </td>
-                          <td className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {formatStock(item.qty_base)} {item.base_unit || item.unit_name}
-                          </td>
-                        </tr>
-                      ))}
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {item.variant_name || 'Varian'}
+                                {item.sku ? ` • SKU: ${item.sku}` : ''}
+                              </div>
+                              {item.notes && (
+                                <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                                  Catatan: {item.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
+                              {formatStock(item.qty_unit)} {item.unit_name}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-bold tabular-nums">
+                                <span
+                                  className={
+                                    ip.pct >= 100
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : ip.picked > 0
+                                        ? 'text-sky-700 dark:text-sky-300'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                  }
+                                >
+                                  {formatStock(ip.picked)}/{formatStock(ip.total)}
+                                </span>
+                                {ip.remaining > 0 ? (
+                                  <span className="text-amber-700 dark:text-amber-300">
+                                    Sisa {formatStock(ip.remaining)}
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    Lunas
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    ip.pct >= 100
+                                      ? 'bg-emerald-500'
+                                      : ip.picked > 0
+                                        ? 'bg-sky-500'
+                                        : 'bg-slate-300 dark:bg-slate-600'
+                                  }`}
+                                  style={{ width: `${ip.pct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                              {formatStock(item.qty_base)} {item.base_unit || item.unit_name}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
 
-              {/* Photo Proof (if uploaded by gudang-mobile) */}
-              {selectedTicket.photo_url && (
+              {/* Handover Trip History */}
+              {(selectedTicket.handovers?.length || 0) > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>
+                      Riwayat Trip Pengambilan ({selectedTicket.handovers?.length || 0} trip)
+                    </span>
+                  </h3>
+                  <div className="space-y-2.5">
+                    {(selectedTicket.handovers || []).map((handover) => (
+                      <div
+                        key={handover.id}
+                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 text-[10px] font-extrabold">
+                                Trip #{handover.trip_number}
+                              </span>
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {formatDate(handover.handed_at || handover.created_at)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
+                              <span>Staf: {handover.handed_by_name || '-'}</span>
+                              <span>•</span>
+                              <span>Pengambil: {handover.receiver_name || '-'}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {handover.notes && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                            <span className="font-bold">Catatan: </span>
+                            {handover.notes}
+                          </div>
+                        )}
+
+                        {(handover.items?.length || 0) > 0 && (
+                          <div className="border border-slate-200/80 dark:border-slate-700/80 rounded-lg overflow-hidden bg-white dark:bg-slate-900">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="bg-slate-100/70 dark:bg-slate-800/70 text-[10px] text-slate-500 dark:text-slate-400">
+                                <tr>
+                                  <th className="py-1.5 px-2.5">Barang</th>
+                                  <th className="py-1.5 px-2.5 text-right">Diserahkan</th>
+                                  <th className="py-1.5 px-2.5 text-right">Sisa Setelah Trip</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                {handover.items.map((hi) => (
+                                  <tr key={hi.id}>
+                                    <td className="py-1.5 px-2.5 text-slate-800 dark:text-slate-200">
+                                      <span className="font-semibold">
+                                        {hi.product_name || 'Produk'}
+                                      </span>
+                                      {hi.variant_name ? ` (${hi.variant_name})` : ''}
+                                    </td>
+                                    <td className="py-1.5 px-2.5 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap tabular-nums">
+                                      {formatStock(hi.qty_unit)} {hi.unit_name}
+                                    </td>
+                                    <td className="py-1.5 px-2.5 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                                      {typeof hi.qty_remaining_after === 'number'
+                                        ? `${formatStock(hi.qty_remaining_after)} ${hi.unit_name}`
+                                        : '-'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {handover.photo_url && (
+                          <a
+                            href={handover.photo_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-2 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 hover:border-sky-400 transition-colors"
+                          >
+                            <img
+                              src={handover.photo_url}
+                              alt={`Foto Trip #${handover.trip_number} ${selectedTicket.ticket_code}`}
+                              className="w-16 h-16 object-cover rounded-md"
+                            />
+                            <span className="pr-2 text-[11px] font-semibold text-sky-600 dark:text-sky-400 flex items-center gap-1">
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              Lihat foto Trip #{handover.trip_number}
+                            </span>
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Photo Proof (if uploaded by gudang-mobile and not shown in handover) */}
+              {selectedTicket.photo_url && (selectedTicket.handovers?.length || 0) === 0 && (
                 <div className="space-y-2">
                   <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                     Foto Bukti Muatan
@@ -848,19 +1198,26 @@ export const PickupTicketView: React.FC<PickupTicketViewProps> = ({
               )}
 
               {/* Emergency Completion Panel (Owner / Admin Only) */}
-              {selectedTicket.status === 'PENDING_PICKUP' && isEmergencyAdminOrOwner && (
-                <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 space-y-3">
-                  <div className="flex items-start gap-2.5">
-                    <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div>
-                      <h4 className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
-                        Konfirmasi Selesai Muat Darurat (Khusus Owner / Admin)
-                      </h4>
-                      <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                        Gunakan hanya jika barang sudah benar-benar keluar dari Gudang namun HP Gudang terkendala. Stok fisik Gudang akan langsung dipotong (<span className="font-mono">SALE_DEDUCT</span>).
-                      </p>
+              {(selectedTicket.status === 'PENDING_PICKUP' ||
+                selectedTicket.status === 'PARTIAL_PICKUP') &&
+                isEmergencyAdminOrOwner && (
+                  <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 space-y-3">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
+                          {selectedTicket.status === 'PARTIAL_PICKUP'
+                            ? 'Konfirmasi Selesai Sisa Muatan Darurat (Khusus Owner / Admin)'
+                            : 'Konfirmasi Selesai Muat Darurat (Khusus Owner / Admin)'}
+                        </h4>
+                        <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                          {selectedTicket.status === 'PARTIAL_PICKUP'
+                            ? 'Gunakan hanya jika seluruh sisa barang sudah keluar dari Gudang namun HP Gudang terkendala. Stok fisik sisa akan langsung dipotong '
+                            : 'Gunakan hanya jika barang sudah benar-benar keluar dari Gudang namun HP Gudang terkendala. Stok fisik Gudang akan langsung dipotong '}
+                          (<span className="font-mono">SALE_DEDUCT</span>).
+                        </p>
+                      </div>
                     </div>
-                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>

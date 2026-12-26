@@ -16,7 +16,7 @@ _Loose thoughts, not yet committed to._
 - [x] **#54 `feat(shared)` (`packages/shared/src/types/index.ts`, `testShared.ts`, `admin-web`, `gudang-mobile`)**: tambah `'PARTIAL_PICKUP'` ke `WAREHOUSE_PICKUP_TICKET_STATUSES`, kontrak DTO handover per trip & field progres item (`qty_picked`/`qty_remaining`), re-export konsumen, dan entri `PARTIAL_PICKUP` minimal di `STATUS_META` `PickupTicketView.tsx`.
 - [x] **#55 `feat(api)` (`serviceOrderService.ts`, `serviceOrderController.ts`, `routes/api.ts`, `serviceOrderScheduler.ts`, `reservationService.ts`)**: endpoint `POST /pickup-tickets/:id/handover` (potong stok fisik per trip, validasi `qty`, idempotensi, log handover), delegasi `/complete` 1 aksi, filter multi-status & `partial_pickup_count`, serta job auto-convert EOD ke `RESERVATION` (`TTP-...`).
 - [x] **#56 `feat(gudang-mobile)` (`types/index.ts`, `apiClient.ts`, `pickupReceiptPdf.ts`, `_layout.tsx`, `queue.tsx`, `pickups.tsx`, `app/p/[code].tsx`, `testMobileFoundation.ts`)**: UX pengambilan bertahap 1 QR, filter multi-status & badge aktif, tombol cepat `+1`/`-1`/input qty & **"Ambil Semua Sisa"**, riwayat trip handover, banner konversi EOD, dan struk update sisa PDF/WA per trip.
-- [ ] **#57 `feat(admin-web)`**: tampilkan badge `PARTIAL_PICKUP`, progres per item, riwayat handover per trip, dan info konversi EOD di `PickupTicketView.tsx`.
+- [x] **#57 `feat(admin-web)` (`PickupTicketView.tsx`, `api.ts`, `App.tsx`, `DashboardView.tsx`)**: tampilkan badge `PARTIAL_PICKUP`, kartu & filter multi-status (`Aktif`/`Diambil Sebagian`), progres per item, riwayat handover per trip + foto bukti, info konversi EOD `TTP-...`, dan konfirmasi selesai sisa darurat.
 
 ## Next
 
