@@ -15,6 +15,7 @@ import type {
   CatalogProductItem,
   CategoryTreeNode,
   CompletePickupTicketRequest,
+  HandoverPickupTicketRequest,
   CreateGoodsReceiptRequest,
   CreateGoodsIssueRequest,
   CreateStockOpnameSessionRequest,
@@ -1372,6 +1373,20 @@ export const mobileApi = {
   ) =>
     fetchJson<WarehousePickupTicket>(
       `/pickup-tickets/${encodeURIComponent(idOrCode.trim())}/complete`,
+      {
+        method: 'POST',
+        idempotencyKey,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  handoverPickupTicket: (
+    idOrCode: string,
+    payload: HandoverPickupTicketRequest,
+    idempotencyKey?: string
+  ) =>
+    fetchJson<WarehousePickupTicket>(
+      `/pickup-tickets/${encodeURIComponent(idOrCode.trim())}/handover`,
       {
         method: 'POST',
         idempotencyKey,

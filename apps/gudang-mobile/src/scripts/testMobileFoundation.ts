@@ -43,6 +43,7 @@ import {
   buildPickupReceiptHtml,
   buildPickupReceiptWhatsappText,
   buildSafeReceiptPdfFilename,
+  buildWarehouseTicketHandoverReceiptStubs,
   escapeHtml,
 } from '../utils/pickupReceiptPdf';
 import {
@@ -1001,16 +1002,109 @@ async function runTests() {
     '/p/PKP-20261216-0004'
   );
   const pkpQs = buildPickupTicketsQueryString({
-    status: 'PENDING_PICKUP',
+    status: 'PENDING_PICKUP,PARTIAL_PICKUP',
     siteId: 'site-g1',
     search: 'PKP-20261216',
     page: 1,
     limit: 20,
   });
-  assert.ok(pkpQs.includes('status=PENDING_PICKUP'));
+  assert.ok(pkpQs.includes('status=PENDING_PICKUP%2CPARTIAL_PICKUP') || pkpQs.includes('status=PENDING_PICKUP,PARTIAL_PICKUP'));
   assert.ok(pkpQs.includes('siteId=site-g1'));
   assert.ok(pkpQs.includes('search=PKP-20261216'));
-  console.log('   ✓ Parser QR PKP-..., deep link notifikasi, & query builder tiket ambil kasir akurat.');
+
+  // Struk update sisa pengambilan bertahap PKP-... (Issue #56)
+  const mockPartialTicket = {
+    id: 'pkp-id-1',
+    ticket_code: 'PKP-20261226-0001',
+    order_id: 'ord-1',
+    queue_code: 'P-20261226-001',
+    customer_name: 'Pak Hendra',
+    customer_phone: '081234567890',
+    site_id: 'site-g1',
+    site_code: 'GDG-01',
+    site_name: 'Gudang Utara',
+    status: 'PARTIAL_PICKUP' as const,
+    items: [
+      {
+        order_item_id: 'oi-1',
+        variant_id: 'var-1',
+        product_name: 'Semen Gresik',
+        variant_name: '40 Kg',
+        unit_name: 'Sak',
+        conversion_factor: 1,
+        qty_unit: 10,
+        qty_base: 10,
+        qty_picked: 4,
+        qty_remaining: 6,
+        qty_picked_base: 4,
+        qty_remaining_base: 6,
+      },
+      {
+        order_item_id: 'oi-2',
+        variant_id: 'var-2',
+        product_name: 'Cat Avian',
+        variant_name: '5 Kg',
+        unit_name: 'Kaleng',
+        conversion_factor: 1,
+        qty_unit: 3,
+        qty_base: 3,
+        qty_picked: 0,
+        qty_remaining: 3,
+        qty_picked_base: 0,
+        qty_remaining_base: 3,
+      },
+    ],
+    handovers: [
+      {
+        id: 'ho-1',
+        ticket_id: 'pkp-id-1',
+        trip_number: 1,
+        receiver_name: 'Supir Budi',
+        photo_url: null,
+        notes: 'Muat awal pickup',
+        handed_by: 'u-1',
+        handed_by_name: 'Agus Gudang',
+        handed_at: '2026-12-26T08:00:00.000Z',
+        created_at: '2026-12-26T08:00:00.000Z',
+        items: [
+          {
+            id: 'hoi-1',
+            handover_id: 'ho-1',
+            order_item_id: 'oi-1',
+            variant_id: 'var-1',
+            product_name: 'Semen Gresik',
+            variant_name: '40 Kg',
+            unit_name: 'Sak',
+            conversion_factor: 1,
+            qty_unit: 4,
+            qty_base: 4,
+            qty_remaining_after: 6,
+            qty_remaining_base_after: 6,
+          },
+        ],
+      },
+    ],
+    trip_count: 1,
+    created_at: '2026-12-26T07:00:00.000Z',
+    updated_at: '2026-12-26T08:00:00.000Z',
+  };
+  const trip1Stub = buildWarehouseTicketHandoverReceiptStubs(
+    mockPartialTicket,
+    mockPartialTicket.handovers[0]
+  );
+  assert.equal(trip1Stub.reservation.status, 'PARTIAL');
+  assert.equal(trip1Stub.pickup.items?.length, 2, 'Item belum dimuat yang masih sisa harus tetap muncul');
+  const trip1Html = buildPickupReceiptHtml(trip1Stub.reservation, trip1Stub.pickup);
+  assert.ok(trip1Html.includes('Tiket Ambil Kasir'));
+  assert.ok(trip1Html.includes('PENGAMBILAN BERTAHAP (MASIH ADA SISA)'));
+  assert.ok(trip1Html.includes('Sisa Belum Diambil'));
+  assert.ok(trip1Html.includes('4 Sak') && trip1Html.includes('6 Sak'));
+  assert.ok(trip1Html.includes('Trip #1'));
+  const trip1Wa = buildPickupReceiptWhatsappText(trip1Stub.reservation, trip1Stub.pickup);
+  assert.ok(trip1Wa.includes('PKP-20261226-0001'));
+  assert.ok(trip1Wa.includes('Sisa belum diambil: 6 Sak'));
+  assert.ok(trip1Wa.includes('Sisa belum diambil: 3 Kaleng'));
+  console.log('   ✓ Parser QR PKP-..., deep link notifikasi, query builder multi-status, & struk update sisa akurat.');
 
   // 12. Uji parser QR, query builder & guard saldo bebas Kupon KPT-... (Issue #44)
   console.log('12. Menguji parser QR, query builder & guard saldo Kupon Titipan (KPT-...) (Issue #44)...');

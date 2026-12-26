@@ -1009,7 +1009,7 @@ export type {
 } from '@sahabat/shared/types';
 
 export interface PickupTicketListFilters {
-  status?: 'ALL' | WarehousePickupTicketStatus;
+  status?: 'ALL' | WarehousePickupTicketStatus | string;
   siteId?: string;
   orderId?: string;
   search?: string;

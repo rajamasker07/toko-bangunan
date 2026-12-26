@@ -1,7 +1,12 @@
-import { formatQty, parseDecimal } from './decimal';
+import { formatQty, parseDecimal, roundQty } from './decimal';
 import { openWhatsApp } from './whatsapp';
 import { getAccessToken, resolveServerAssetUrl } from '../services/apiClient';
-import type { ReservationDetailPayload, ReservationPickupRecord } from '../types';
+import type {
+  ReservationDetailPayload,
+  ReservationPickupRecord,
+  WarehousePickupHandover,
+  WarehousePickupTicket,
+} from '../types';
 
 export interface EmbeddedReceiptMedia {
   photoDataUri?: string | null;
@@ -121,12 +126,175 @@ export function buildSafeReceiptPdfFilename(
 }
 
 /**
+ * Mengonversi tiket ambil kasir PKP-... beserta 1 trip handover (atau fallback legacy COMPLETED)
+ * menjadi struktur kompatibel untuk memakai ulang generator PDF & pesan WA.
+ */
+export function buildWarehouseTicketHandoverReceiptStubs(
+  ticket: WarehousePickupTicket,
+  handover?: WarehousePickupHandover | null
+): {
+  reservation: ReservationDetailPayload;
+  pickup: ReservationPickupRecord;
+} {
+  const ticketItems = Array.isArray(ticket.items) ? ticket.items : [];
+  const allHandovers = Array.isArray(ticket.handovers) ? ticket.handovers : [];
+  const targetTrip = handover?.trip_number ?? null;
+
+  const pickedUpToTrip = new Map<string, number>();
+  if (targetTrip !== null) {
+    for (const h of allHandovers) {
+      if (h.trip_number <= targetTrip) {
+        for (const hi of h.items || []) {
+          const prev = pickedUpToTrip.get(hi.order_item_id) || 0;
+          pickedUpToTrip.set(hi.order_item_id, roundQty(prev + parseDecimal(hi.qty_unit, 0)));
+        }
+      }
+    }
+  }
+
+  const tripItemByOrderItemId = new Map<
+    string,
+    { qty_unit: number; qty_remaining_after?: number }
+  >();
+  if (handover) {
+    for (const hi of handover.items || []) {
+      tripItemByOrderItemId.set(hi.order_item_id, {
+        qty_unit: parseDecimal(hi.qty_unit, 0),
+        qty_remaining_after:
+          hi.qty_remaining_after !== undefined && hi.qty_remaining_after !== null
+            ? Math.max(0, roundQty(parseDecimal(hi.qty_remaining_after, 0)))
+            : undefined,
+      });
+    }
+  }
+
+  const mappedItems = ticketItems.map((it) => {
+    const ordered = parseDecimal(it.qty_unit, 0);
+    if (!handover) {
+      const picked =
+        it.qty_picked !== undefined && it.qty_picked !== null
+          ? parseDecimal(it.qty_picked, ordered)
+          : ordered;
+      const remaining =
+        it.qty_remaining !== undefined && it.qty_remaining !== null
+          ? Math.max(0, parseDecimal(it.qty_remaining, 0))
+          : 0;
+      return {
+        item: it,
+        ordered,
+        pickedThisTrip: picked,
+        remainingAfter: remaining,
+      };
+    }
+
+    const tripEntry = tripItemByOrderItemId.get(it.order_item_id);
+    const pickedThisTrip = tripEntry?.qty_unit ?? 0;
+    const cumulativePicked = pickedUpToTrip.get(it.order_item_id) ?? 0;
+    const remainingAfter =
+      tripEntry?.qty_remaining_after !== undefined
+        ? tripEntry.qty_remaining_after
+        : Math.max(0, roundQty(ordered - cumulativePicked));
+
+    return {
+      item: it,
+      ordered,
+      pickedThisTrip,
+      remainingAfter,
+    };
+  });
+
+  // Tampilkan item yang dimuat pada trip ini serta item lain yang masih punya sisa.
+  const visibleItems = handover
+    ? mappedItems.filter((m) => m.pickedThisTrip > 0 || m.remainingAfter > 0)
+    : mappedItems;
+
+  const hasRemainingAfterTrip = mappedItems.some((m) => m.remainingAfter > 0);
+  const effectiveStatus = hasRemainingAfterTrip ? 'PARTIAL' : 'COMPLETED';
+  const noteParts: string[] = [];
+  if (handover) {
+    noteParts.push(`Trip #${handover.trip_number}`);
+  }
+  const rawNotes = handover ? handover.notes : ticket.notes;
+  if (rawNotes && rawNotes.trim()) {
+    noteParts.push(rawNotes.trim());
+  }
+
+  const reservation: ReservationDetailPayload = {
+    id: ticket.id,
+    reservation_code: ticket.ticket_code,
+    site_id: ticket.site_id,
+    site_code: ticket.site_code || null,
+    site_name: ticket.site_name || null,
+    invoice_no: ticket.queue_code || ticket.ticket_code,
+    customer_name: ticket.customer_name || 'Pelanggan Umum',
+    customer_phone: ticket.customer_phone || null,
+    customer_address: null,
+    status: effectiveStatus,
+    pickup_deadline: ticket.created_at,
+    notes: ticket.notes || null,
+    created_by: null,
+    is_overdue: false,
+    is_due_soon: false,
+    days_overdue: 0,
+    days_remaining: 0,
+    items: mappedItems.map((m) => ({
+      id: m.item.order_item_id,
+      reservation_id: ticket.id,
+      product_id: m.item.product_id || m.item.variant_id,
+      product_name: m.item.product_name || 'Produk',
+      variant_id: m.item.variant_id,
+      variant_name: m.item.variant_name || '-',
+      sku: m.item.sku || '-',
+      unit_name: m.item.unit_name,
+      base_unit_name: m.item.unit_name,
+      conversion_factor: m.item.conversion_factor,
+      qty_ordered_unit: m.ordered,
+      qty_reserved_base: m.ordered,
+      qty_picked_up_base: Math.max(0, roundQty(m.ordered - m.remainingAfter)),
+      remaining_base: m.remainingAfter,
+      qty_remaining_base: m.remainingAfter,
+    })),
+    pickups: null,
+    created_at: ticket.created_at,
+  };
+
+  const pickup: ReservationPickupRecord = {
+    id: handover ? `${ticket.id}-T${handover.trip_number}` : ticket.id,
+    reservation_id: ticket.id,
+    receiver_name: (handover ? handover.receiver_name : ticket.receiver_name) || 'Pengambil',
+    vehicle_plate: null,
+    notes: noteParts.length > 0 ? noteParts.join(' • ') : null,
+    handed_by: (handover ? handover.handed_by_name : ticket.handed_by_name) || 'Petugas Gudang',
+    user_id: (handover ? handover.handed_by : ticket.handed_by) || null,
+    photo_url: (handover ? handover.photo_url : ticket.photo_url) || null,
+    signature_url: null,
+    picked_up_at:
+      (handover ? handover.handed_at : ticket.picked_up_at) || ticket.updated_at || ticket.created_at,
+    items: visibleItems.map((m) => ({
+      item_id: m.item.order_item_id,
+      product_id: m.item.product_id,
+      product_name: m.item.product_name,
+      variant_id: m.item.variant_id,
+      variant_name: m.item.variant_name,
+      unit_name: m.item.unit_name,
+      base_unit_name: m.item.unit_name,
+      qty_picked_up_base: m.pickedThisTrip,
+      remaining_base_after: m.remainingAfter,
+    })),
+  };
+
+  return { reservation, pickup };
+}
+
+/**
  * Menyusun ringkasan teks bukti serah terima resmi untuk dikirim langsung via chat WhatsApp.
  */
 export function buildPickupReceiptWhatsappText(
   reservation: ReservationDetailPayload,
   pickup: ReservationPickupRecord
 ): string {
+  const isWarehouseTicket = /^PKP-/i.test(reservation.reservation_code || '');
+  const remLabel = isWarehouseTicket ? 'Sisa belum diambil' : 'Sisa ditahan';
   const pickupItems = Array.isArray(pickup.items) ? pickup.items : [];
   const itemLines = pickupItems.map((item, idx) => {
     const pickedQty = parseDecimal(item.qty_picked_up_base ?? item.qty_picked_up, 0);
@@ -137,7 +305,7 @@ export function buildPickupReceiptWhatsappText(
     const unitLabel = item.base_unit_name || item.unit_name || 'Unit';
     const title = [item.product_name, item.variant_name].filter(Boolean).join(' — ') || 'Material';
     const remInfo =
-      remainingAfter !== null ? ` (Sisa ditahan: ${formatQty(remainingAfter)} ${unitLabel})` : '';
+      remainingAfter !== null ? ` (${remLabel}: ${formatQty(remainingAfter)} ${unitLabel})` : '';
     return `${idx + 1}. ${title}: *${formatQty(pickedQty)} ${unitLabel}*${remInfo}`;
   });
 
@@ -145,7 +313,9 @@ export function buildPickupReceiptWhatsappText(
     reservation.status === 'COMPLETED'
       ? 'SELESAI DIAMBIL PENUH'
       : reservation.status === 'PARTIAL'
-        ? 'PENGAMBILAN BERTAHAP (PARSIAL)'
+        ? isWarehouseTicket
+          ? 'PENGAMBILAN BERTAHAP (MASIH ADA SISA)'
+          : 'PENGAMBILAN BERTAHAP (PARSIAL)'
         : reservation.status;
 
   const lines = [
@@ -200,11 +370,14 @@ export function buildPickupReceiptHtml(
     })
     .join('');
 
+  const isWarehouseTicket = /^PKP-/i.test(reservation.reservation_code || '');
   const statusText =
     reservation.status === 'COMPLETED'
       ? 'SELESAI DIAMBIL PENUH'
       : reservation.status === 'PARTIAL'
-        ? 'PENGAMBILAN BERTAHAP (PARSIAL)'
+        ? isWarehouseTicket
+          ? 'PENGAMBILAN BERTAHAP (MASIH ADA SISA)'
+          : 'PENGAMBILAN BERTAHAP (PARSIAL)'
         : reservation.status;
 
   return `<!DOCTYPE html>
@@ -400,10 +573,10 @@ export function buildPickupReceiptHtml(
   <div class="header">
     <div>
       <div class="brand">UD SAHABAT GUDANG</div>
-      <div class="brand-sub">Bukti Serah Terima Pengambilan Barang Titipan</div>
+      <div class="brand-sub">${isWarehouseTicket ? 'Bukti Serah Terima & Update Sisa Pengambilan Barang' : 'Bukti Serah Terima Pengambilan Barang Titipan'}</div>
     </div>
     <div class="doc-badge">
-      <div class="doc-title">Tiket Titipan</div>
+      <div class="doc-title">${isWarehouseTicket ? 'Tiket Ambil Kasir' : 'Tiket Titipan'}</div>
       <div class="ticket-code">${escapeHtml(reservation.reservation_code)}</div>
       <div class="status-pill">${escapeHtml(statusText)}</div>
     </div>
@@ -448,7 +621,7 @@ export function buildPickupReceiptHtml(
         <th class="num">#</th>
         <th>Nama Material / Varian</th>
         <th class="qty">Diambil Sesi Ini</th>
-        <th class="qty">Sisa Ditahan</th>
+        <th class="qty">${isWarehouseTicket ? 'Sisa Belum Diambil' : 'Sisa Ditahan'}</th>
       </tr>
     </thead>
     <tbody>

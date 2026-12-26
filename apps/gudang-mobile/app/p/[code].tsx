@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
@@ -21,23 +21,31 @@ import { useActiveSite } from '../../src/context/ActiveSiteContext';
 import { useAppTheme } from '../../src/context/ThemeContext';
 import { useWarehouseKeepAwake } from '../../src/hooks/useWarehouseKeepAwake';
 import { mobileApi, resolveServerAssetUrl } from '../../src/services/apiClient';
-import { formatQty } from '../../src/utils/decimal';
+import { formatQty, parseDecimal, roundQty } from '../../src/utils/decimal';
 import { generateIdempotencyKey } from '../../src/utils/idempotency';
 import {
   formatBytesCompact,
   pickAndCompressPodPhotoFromGallery,
   type CompressedPodPhoto,
 } from '../../src/utils/podImageCompressor';
+import {
+  buildWarehouseTicketHandoverReceiptStubs,
+  sharePickupReceiptPdf,
+  sharePickupReceiptTextWa,
+} from '../../src/utils/pickupReceiptPdf';
 import { triggerFieldFeedback } from '../../src/utils/feedback';
 import { FieldButton } from '../../src/components/ui/FieldButton';
+import { QuantityStepper } from '../../src/components/ui/QuantityStepper';
 import { PodCameraModal } from '../../src/components/operations/PodCameraModal';
 import { MIN_TOUCH_SIZE, RADII } from '../../src/theme/tokens';
+import type { WarehousePickupHandover, WarehousePickupTicket } from '../../src/types';
 
 /**
- * Layar Detail Tiket Ambil Gudang (PKP-...) & Konfirmasi Selesai Muat (Issue #39).
+ * Layar Detail Tiket Ambil Gudang (PKP-...) & Pengambilan Bertahap 1 QR (Issue #39, #56).
  * Sekaligus target Deep Link QR `udsahabat://p/:code` atau kode mentah `PKP-...`.
  */
 export default function PickupTicketDetailScreen() {
+  const router = useRouter();
   const { code } = useLocalSearchParams<{ code: string }>();
   const { can } = useAuth();
   const { activeSiteId, activeSite, selectActiveSite } = useActiveSite();
@@ -54,6 +62,9 @@ export default function PickupTicketDetailScreen() {
     enabled: Boolean(ticketCode),
   });
 
+  const [handoverQtyMap, setHandoverQtyMap] = useState<Record<string, number>>({});
+  const lastQtySyncKeyRef = useRef<string>('');
+
   const [receiverName, setReceiverName] = useState('');
   const [pickupNotes, setPickupNotes] = useState('');
   const [podPhoto, setPodPhoto] = useState<CompressedPodPhoto | null>(null);
@@ -65,18 +76,122 @@ export default function PickupTicketDetailScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [submitStage, setSubmitStage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [completedBanner, setCompletedBanner] = useState(false);
+  const [lastTripReceipt, setLastTripReceipt] = useState<{
+    ticket: WarehousePickupTicket;
+    handover: WarehousePickupHandover | null;
+  } | null>(null);
+  const [sharingPdfKey, setSharingPdfKey] = useState<string | null>(null);
+  const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey('pickup'));
+  const isSharingPdfRef = useRef(false);
 
   const items = useMemo(() => (Array.isArray(data?.items) ? data.items : []), [data?.items]);
+  const handovers = useMemo(
+    () => (Array.isArray(data?.handovers) ? data.handovers : []),
+    [data?.handovers]
+  );
+
+  const tripCount = data?.trip_count ?? handovers.length;
+  const isPending = data?.status === 'PENDING_PICKUP';
+  const isPartial = data?.status === 'PARTIAL_PICKUP';
+  const isCompleted = data?.status === 'COMPLETED';
+  const isConverted = Boolean(data?.converted_reservation_code);
+  const isActionable = Boolean(data && (isPending || isPartial) && !isConverted);
+
+  const itemProgress = useMemo(() => {
+    return items.map((it) => {
+      const ordered = parseDecimal(it.qty_unit, 0);
+      const picked =
+        it.qty_picked !== undefined && it.qty_picked !== null
+          ? parseDecimal(it.qty_picked, 0)
+          : isCompleted && !isConverted
+            ? ordered
+            : 0;
+      const remaining =
+        it.qty_remaining !== undefined && it.qty_remaining !== null
+          ? Math.max(0, roundQty(parseDecimal(it.qty_remaining, 0)))
+          : isCompleted && !isConverted
+            ? 0
+            : Math.max(0, roundQty(ordered - picked));
+      const ratio = ordered > 0 ? Math.min(1, Math.max(0, picked / ordered)) : 0;
+      return { item: it, ordered, picked, remaining, ratio };
+    });
+  }, [items, isCompleted, isConverted]);
+
+  const remainingProgressItems = useMemo(
+    () => itemProgress.filter((p) => p.remaining > 0),
+    [itemProgress]
+  );
+
+  // Default form ke "Ambil Semua Sisa" tiap tiket baru / setelah trip selesai
+  useEffect(() => {
+    if (!data) return;
+    const syncKey = `${data.id}:${data.status}:${tripCount}`;
+    if (lastQtySyncKeyRef.current === syncKey) return;
+    lastQtySyncKeyRef.current = syncKey;
+
+    const defaults: Record<string, number> = {};
+    for (const p of itemProgress) {
+      defaults[p.item.order_item_id] = p.remaining;
+    }
+    setHandoverQtyMap(defaults);
+  }, [data, tripCount, itemProgress]);
 
   const canCompletePermission =
     can('reservations:pickup') || can('stock:adjust') || can('orders:confirm');
 
   const isSiteMismatch = Boolean(
-    data && data.status === 'PENDING_PICKUP' && activeSiteId && activeSiteId !== data.site_id
+    isActionable && data && activeSiteId && activeSiteId !== data.site_id
   );
+
+  const selectedPayloadItems = useMemo(() => {
+    return remainingProgressItems
+      .map((p) => {
+        const val = Math.min(
+          p.remaining,
+          Math.max(0, roundQty(parseDecimal(handoverQtyMap[p.item.order_item_id], 0)))
+        );
+        return {
+          order_item_id: p.item.order_item_id,
+          qty_unit: val,
+          remaining: p.remaining,
+        };
+      })
+      .filter((x) => x.qty_unit > 0);
+  }, [remainingProgressItems, handoverQtyMap]);
+
+  const isAllRemainingSelected = useMemo(() => {
+    if (remainingProgressItems.length === 0) return false;
+    return remainingProgressItems.every((p) => {
+      const val = Math.min(
+        p.remaining,
+        Math.max(0, roundQty(parseDecimal(handoverQtyMap[p.item.order_item_id], 0)))
+      );
+      return Math.abs(val - p.remaining) <= 1e-6;
+    });
+  }, [remainingProgressItems, handoverQtyMap]);
+
+  const handleFillAllRemaining = () => {
+    triggerFieldFeedback('tap');
+    const next: Record<string, number> = {};
+    for (const p of itemProgress) {
+      next[p.item.order_item_id] = p.remaining;
+    }
+    setHandoverQtyMap(next);
+    setFormError(null);
+  };
+
+  const handleResetZero = () => {
+    triggerFieldFeedback('tap');
+    const next: Record<string, number> = {};
+    for (const p of itemProgress) {
+      next[p.item.order_item_id] = 0;
+    }
+    setHandoverQtyMap(next);
+    setFormError(null);
+  };
 
   const handlePickPodGallery = async () => {
     if (pickingPhoto || submitting) return;
@@ -98,7 +213,7 @@ export default function PickupTicketDetailScreen() {
     }
   };
 
-  const handleConfirmComplete = async () => {
+  const handleConfirmHandover = async () => {
     if (!data || submitting) return;
     if (isSiteMismatch) {
       setFormError(
@@ -107,8 +222,15 @@ export default function PickupTicketDetailScreen() {
       await triggerFieldFeedback('warning');
       return;
     }
+    if (selectedPayloadItems.length === 0) {
+      setFormError('Pilih jumlah diambil minimal 1 item (> 0) untuk trip ini.');
+      await triggerFieldFeedback('warning');
+      return;
+    }
 
     setFormError(null);
+    setPdfFeedback(null);
+    setPdfNotice(null);
     setSubmitting(true);
     try {
       let resolvedPhotoUrl = uploadedPhotoUrl;
@@ -125,20 +247,39 @@ export default function PickupTicketDetailScreen() {
         setUploadedPhotoUrl(uploaded.url);
       }
 
-      setSubmitStage('Memotong stok & menyelesaikan tiket...');
-      await mobileApi.completePickupTicket(
+      setSubmitStage(
+        isAllRemainingSelected
+          ? 'Memotong stok & menyelesaikan tiket...'
+          : `Memotong stok & menyimpan Trip #${tripCount + 1}...`
+      );
+      const updated = await mobileApi.handoverPickupTicket(
         data.id,
         {
           receiver_name: receiverName.trim() || undefined,
           photo_url: resolvedPhotoUrl ?? undefined,
           notes: pickupNotes.trim() || undefined,
+          items: isAllRemainingSelected
+            ? undefined
+            : selectedPayloadItems.map(({ order_item_id, qty_unit }) => ({
+                order_item_id,
+                qty_unit,
+              })),
         },
         idempotencyKeyRef.current
       );
 
       await triggerFieldFeedback('success');
       idempotencyKeyRef.current = generateIdempotencyKey('pickup');
-      setCompletedBanner(true);
+
+      const updatedHandovers = Array.isArray(updated.handovers) ? updated.handovers : [];
+      const newestHandover =
+        updatedHandovers.length > 0
+          ? updatedHandovers.reduce((acc, cur) =>
+              cur.trip_number >= acc.trip_number ? cur : acc
+            )
+          : null;
+      setLastTripReceipt({ ticket: updated, handover: newestHandover });
+
       setReceiverName('');
       setPickupNotes('');
       setPodPhoto(null);
@@ -153,10 +294,50 @@ export default function PickupTicketDetailScreen() {
       ]);
     } catch (err: any) {
       await triggerFieldFeedback('error');
-      setFormError(err?.message || 'Gagal menyelesaikan muat tiket ambil kasir.');
+      setFormError(err?.message || 'Gagal menyimpan serah terima tiket ambil kasir.');
     } finally {
       setSubmitting(false);
       setSubmitStage(null);
+    }
+  };
+
+  const handleShareTripPdf = async (
+    ticket: WarehousePickupTicket,
+    handover: WarehousePickupHandover | null
+  ) => {
+    if (isSharingPdfRef.current) return;
+    const key = handover ? handover.id : ticket.id;
+    isSharingPdfRef.current = true;
+    setPdfFeedback(null);
+    setPdfNotice(null);
+    setSharingPdfKey(key);
+    try {
+      await triggerFieldFeedback('tap');
+      const { reservation, pickup } = buildWarehouseTicketHandoverReceiptStubs(ticket, handover);
+      const res = await sharePickupReceiptPdf(reservation, pickup);
+      if (res.ok) {
+        await triggerFieldFeedback('success');
+        if (res.notice) setPdfNotice(res.notice);
+      } else if (!res.busy) {
+        await triggerFieldFeedback('error');
+        setPdfFeedback(res.error || 'Gagal membuat PDF bukti serah terima.');
+      }
+    } finally {
+      setSharingPdfKey(null);
+      isSharingPdfRef.current = false;
+    }
+  };
+
+  const handleShareTripWa = async (
+    ticket: WarehousePickupTicket,
+    handover: WarehousePickupHandover | null
+  ) => {
+    setPdfFeedback(null);
+    await triggerFieldFeedback('tap');
+    const { reservation, pickup } = buildWarehouseTicketHandoverReceiptStubs(ticket, handover);
+    const sent = await sharePickupReceiptTextWa(reservation, pickup);
+    if (!sent) {
+      setPdfFeedback('Tidak dapat membuka WhatsApp atau dialog bagikan di perangkat ini.');
     }
   };
 
@@ -190,30 +371,39 @@ export default function PickupTicketDetailScreen() {
     );
   }
 
-  const isPending = data.status === 'PENDING_PICKUP';
-  const isCompleted = data.status === 'COMPLETED';
-  const statusColor = isPending
-    ? colors.warning
-    : isCompleted
-      ? colors.success
-      : colors.textMuted;
-  const statusBg = isPending
-    ? colors.warningSoft
-    : isCompleted
-      ? colors.successSoft
-      : colors.surfaceAlt;
-  const statusBorder = isPending
-    ? colors.warningBorder
-    : isCompleted
-      ? colors.successBorder
-      : colors.border;
-  const statusLabel = isPending
-    ? 'MENUNGGU AMBIL'
-    : isCompleted
-      ? 'SELESAI MUAT'
-      : 'DIBATALKAN';
+  const statusColor = isPartial
+    ? colors.info
+    : isPending
+      ? colors.warning
+      : isCompleted
+        ? colors.success
+        : colors.textMuted;
+  const statusBg = isPartial
+    ? colors.infoSoft
+    : isPending
+      ? colors.warningSoft
+      : isCompleted
+        ? colors.successSoft
+        : colors.surfaceAlt;
+  const statusBorder = isPartial
+    ? colors.infoBorder
+    : isPending
+      ? colors.warningBorder
+      : isCompleted
+        ? colors.successBorder
+        : colors.border;
+  const statusLabel = isPartial
+    ? `DIAMBIL SEBAGIAN${tripCount > 0 ? ` • TRIP ${tripCount}` : ''}`
+    : isPending
+      ? 'MENUNGGU AMBIL'
+      : isCompleted
+        ? isConverted
+          ? 'DIKONVERSI TTP'
+          : 'SELESAI MUAT'
+        : 'DIBATALKAN';
 
   const completedPhotoUri = resolveServerAssetUrl(data.photo_url);
+  const sortedHandoversDesc = [...handovers].sort((a, b) => b.trip_number - a.trip_number);
 
   return (
     <KeyboardAvoidingView
@@ -234,26 +424,129 @@ export default function PickupTicketDetailScreen() {
           />
         }
       >
-        {completedBanner ? (
+        {lastTripReceipt ? (
           <View
             style={[
               styles.bannerBox,
               {
-                backgroundColor: colors.successSoft,
-                borderColor: colors.successBorder,
+                backgroundColor:
+                  lastTripReceipt.ticket.status === 'COMPLETED'
+                    ? colors.successSoft
+                    : colors.infoSoft,
+                borderColor:
+                  lastTripReceipt.ticket.status === 'COMPLETED'
+                    ? colors.successBorder
+                    : colors.infoBorder,
+                borderWidth: colors.borderWidth,
+                flexDirection: 'column',
+                alignItems: 'stretch',
+                gap: 8,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons
+                name={
+                  lastTripReceipt.ticket.status === 'COMPLETED'
+                    ? 'checkmark-circle'
+                    : 'cube-outline'
+                }
+                size={22}
+                color={
+                  lastTripReceipt.ticket.status === 'COMPLETED' ? colors.success : colors.info
+                }
+              />
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.bannerTitle,
+                    {
+                      color:
+                        lastTripReceipt.ticket.status === 'COMPLETED'
+                          ? colors.success
+                          : colors.info,
+                    },
+                  ]}
+                >
+                  {lastTripReceipt.ticket.status === 'COMPLETED'
+                    ? 'Seluruh Barang Selesai Dimuat!'
+                    : `Trip #${lastTripReceipt.handover?.trip_number ?? tripCount} Tersimpan!`}
+                </Text>
+                <Text
+                  style={[
+                    styles.bannerSub,
+                    {
+                      color:
+                        lastTripReceipt.ticket.status === 'COMPLETED'
+                          ? colors.success
+                          : colors.info,
+                    },
+                  ]}
+                >
+                  {lastTripReceipt.ticket.status === 'COMPLETED'
+                    ? `Stok fisik ${data.site_name || 'gudang'} telah dipotong penuh.`
+                    : 'Stok trip ini sudah dipotong. QR yang sama dapat di-scan lagi untuk sisa barang.'}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.photoBtnRow}>
+              <FieldButton
+                label="Struk PDF"
+                variant={lastTripReceipt.ticket.status === 'COMPLETED' ? 'success' : 'primary'}
+                compact
+                style={{ flex: 1 }}
+                loading={
+                  sharingPdfKey === (lastTripReceipt.handover?.id ?? lastTripReceipt.ticket.id)
+                }
+                onPress={() =>
+                  void handleShareTripPdf(lastTripReceipt.ticket, lastTripReceipt.handover)
+                }
+                icon={<Ionicons name="document-text-outline" size={16} color="#ffffff" />}
+              />
+              <FieldButton
+                label="WA Update Sisa"
+                variant="outline"
+                compact
+                style={{ flex: 1 }}
+                disabled={Boolean(sharingPdfKey)}
+                onPress={() =>
+                  void handleShareTripWa(lastTripReceipt.ticket, lastTripReceipt.handover)
+                }
+                icon={<Ionicons name="logo-whatsapp" size={16} color={colors.success} />}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        {pdfNotice ? (
+          <View
+            style={[
+              styles.errorBox,
+              {
+                backgroundColor: colors.infoSoft,
+                borderColor: colors.infoBorder,
                 borderWidth: colors.borderWidth,
               },
             ]}
           >
-            <Ionicons name="checkmark-circle" size={22} color={colors.success} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.bannerTitle, { color: colors.success }]}>
-                Selesai Muat Dikonfirmasi!
-              </Text>
-              <Text style={[styles.bannerSub, { color: colors.success }]}>
-                Stok fisik {data.site_name || 'gudang'} telah dipotong & status tiket menjadi COMPLETED.
-              </Text>
-            </View>
+            <Ionicons name="information-circle" size={18} color={colors.info} />
+            <Text style={[styles.errorText, { color: colors.info }]}>{pdfNotice}</Text>
+          </View>
+        ) : null}
+
+        {pdfFeedback ? (
+          <View
+            style={[
+              styles.errorBox,
+              {
+                backgroundColor: colors.dangerSoft,
+                borderColor: colors.dangerBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Ionicons name="alert-circle" size={18} color={colors.danger} />
+            <Text style={[styles.errorText, { color: colors.danger }]}>{pdfFeedback}</Text>
           </View>
         ) : null}
 
@@ -263,7 +556,11 @@ export default function PickupTicketDetailScreen() {
             styles.card,
             {
               backgroundColor: colors.surface,
-              borderColor: isPending ? colors.warningBorder : colors.border,
+              borderColor: isPartial
+                ? colors.infoBorder
+                : isPending
+                  ? colors.warningBorder
+                  : colors.border,
               borderWidth: colors.borderWidth,
             },
           ]}
@@ -301,6 +598,42 @@ export default function PickupTicketDetailScreen() {
             ) : null}
           </View>
         </View>
+
+        {/* EOD Auto-Convert Banner */}
+        {isConverted && data.converted_reservation_code ? (
+          <View
+            style={[
+              styles.mismatchCard,
+              {
+                backgroundColor: colors.infoSoft,
+                borderColor: colors.infoBorder,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="swap-horizontal-outline" size={20} color={colors.info} />
+              <Text style={[styles.mismatchTitle, { color: colors.info }]}>
+                Sisa Dikonversi ke Titipan (EOD)
+              </Text>
+            </View>
+            <Text style={[styles.mismatchDesc, { color: colors.text }]}>
+              Sisa barang yang belum diambil hingga akhir hari telah dikonversi otomatis menjadi
+              tiket reservasi{' '}
+              <Text style={{ fontWeight: '900' }}>{data.converted_reservation_code}</Text>.
+            </Text>
+            <FieldButton
+              label={`Buka Tiket ${data.converted_reservation_code}`}
+              variant="primary"
+              compact
+              onPress={() => {
+                triggerFieldFeedback('tap');
+                router.push(`/r/${encodeURIComponent(data.converted_reservation_code!)}` as any);
+              }}
+              icon={<Ionicons name="open-outline" size={16} color={colors.primaryText} />}
+            />
+          </View>
+        ) : null}
 
         {/* Site Mismatch Guard */}
         {isSiteMismatch ? (
@@ -340,7 +673,7 @@ export default function PickupTicketDetailScreen() {
           </View>
         ) : null}
 
-        {/* Items List */}
+        {/* Items Progress List */}
         <View
           style={[
             styles.card,
@@ -352,50 +685,75 @@ export default function PickupTicketDetailScreen() {
           ]}
         >
           <Text style={[styles.sectionTitle, { color: colors.text }]}>
-            Daftar Barang Dikeluarkan ({items.length} item)
+            Progres Barang ({itemProgress.length} item)
           </Text>
 
-          {items.map((it, idx) => (
-            <View
-              key={`${it.order_item_id || it.variant_id}-${idx}`}
-              style={[
-                styles.itemRow,
-                {
-                  backgroundColor: colors.surfaceAlt,
-                  borderColor: colors.border,
-                  borderWidth: colors.borderWidth,
-                },
-              ]}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[styles.itemName, { color: colors.text }]}>
-                  {it.product_name || 'Produk'} — {it.variant_name || '-'}
-                </Text>
-                {it.sku ? (
-                  <Text style={[styles.itemMeta, { color: colors.textMuted }]}>SKU: {it.sku}</Text>
-                ) : null}
-                {it.notes ? (
-                  <Text style={[styles.itemMeta, { color: colors.textSecondary }]}>
-                    Catatan: {it.notes}
-                  </Text>
-                ) : null}
+          {itemProgress.map(({ item: it, ordered, picked, remaining, ratio }, idx) => {
+            const doneItem = remaining <= 0;
+            return (
+              <View
+                key={`${it.order_item_id || it.variant_id}-${idx}`}
+                style={[
+                  styles.itemProgressCard,
+                  {
+                    backgroundColor: colors.surfaceAlt,
+                    borderColor: doneItem ? colors.successBorder : colors.border,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <View style={styles.itemRowTop}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[styles.itemName, { color: colors.text }]}>
+                      {it.product_name || 'Produk'} — {it.variant_name || '-'}
+                    </Text>
+                    {it.sku ? (
+                      <Text style={[styles.itemMeta, { color: colors.textMuted }]}>SKU: {it.sku}</Text>
+                    ) : null}
+                    {it.notes ? (
+                      <Text style={[styles.itemMeta, { color: colors.textSecondary }]}>
+                        Catatan: {it.notes}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                    <Text style={[styles.itemQty, { color: doneItem ? colors.success : colors.primary }]}>
+                      {formatQty(picked)} / {formatQty(ordered)} {it.unit_name}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.itemMeta,
+                        { color: doneItem ? colors.success : colors.warning, fontWeight: '800' },
+                      ]}
+                    >
+                      {doneItem ? 'Selesai' : `Sisa ${formatQty(remaining)} ${it.unit_name}`}
+                    </Text>
+                    {it.conversion_factor !== 1 ? (
+                      <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
+                        ({formatQty(it.qty_base)} {it.base_unit || 'Pcs'})
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+
+                <View style={[styles.progressTrack, { backgroundColor: colors.border }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${Math.round(ratio * 100)}%`,
+                        backgroundColor: doneItem ? colors.success : colors.info,
+                      },
+                    ]}
+                  />
+                </View>
               </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={[styles.itemQty, { color: colors.primary }]}>
-                  {formatQty(it.qty_unit)} {it.unit_name}
-                </Text>
-                {it.conversion_factor !== 1 ? (
-                  <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
-                    ({formatQty(it.qty_base)} {it.base_unit || 'Pcs'})
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-          ))}
+            );
+          })}
         </View>
 
-        {/* Completion Form (for PENDING_PICKUP) */}
-        {isPending && canCompletePermission ? (
+        {/* Handover Form (for PENDING_PICKUP / PARTIAL_PICKUP) */}
+        {isActionable && canCompletePermission ? (
           <View
             style={[
               styles.card,
@@ -406,9 +764,107 @@ export default function PickupTicketDetailScreen() {
               },
             ]}
           >
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>
-              Konfirmasi Muat & Pengeluaran Barang
-            </Text>
+            <View style={styles.headerRow}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                {isPartial ? `Muat Trip #${tripCount + 1}` : 'Konfirmasi Muat & Pengeluaran'}
+              </Text>
+            </View>
+
+            <View style={styles.photoBtnRow}>
+              <FieldButton
+                label="Ambil Semua Sisa"
+                variant={isAllRemainingSelected ? 'primary' : 'outline'}
+                compact
+                style={{ flex: 1 }}
+                disabled={submitting}
+                onPress={handleFillAllRemaining}
+                icon={
+                  <Ionicons
+                    name="checkmark-done-outline"
+                    size={16}
+                    color={isAllRemainingSelected ? colors.primaryText : colors.text}
+                  />
+                }
+              />
+              <FieldButton
+                label="Reset 0"
+                variant="outline"
+                compact
+                style={{ flex: 0.7 }}
+                disabled={submitting}
+                onPress={handleResetZero}
+                icon={<Ionicons name="refresh-outline" size={16} color={colors.text} />}
+              />
+            </View>
+
+            {remainingProgressItems.map(({ item: it, remaining }) => {
+              const currentVal = Math.min(
+                remaining,
+                Math.max(0, roundQty(parseDecimal(handoverQtyMap[it.order_item_id], 0)))
+              );
+              const afterTrip = Math.max(0, roundQty(remaining - currentVal));
+              return (
+                <View
+                  key={`input-${it.order_item_id}`}
+                  style={[
+                    styles.itemInputCard,
+                    {
+                      backgroundColor: colors.surfaceAlt,
+                      borderColor: currentVal > 0 ? colors.primaryBorder : colors.border,
+                      borderWidth: colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <View style={styles.itemRowTop}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.itemName, { color: colors.text }]}>
+                        {it.product_name || 'Produk'} — {it.variant_name || '-'}
+                      </Text>
+                      <Text style={[styles.itemMeta, { color: colors.textSecondary }]}>
+                        Sisa saat ini: {formatQty(remaining)} {it.unit_name}
+                        {currentVal > 0
+                          ? ` • Sisa nanti: ${formatQty(afterTrip)} ${it.unit_name}`
+                          : ''}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        triggerFieldFeedback('tap');
+                        setHandoverQtyMap((prev) => ({
+                          ...prev,
+                          [it.order_item_id]: remaining,
+                        }));
+                      }}
+                      style={[
+                        styles.quickMaxChip,
+                        {
+                          backgroundColor: colors.primarySoft,
+                          borderColor: colors.primaryBorder,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.quickMaxText, { color: colors.primary }]}>
+                        Semua ({formatQty(remaining)})
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <QuantityStepper
+                    unitLabel={it.unit_name}
+                    value={currentVal}
+                    onChange={(nextVal) => {
+                      setHandoverQtyMap((prev) => ({
+                        ...prev,
+                        [it.order_item_id]: Math.min(remaining, Math.max(0, roundQty(nextVal))),
+                      }));
+                      setFormError(null);
+                    }}
+                    min={0}
+                    max={remaining}
+                  />
+                </View>
+              );
+            })}
 
             <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
               Nama Pengambil / Supir (Opsional)
@@ -521,18 +977,125 @@ export default function PickupTicketDetailScreen() {
             ) : null}
 
             <FieldButton
-              label={submitStage || 'Konfirmasi Selesai Muat'}
-              variant="success"
+              label={
+                submitStage ||
+                (selectedPayloadItems.length === 0
+                  ? 'Pilih Qty Minimal 1 Item'
+                  : isAllRemainingSelected
+                    ? `Serahkan Semua Sisa (${selectedPayloadItems.length} item)`
+                    : `Simpan Trip #${tripCount + 1} (${selectedPayloadItems.length} item)`)
+              }
+              variant={isAllRemainingSelected ? 'success' : 'primary'}
               loading={submitting}
-              disabled={submitting || isSiteMismatch}
-              onPress={handleConfirmComplete}
-              icon={<Ionicons name="checkmark-done" size={20} color="#ffffff" />}
+              disabled={submitting || isSiteMismatch || selectedPayloadItems.length === 0}
+              onPress={() => void handleConfirmHandover()}
+              icon={
+                <Ionicons
+                  name={isAllRemainingSelected ? 'checkmark-done' : 'cube-outline'}
+                  size={20}
+                  color="#ffffff"
+                />
+              }
             />
           </View>
         ) : null}
 
-        {/* Completed Details Card */}
-        {isCompleted ? (
+        {/* Trip History Card */}
+        {sortedHandoversDesc.length > 0 ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              Riwayat Trip Pengambilan ({sortedHandoversDesc.length})
+            </Text>
+
+            {sortedHandoversDesc.map((ho) => {
+              const hoPhotoUri = resolveServerAssetUrl(ho.photo_url);
+              return (
+                <View
+                  key={ho.id}
+                  style={[
+                    styles.tripCard,
+                    {
+                      backgroundColor: colors.surfaceAlt,
+                      borderColor: colors.border,
+                      borderWidth: colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <View style={styles.headerRow}>
+                    <Text style={[styles.itemName, { color: colors.primary }]}>
+                      Trip #{ho.trip_number}
+                    </Text>
+                    <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
+                      {new Date(ho.handed_at).toLocaleString('id-ID')}
+                    </Text>
+                  </View>
+
+                  <Text style={[styles.muted, { color: colors.textSecondary }]}>
+                    Petugas: {ho.handed_by_name || '-'}
+                    {ho.receiver_name ? ` • Pengambil: ${ho.receiver_name}` : ''}
+                  </Text>
+
+                  {(ho.items || []).map((hi) => (
+                    <Text key={hi.id} style={[styles.itemMeta, { color: colors.text }]}>
+                      • {hi.product_name || 'Produk'} ({hi.variant_name || '-'}):{' '}
+                      <Text style={{ fontWeight: '800' }}>
+                        {formatQty(hi.qty_unit)} {hi.unit_name}
+                      </Text>
+                      {hi.qty_remaining_after !== undefined && hi.qty_remaining_after !== null
+                        ? ` (sisa: ${formatQty(hi.qty_remaining_after)} ${hi.unit_name})`
+                        : ''}
+                    </Text>
+                  ))}
+
+                  {ho.notes ? (
+                    <Text style={[styles.itemMeta, { color: colors.textSecondary }]}>
+                      Catatan: {ho.notes}
+                    </Text>
+                  ) : null}
+
+                  {hoPhotoUri ? (
+                    <Pressable onPress={() => setPreviewPhotoUri(hoPhotoUri)}>
+                      <Image source={{ uri: hoPhotoUri }} style={styles.tripPhoto} />
+                    </Pressable>
+                  ) : null}
+
+                  <View style={styles.photoBtnRow}>
+                    <FieldButton
+                      label="Struk PDF"
+                      variant="secondary"
+                      compact
+                      style={{ flex: 1 }}
+                      loading={sharingPdfKey === ho.id}
+                      onPress={() => void handleShareTripPdf(data, ho)}
+                      icon={
+                        <Ionicons name="document-text-outline" size={16} color={colors.text} />
+                      }
+                    />
+                    <FieldButton
+                      label="Kirim WA"
+                      variant="outline"
+                      compact
+                      style={{ flex: 1 }}
+                      disabled={Boolean(sharingPdfKey)}
+                      onPress={() => void handleShareTripWa(data, ho)}
+                      icon={<Ionicons name="logo-whatsapp" size={16} color={colors.success} />}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        ) : isCompleted && !isConverted ? (
+          /* Fallback bukti selesai untuk tiket COMPLETED legacy sebelum tabel handover */
           <View
             style={[
               styles.card,
@@ -566,6 +1129,26 @@ export default function PickupTicketDetailScreen() {
                 <Image source={{ uri: completedPhotoUri }} style={styles.completedPhoto} />
               </Pressable>
             ) : null}
+            <View style={styles.photoBtnRow}>
+              <FieldButton
+                label="Struk PDF"
+                variant="success"
+                compact
+                style={{ flex: 1 }}
+                loading={sharingPdfKey === data.id}
+                onPress={() => void handleShareTripPdf(data, null)}
+                icon={<Ionicons name="document-text-outline" size={16} color="#ffffff" />}
+              />
+              <FieldButton
+                label="Kirim WA"
+                variant="outline"
+                compact
+                style={{ flex: 1 }}
+                disabled={Boolean(sharingPdfKey)}
+                onPress={() => void handleShareTripWa(data, null)}
+                icon={<Ionicons name="logo-whatsapp" size={16} color={colors.success} />}
+              />
+            </View>
           </View>
         ) : null}
       </ScrollView>
@@ -647,6 +1230,44 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  itemProgressCard: {
+    borderRadius: RADII.lg,
+    padding: 12,
+    gap: 8,
+  },
+  itemInputCard: {
+    borderRadius: RADII.lg,
+    padding: 12,
+    gap: 8,
+  },
+  itemRowTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  progressTrack: {
+    height: 6,
+    borderRadius: RADII.pill,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: RADII.pill,
+  },
+  quickMaxChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  quickMaxText: { fontSize: 11, fontWeight: '800' },
+  tripCard: {
+    borderRadius: RADII.lg,
+    padding: 12,
+    gap: 6,
+  },
+  tripPhoto: { width: '100%', height: 150, borderRadius: RADII.md, marginTop: 4 },
   itemName: { fontSize: 14, fontWeight: '800' },
   itemMeta: { fontSize: 12, fontWeight: '600' },
   itemQty: { fontSize: 15, fontWeight: '900' },
