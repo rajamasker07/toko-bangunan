@@ -1234,7 +1234,7 @@ export class ReservationCouponService {
           String(row.variant_id),
           targetSite.id
         );
-        if (siteStock.current_stock < actual) {
+        if (siteStock.is_stock_verified && siteStock.current_stock < actual) {
           throw new AppHttpError(
             409,
             `Stok fisik di ${targetSite.name} (${siteStock.current_stock}) tidak cukup untuk muat ${actual} unit "${row.product_name} - ${row.variant_name}".`,
@@ -1256,6 +1256,7 @@ export class ReservationCouponService {
           currentDelta: -actual,
           reservedDelta: -actual,
           skipReservedFloorCheck: true,
+          allowNegativeIfUnverified: true,
           movement: {
             movementType: 'RESERVATION_PICKUP',
             referenceNo: String(coupon.coupon_code),

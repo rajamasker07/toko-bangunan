@@ -1,8 +1,10 @@
 import type { PoolClient } from 'pg';
 import { roundStockQty } from '@sahabat/shared/decimal';
 import type { SiteVariantStock, StorageSiteType } from '@sahabat/shared/types';
+import { pool } from '../config/db.js';
 import { AppHttpError } from '../utils/errors.js';
 import { isValidUuid } from '../utils/idempotency.js';
+import { logger } from '../utils/logger.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 
 export interface ResolvedTargetSite {
@@ -22,6 +24,9 @@ export interface SiteStockSnapshot {
   reserved_stock: number;
   soft_hold_stock: number;
   available_stock: number;
+  is_stock_verified: boolean;
+  stock_verified_at: string | null;
+  stock_verified_by: string | null;
 }
 
 export interface VariantAggregateStockSnapshot {
@@ -77,6 +82,12 @@ export interface MutateSiteStockParams {
    * Digunakan untuk mode ADD (pemulihan defisit lama), RESERVATION_PICKUP, dan RESERVATION_RELEASE.
    */
   skipReservedFloorCheck?: boolean;
+  /**
+   * Jika true dan lokasi berstatus Belum Opname (is_stock_verified = FALSE),
+   * izinkan current_stock turun menjadi negatif serta lewati blokir reserved/soft-hold
+   * khusus untuk jalur transaksi penjualan (Nota P-..., Tiket PKP-..., Reservasi TTP-..., Kupon KPT-...).
+   */
+  allowNegativeIfUnverified?: boolean;
   /** Bila diisi, otomatis mencatat baris audit ke stock_movements beserta site_id. */
   movement?: MutateSiteStockMovementInput | null;
 }
@@ -120,6 +131,11 @@ function toSiteSnapshot(row: any): SiteStockSnapshot {
     reserved_stock: reserved,
     soft_hold_stock: softHold,
     available_stock: roundStockQty(current - reserved - softHold),
+    is_stock_verified: Boolean(row.is_stock_verified),
+    stock_verified_at: row.stock_verified_at
+      ? new Date(row.stock_verified_at).toISOString()
+      : null,
+    stock_verified_by: row.stock_verified_by ? String(row.stock_verified_by) : null,
   };
 }
 
@@ -164,7 +180,10 @@ export function buildVariantSiteStocksSubquerySql(variantAlias = 'pv'): string {
           'available_stock', ROUND(
             COALESCE(svs.current_stock, 0) - COALESCE(svs.reserved_stock, 0) - COALESCE(svs.soft_hold_stock, 0),
             2
-          )
+          ),
+          'is_stock_verified', COALESCE(svs.is_stock_verified, FALSE),
+          'stock_verified_at', svs.stock_verified_at,
+          'stock_verified_by', svs.stock_verified_by
         )
         ORDER BY ss.is_default DESC, (ss.site_type = 'MAIN_STORE') DESC, ss.name ASC
       )
@@ -200,6 +219,11 @@ export function normalizeSiteStocksArray(raw: unknown, variantId?: string): Site
       reserved_stock: reserved,
       soft_hold_stock: softHold,
       available_stock: available,
+      is_stock_verified: Boolean(item?.is_stock_verified),
+      stock_verified_at: item?.stock_verified_at
+        ? new Date(item.stock_verified_at).toISOString()
+        : null,
+      stock_verified_by: item?.stock_verified_by ? String(item.stock_verified_by) : null,
     };
   });
 }
@@ -287,7 +311,7 @@ export class SiteStockService {
 
     const pvCurrent =
       lockedVariant?.current_stock !== undefined
-        ? roundStockQty(Math.max(0, Number(lockedVariant.current_stock || 0)))
+        ? roundStockQty(Number(lockedVariant.current_stock || 0))
         : null;
     const pvReserved =
       lockedVariant?.reserved_stock !== undefined
@@ -296,7 +320,7 @@ export class SiteStockService {
 
     if (allRowsRes.rowCount === 0) {
       // Varian belum memiliki baris site_variant_stocks sama sekali (mis. dari import CSV / restrukturisasi)
-      if ((pvCurrent !== null && pvCurrent > 0) || (pvReserved !== null && pvReserved > 0)) {
+      if ((pvCurrent !== null && pvCurrent !== 0) || (pvReserved !== null && pvReserved > 0)) {
         const defRes = await client.query(
           `SELECT id FROM storage_sites WHERE is_default = TRUE LIMIT 1`
         );
@@ -340,8 +364,11 @@ export class SiteStockService {
             allRowsRes.rows[0];
 
           if (anchorRow) {
+            const rawNextAnchorCurrent = Number(anchorRow.current_stock || 0) + diffCurrent;
             const nextAnchorCurrent = roundStockQty(
-              Math.max(0, Number(anchorRow.current_stock || 0) + diffCurrent)
+              anchorRow.is_stock_verified
+                ? Math.max(0, rawNextAnchorCurrent)
+                : rawNextAnchorCurrent
             );
             const nextAnchorReserved = roundStockQty(
               Math.max(0, Number(anchorRow.reserved_stock || 0) + diffReserved)
@@ -516,7 +543,18 @@ export class SiteStockService {
         : roundStockQty(prevSiteSoftHold + rawSoftHoldDelta);
     const softHoldChange = roundStockQty(newSiteSoftHold - prevSiteSoftHold);
 
-    if (newSiteCurrent < 0) {
+    const isUnverifiedRecoveryOrRelease =
+      !siteBefore.is_stock_verified &&
+      params.setCurrentStock === undefined &&
+      currentChange >= 0 &&
+      reservedChange <= 0 &&
+      softHoldChange <= 0;
+    const canBypassNegative = Boolean(
+      !siteBefore.is_stock_verified &&
+        (params.allowNegativeIfUnverified || isUnverifiedRecoveryOrRelease)
+    );
+
+    if (!canBypassNegative && newSiteCurrent < 0) {
       throw new AppHttpError(
         400,
         `Stok di lokasi ${site.name} (${site.code}) tidak boleh bernilai negatif! (Stok saat ini: ${prevSiteCurrent}, Pengurangan: ${Math.abs(currentChange)})`,
@@ -525,7 +563,12 @@ export class SiteStockService {
     }
 
     const totalHeldAfter = roundStockQty(newSiteReserved + newSiteSoftHold);
-    if (!params.skipReservedFloorCheck && totalHeldAfter > 0 && newSiteCurrent < totalHeldAfter) {
+    if (
+      !canBypassNegative &&
+      !params.skipReservedFloorCheck &&
+      totalHeldAfter > 0 &&
+      newSiteCurrent < totalHeldAfter
+    ) {
       const availableBefore = Math.max(
         0,
         roundStockQty(prevSiteCurrent - prevSiteReserved - prevSiteSoftHold)
@@ -658,5 +701,75 @@ export class SiteStockService {
     }
 
     return { site, movementId };
+  }
+
+  /**
+   * Mereset status verifikasi opname suatu varian di satu lokasi kembali ke Belum Opname (is_stock_verified = FALSE).
+   * Berguna bila Admin ingin membuka sementara blokir stok minus untuk hitung ulang stok fisik lokasi tersebut.
+   */
+  static async resetSiteStockVerification(params: {
+    variantId: string;
+    siteId?: string | null;
+    actorName?: string | null;
+    userId?: string | null;
+    reason?: string | null;
+  }): Promise<{
+    site: ResolvedTargetSite;
+    variant: LockedVariantMeta;
+    siteBefore: SiteStockSnapshot;
+    siteAfter: SiteStockSnapshot;
+  }> {
+    const trimmedVariantId = typeof params.variantId === 'string' ? params.variantId.trim() : '';
+    if (!isValidUuid(trimmedVariantId)) {
+      throw new AppHttpError(400, 'ID varian (variant_id) tidak valid.', 'INVALID_VARIANT_ID');
+    }
+    const cleanSiteId = validateOptionalSiteIdentifier(params.siteId, 'site_id');
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const site = await this.resolveTargetSite(client, cleanSiteId);
+      const { variant, siteStock: siteBefore } = await this.lockVariantAndGetSiteStock(
+        client,
+        trimmedVariantId,
+        site.id
+      );
+
+      const updatedRes = await client.query(
+        `UPDATE site_variant_stocks
+         SET is_stock_verified = FALSE,
+             stock_verified_at = NULL,
+             stock_verified_by = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [siteBefore.id]
+      );
+
+      const siteAfter = toSiteSnapshot(updatedRes.rows[0]);
+      await client.query('COMMIT');
+
+      logger.info(
+        'STOCK',
+        `Status verifikasi stok direset ke Belum Opname untuk "${variant.product_name} - ${variant.variant_name}" di ${site.name} (${site.code})`,
+        {
+          variant_id: variant.id,
+          site_id: site.id,
+          site_code: site.code,
+          was_verified: siteBefore.is_stock_verified,
+          current_stock: siteAfter.current_stock,
+          actor: params.actorName || 'Admin',
+          user_id: params.userId || null,
+          reason: params.reason?.trim() || null,
+        }
+      );
+
+      return { site, variant, siteBefore, siteAfter };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

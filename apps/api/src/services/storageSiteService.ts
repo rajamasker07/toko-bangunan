@@ -69,6 +69,11 @@ function mapSiteStockRow(row: any): SiteVariantStock {
     reserved_stock: reservedStock,
     soft_hold_stock: softHoldStock,
     available_stock: availableStock,
+    is_stock_verified: Boolean(row.is_stock_verified),
+    stock_verified_at: row.stock_verified_at
+      ? new Date(row.stock_verified_at).toISOString()
+      : null,
+    stock_verified_by: row.stock_verified_by ? String(row.stock_verified_by) : null,
     ...(row.updated_at ? { updated_at: new Date(row.updated_at).toISOString() } : {}),
   };
 }
@@ -209,6 +214,9 @@ export class StorageSiteService {
         svs.current_stock,
         svs.reserved_stock,
         svs.soft_hold_stock,
+        svs.is_stock_verified,
+        svs.stock_verified_at,
+        svs.stock_verified_by,
         svs.updated_at
       FROM site_variant_stocks svs
       JOIN storage_sites s ON s.id = svs.site_id
@@ -282,6 +290,9 @@ export class StorageSiteService {
         svs.current_stock,
         svs.reserved_stock,
         svs.soft_hold_stock,
+        svs.is_stock_verified,
+        svs.stock_verified_at,
+        svs.stock_verified_by,
         svs.updated_at
       FROM site_variant_stocks svs
       JOIN storage_sites s ON s.id = svs.site_id

@@ -1274,6 +1274,19 @@ export async function runProductImport(
             after: insertedVariant.rows[0] as Record<string, unknown>,
           });
 
+          // Inisialisasi baris site_variant_stocks lokasi default dengan status Belum Opname (is_stock_verified = FALSE)
+          await db.query(
+            `INSERT INTO site_variant_stocks (
+               id, site_id, variant_id, current_stock, reserved_stock, soft_hold_stock, is_stock_verified, created_at, updated_at
+             )
+             SELECT $1, id, $2, $3, 0, 0, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+             FROM storage_sites
+             WHERE is_default = TRUE
+             LIMIT 1
+             ON CONFLICT (site_id, variant_id) DO NOTHING`,
+            [generateUUIDv7(), variantId, Math.max(0, vInitialStock)]
+          );
+
           if (vInitialStock > 0) {
             const movementId = generateUUIDv7();
             const insertedMovement = await db.query(

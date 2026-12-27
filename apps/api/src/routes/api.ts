@@ -412,6 +412,16 @@ router.get(
 
 // Stock Adjustments & Movement Logs
 router.post('/stock/adjust', requirePermission('stock:adjust'), StockController.adjust);
+router.post(
+  '/stock/reset-verification',
+  requirePermission('stock:adjust'),
+  StockController.resetVerification
+);
+router.post(
+  '/stocks/reset-verification',
+  requirePermission('stock:adjust'),
+  StockController.resetVerification
+);
 router.get(
   '/stock/movements',
   requireAnyPermission('stock:read', 'reports:read'),

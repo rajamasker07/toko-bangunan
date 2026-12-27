@@ -1,7 +1,9 @@
 import { Request, Response } from 'express';
-import { hasPermission } from '../config/rbac.js';
+import { canApproveOpname } from '@sahabat/shared/rbac';
+import { getPermissionsForRole, hasPermission } from '../config/rbac.js';
+import { SiteStockService } from '../services/siteStockService.js';
 import { StockService } from '../services/stockService.js';
-import { sendErrorResponse } from '../utils/errors.js';
+import { AppHttpError, sendErrorResponse } from '../utils/errors.js';
 import { resolveIdempotencyKey } from '../utils/idempotency.js';
 import { validateAdjustStockInput } from '../validators/stockValidator.js';
 
@@ -75,6 +77,37 @@ export class StockController {
       });
 
       res.json({ success: true, data: result });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
+
+  static async resetVerification(req: Request, res: Response) {
+    try {
+      const user = req.user!;
+      const perms = getPermissionsForRole(user.role);
+      if (!canApproveOpname(perms, user.role)) {
+        throw new AppHttpError(
+          403,
+          'Hanya Admin/Owner yang berwenang mereset status verifikasi opname stok.',
+          'FORBIDDEN_RESET_STOCK_VERIFICATION'
+        );
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await SiteStockService.resetSiteStockVerification({
+        variantId: body.variant_id,
+        siteId: body.site_id,
+        actorName: user.full_name,
+        userId: user.id,
+        reason: typeof body.reason === 'string' ? body.reason : null,
+      });
+
+      res.json({
+        success: true,
+        data: result,
+        message: `Status stok di ${result.site.name} berhasil direset menjadi Belum Opname.`,
+      });
     } catch (error: unknown) {
       sendErrorResponse(res, error);
     }

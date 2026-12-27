@@ -466,6 +466,7 @@ export class ServiceOrderService {
         variantId: item.variant_id,
         targetSite: item.targetSite,
         softHoldDelta: item.qty_base,
+        allowNegativeIfUnverified: true,
         movement: null,
       });
 
@@ -562,6 +563,7 @@ export class ServiceOrderService {
         allowInactiveSite: true,
         softHoldDelta: -item.qty_base,
         skipReservedFloorCheck: true,
+        allowNegativeIfUnverified: true,
         movement: null,
       });
     }
@@ -985,6 +987,7 @@ export class ServiceOrderService {
               allowInactiveSite: true,
               softHoldDelta: -item.qty_base,
               currentDelta: -item.qty_base,
+              allowNegativeIfUnverified: true,
               movement: {
                 movementType: 'SALE_DEDUCT',
                 referenceNo: order.queue_code,
@@ -1051,6 +1054,7 @@ export class ServiceOrderService {
             allowInactiveSite: true,
             softHoldDelta: -item.qty_base,
             skipReservedFloorCheck: true,
+            allowNegativeIfUnverified: true,
             movement: null,
           });
         }
@@ -1693,6 +1697,7 @@ export class ServiceOrderService {
             allowInactiveSite: true,
             softHoldDelta: -item.qty_remaining_base,
             skipReservedFloorCheck: true,
+            allowNegativeIfUnverified: true,
             movement: null,
           });
         }
@@ -2301,6 +2306,7 @@ export class ServiceOrderService {
           allowInactiveSite: true,
           softHoldDelta: -plan.qtyBase,
           currentDelta: -plan.qtyBase,
+          allowNegativeIfUnverified: true,
           movement: {
             movementType: 'SALE_DEDUCT',
             referenceNo: String(ticket.ticket_code),

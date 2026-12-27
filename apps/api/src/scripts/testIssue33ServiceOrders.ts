@@ -189,6 +189,16 @@ async function runTests() {
       assert.equal(adjRes.status, 200);
     }
 
+    // Tandai stok fixture telah terverifikasi opname agar skenario guardrail anti double-sell diuji
+    await query(
+      `UPDATE site_variant_stocks
+       SET is_stock_verified = TRUE,
+           stock_verified_at = CURRENT_TIMESTAMP,
+           stock_verified_by = 'Owner Uji 33'
+       WHERE variant_id = $1`,
+      [variantId]
+    );
+
     // 3. Pelayanan buat nota P-... (menahan 7 dus di Toko + 1 palet (10 dus) di Gudang 1)
     const createOrder1Res = await httpJson(
       baseUrl,

@@ -205,7 +205,7 @@ export class ReservationService {
       );
       const availableStock = siteStock.available_stock;
 
-      if (availableStock < qtyReservedBase) {
+      if (siteStock.is_stock_verified && availableStock < qtyReservedBase) {
         throw new Error(
           `Stok di ${targetSite.name} tidak mencukupi untuk "${variant.product_name} - ${variant.variant_name}". Stok tersedia: ${availableStock}, dibutuhkan: ${qtyReservedBase} (Stok fisik: ${currentStock}, Ditahan sebelumnya: ${currentReserved})`
         );
@@ -235,6 +235,7 @@ export class ReservationService {
         variantId: item.variant_id,
         targetSite,
         reservedDelta: qtyReservedBase,
+        allowNegativeIfUnverified: true,
         movement: {
           movementType: 'RESERVATION_HOLD',
           quantityChangeOverride: 0,
@@ -867,7 +868,7 @@ export class ReservationService {
         );
         const currentStock = siteStock.current_stock;
 
-        if (currentStock < pickupQtyBase) {
+        if (siteStock.is_stock_verified && currentStock < pickupQtyBase) {
           throw new Error(
             `Stok fisik di ${targetSite.name} (${currentStock}) tidak cukup untuk pengambilan ${pickupQtyBase} unit "${itemRow.product_name} - ${itemRow.variant_name}"`
           );
@@ -889,6 +890,7 @@ export class ReservationService {
           currentDelta: -pickupQtyBase,
           reservedDelta: -pickupQtyBase,
           skipReservedFloorCheck: true,
+          allowNegativeIfUnverified: true,
           movement: {
             movementType: 'RESERVATION_PICKUP',
             referenceNo: reservation.reservation_code,
@@ -1089,6 +1091,7 @@ export class ReservationService {
             allowInactiveSite: true,
             reservedDelta: -uncollectedBase,
             skipReservedFloorCheck: true,
+            allowNegativeIfUnverified: true,
             movement: {
               movementType: 'RESERVATION_RELEASE',
               quantityChangeOverride: 0,
@@ -1203,6 +1206,7 @@ export class ReservationService {
             allowInactiveSite: true,
             reservedDelta: -uncollectedBase,
             skipReservedFloorCheck: true,
+            allowNegativeIfUnverified: true,
             movement: {
               movementType: 'RESERVATION_RELEASE',
               quantityChangeOverride: 0,
