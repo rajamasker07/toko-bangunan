@@ -145,6 +145,7 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
     const baseUnit = getBaseUnit(units) || units[0];
     const baseUnitName = baseUnit?.unit_name || 'Unit';
     const allSiteRows = buildVariantSiteStockRows(activeVariant, sortedSites);
+    const hasUnverifiedSite = allSiteRows.some((sr) => !sr.is_stock_verified);
     const siteRows =
       siteFilterId === 'ALL'
         ? allSiteRows
@@ -154,7 +155,14 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
       <View style={styles.productCard}>
         <View style={styles.productHeader}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.productTitle}>{item.name}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={styles.productTitle}>{item.name}</Text>
+              {hasUnverifiedSite ? (
+                <View style={styles.unverifiedBadge}>
+                  <Text style={styles.unverifiedBadgeText}>⚠️ Belum Opname</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={styles.productMeta}>
               {item.category_name || 'Umum'}
               {item.brand ? ` • ${item.brand}` : ''} • SKU: {activeVariant.sku || item.sku}

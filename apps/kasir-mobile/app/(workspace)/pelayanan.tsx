@@ -428,12 +428,20 @@ export default function PelayananWorkspaceScreen() {
     const baseUnit = getBaseUnit(units) || units[0];
     const baseUnitName = baseUnit?.unit_name || 'Unit';
     const siteRows = buildVariantSiteStockRows(activeVariant, sortedSites);
+    const hasUnverifiedSite = siteRows.some((sr) => !sr.is_stock_verified);
 
     return (
       <View style={styles.productCard}>
         <View style={styles.productHeader}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.productTitle}>{item.name}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={styles.productTitle}>{item.name}</Text>
+              {hasUnverifiedSite ? (
+                <View style={styles.unverifiedBadge}>
+                  <Text style={styles.unverifiedBadgeText}>⚠️ Belum Opname</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={styles.productMeta}>
               {item.category_name || 'Umum'}
               {item.brand ? ` • ${item.brand}` : ''} • SKU: {activeVariant.sku || item.sku}
@@ -477,7 +485,8 @@ export default function PelayananWorkspaceScreen() {
         <View style={styles.siteStockGrid}>
           {siteRows.map((sr) => {
             const isMain = sr.site_type === 'MAIN_STORE';
-            const outOfStock = sr.available_stock <= 0;
+            const isUnverified = !sr.is_stock_verified;
+            const outOfStock = !isUnverified && sr.available_stock <= 0;
             const totalHeld = roundQty(sr.reserved_stock + sr.soft_hold_stock);
 
             return (
@@ -505,7 +514,19 @@ export default function PelayananWorkspaceScreen() {
                   </View>
                 </View>
 
-                <Text style={[styles.siteStockValue, outOfStock && styles.siteStockValueEmpty]}>
+                {isUnverified ? (
+                  <View style={styles.unverifiedBadge}>
+                    <Text style={styles.unverifiedBadgeText}>Belum Opname</Text>
+                  </View>
+                ) : null}
+
+                <Text
+                  style={[
+                    styles.siteStockValue,
+                    outOfStock && styles.siteStockValueEmpty,
+                    isUnverified && styles.siteStockValueUnverified,
+                  ]}
+                >
                   Bebas Jual: {formatQty(sr.available_stock)} {baseUnitName}
                 </Text>
 
@@ -1278,6 +1299,18 @@ const styles = StyleSheet.create({
   siteTypeText: { fontSize: 10, fontWeight: '700', color: '#334155' },
   siteStockValue: { fontSize: 14, fontWeight: '800', color: '#047857' },
   siteStockValueEmpty: { color: '#94a3b8' },
+  siteStockValueUnverified: { color: '#b45309' },
+  unverifiedBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#fef3c7',
+    borderColor: '#f59e0b',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginBottom: 2,
+  },
+  unverifiedBadgeText: { fontSize: 10, fontWeight: '800', color: '#92400e' },
   siteHeldCaption: { fontSize: 11, color: '#b45309', fontWeight: '600' },
   quickAddBtn: {
     flexDirection: 'row',
