@@ -1213,6 +1213,12 @@ export async function initializeDatabase() {
         variance_qty NUMERIC(12, 2),
         variance_pct NUMERIC(10, 2),
         requires_approval BOOLEAN DEFAULT FALSE NOT NULL,
+        was_unverified_at_count BOOLEAN NOT NULL DEFAULT FALSE,
+        stock_at_count NUMERIC(12, 2),
+        commit_status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+          CONSTRAINT chk_stock_opname_items_commit_status
+          CHECK (commit_status IN ('PENDING', 'COMMITTED', 'CONFLICT')),
+        commit_conflict_reason TEXT,
         committed_previous_stock NUMERIC(12, 2),
         committed_stock_change NUMERIC(12, 2),
         committed_new_stock NUMERIC(12, 2),
@@ -1229,6 +1235,63 @@ export async function initializeDatabase() {
       CREATE INDEX IF NOT EXISTS idx_stock_opname_items_variant ON stock_opname_items(variant_id);
       CREATE INDEX IF NOT EXISTS idx_stock_opname_items_product ON stock_opname_items(product_id);
       CREATE INDEX IF NOT EXISTS idx_stock_opname_items_approval ON stock_opname_items(session_id, requires_approval);
+    `);
+
+    // Migrasi idempoten Issue #64: kolom auto-rebase delta & status commit per item opname
+    if (!(await columnExists(client, 'stock_opname_items', 'was_unverified_at_count'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_items ADD COLUMN was_unverified_at_count BOOLEAN NOT NULL DEFAULT FALSE;'
+      );
+    }
+    if (!(await columnExists(client, 'stock_opname_items', 'stock_at_count'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_items ADD COLUMN stock_at_count NUMERIC(12, 2);'
+      );
+      await client.query(
+        `UPDATE stock_opname_items
+         SET stock_at_count = system_stock_snapshot
+         WHERE counted_qty_base IS NOT NULL AND stock_at_count IS NULL;`
+      );
+    }
+    if (!(await columnExists(client, 'stock_opname_items', 'commit_status'))) {
+      await client.query(`
+        ALTER TABLE stock_opname_items
+        ADD COLUMN commit_status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+          CONSTRAINT chk_stock_opname_items_commit_status
+          CHECK (commit_status IN ('PENDING', 'COMMITTED', 'CONFLICT'));
+      `);
+      await client.query(
+        `UPDATE stock_opname_items
+         SET commit_status = 'COMMITTED'
+         WHERE committed_new_stock IS NOT NULL;`
+      );
+    }
+    if (!(await columnExists(client, 'stock_opname_items', 'commit_conflict_reason'))) {
+      await client.query(
+        'ALTER TABLE stock_opname_items ADD COLUMN commit_conflict_reason TEXT;'
+      );
+    }
+    const hasCommitStatusConstraint = await client.query(`
+      SELECT 1
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE nsp.nspname = current_schema()
+        AND rel.relname = 'stock_opname_items'
+        AND con.contype = 'c'
+        AND con.conname = 'chk_stock_opname_items_commit_status'
+      LIMIT 1
+    `);
+    if ((hasCommitStatusConstraint.rowCount ?? 0) === 0) {
+      await client.query(`
+        ALTER TABLE stock_opname_items
+        ADD CONSTRAINT chk_stock_opname_items_commit_status
+        CHECK (commit_status IN ('PENDING', 'COMMITTED', 'CONFLICT'));
+      `);
+    }
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_stock_opname_items_commit_status
+        ON stock_opname_items(session_id, commit_status);
     `);
 
     // 8h. Warehouse Locations & Variant Locations (Manajemen Lokasi Rak / Zona Gudang — Issue #18)
@@ -1519,15 +1582,76 @@ export async function initializeDatabase() {
         id UUID PRIMARY KEY,
         site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
         variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
-        current_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
+        current_stock NUMERIC(12, 2) NOT NULL DEFAULT 0,
         reserved_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (reserved_stock >= 0),
         soft_hold_stock NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (soft_hold_stock >= 0),
+        is_stock_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        stock_verified_at TIMESTAMPTZ,
+        stock_verified_by VARCHAR(100),
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        CONSTRAINT uq_site_variant_stock UNIQUE (site_id, variant_id)
+        CONSTRAINT uq_site_variant_stock UNIQUE (site_id, variant_id),
+        CONSTRAINT chk_site_variant_stocks_current_stock_verified
+          CHECK (NOT is_stock_verified OR current_stock >= 0)
       );
       CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_site ON site_variant_stocks(site_id);
       CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_variant ON site_variant_stocks(variant_id);
+    `);
+
+    // Migrasi idempoten Issue #64: status verifikasi stok (Belum Opname) & guardrail negatif bersyarat
+    if (!(await columnExists(client, 'site_variant_stocks', 'is_stock_verified'))) {
+      await client.query(
+        'ALTER TABLE site_variant_stocks ADD COLUMN is_stock_verified BOOLEAN NOT NULL DEFAULT FALSE;'
+      );
+    }
+    if (!(await columnExists(client, 'site_variant_stocks', 'stock_verified_at'))) {
+      await client.query(
+        'ALTER TABLE site_variant_stocks ADD COLUMN stock_verified_at TIMESTAMPTZ;'
+      );
+    }
+    if (!(await columnExists(client, 'site_variant_stocks', 'stock_verified_by'))) {
+      await client.query(
+        'ALTER TABLE site_variant_stocks ADD COLUMN stock_verified_by VARCHAR(100);'
+      );
+    }
+    const legacyStockConstraints = await client.query(`
+      SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE nsp.nspname = current_schema()
+        AND rel.relname = 'site_variant_stocks'
+        AND con.contype = 'c'
+        AND pg_get_constraintdef(con.oid) ILIKE '%current_stock%'
+        AND pg_get_constraintdef(con.oid) NOT ILIKE '%is_stock_verified%'
+    `);
+    for (const row of legacyStockConstraints.rows as Array<{ conname: string }>) {
+      await client.query(
+        `ALTER TABLE site_variant_stocks DROP CONSTRAINT IF EXISTS "${row.conname}"`
+      );
+    }
+    const hasVerifiedStockConstraint = await client.query(`
+      SELECT 1
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE nsp.nspname = current_schema()
+        AND rel.relname = 'site_variant_stocks'
+        AND con.contype = 'c'
+        AND pg_get_constraintdef(con.oid) ILIKE '%is_stock_verified%'
+      LIMIT 1
+    `);
+    if ((hasVerifiedStockConstraint.rowCount ?? 0) === 0) {
+      await client.query(`
+        ALTER TABLE site_variant_stocks
+        ADD CONSTRAINT chk_site_variant_stocks_current_stock_verified
+        CHECK (NOT is_stock_verified OR current_stock >= 0);
+      `);
+    }
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_unverified
+        ON site_variant_stocks (site_id, variant_id)
+        WHERE is_stock_verified = FALSE;
     `);
 
     // Tautan opsional warehouse_locations -> storage_sites (kompatibel PostgreSQL 9.5+)
