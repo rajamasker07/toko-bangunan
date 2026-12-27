@@ -41,8 +41,14 @@ import {
   FEATURE_FLAG_KEYS,
 } from '../featureFlags.js';
 import {
+  STOCK_OPNAME_ITEM_COMMIT_STATUSES,
+  STOCK_OPNAME_SCOPE_TYPES,
   WAREHOUSE_PICKUP_TICKET_STATUSES,
   type HandoverPickupTicketRequest,
+  type QuickOpnameRequest,
+  type QuickOpnameResponse,
+  type SiteVariantStock,
+  type StockOpnameItemCommitStatus,
   type WarehousePickupHandover,
   type WarehousePickupTicket,
   type WarehousePickupTicketStatus,
@@ -240,6 +246,123 @@ function run(): void {
   assert.equal(sampleTicket.handovers?.[0].trip_number, 1);
   assert.equal(sampleTicket.items[0].qty_remaining, 5);
   assert.equal(sampleHandoverReq.items?.[0].qty_unit, 5);
+
+  // 7. Realtime Stock Opname & Quick Opname contracts (Issue #65)
+  assert.ok(STOCK_OPNAME_SCOPE_TYPES.includes('QUICK'));
+  assert.deepEqual(STOCK_OPNAME_ITEM_COMMIT_STATUSES, ['PENDING', 'COMMITTED', 'CONFLICT']);
+  const commitStatus: StockOpnameItemCommitStatus = STOCK_OPNAME_ITEM_COMMIT_STATUSES[1];
+  assert.equal(commitStatus, 'COMMITTED');
+
+  const unverifiedSiteStock: SiteVariantStock = {
+    site_id: 'site-1',
+    variant_id: 'var-1',
+    current_stock: -3,
+    reserved_stock: 0,
+    soft_hold_stock: 0,
+    available_stock: -3,
+    is_stock_verified: false,
+    stock_verified_at: null,
+    stock_verified_by: null,
+  };
+  assert.equal(unverifiedSiteStock.is_stock_verified, false);
+
+  const quickReq: QuickOpnameRequest = {
+    site_id: 'site-1',
+    variant_id: 'var-1',
+    counted_qty_base: 10,
+    stock_at_count: 12,
+  };
+  const quickRes: QuickOpnameResponse = {
+    session: {
+      id: 'sess-1',
+      session_code: 'QOP-001',
+      title: 'Quick Opname',
+      scope_type: 'QUICK',
+      category_id: null,
+      category_name: null,
+      zone_name: null,
+      is_blind_count: true,
+      is_blind_masked: false,
+      status: 'COMPLETED',
+      notes: null,
+      approval_threshold_snapshot: {
+        abs_qty_threshold: 5,
+        pct_threshold: 10,
+        always_require_approval: false,
+      },
+      created_by_user_id: null,
+      created_by_name: 'Gudang',
+      submitted_by_user_id: null,
+      submitted_by_name: null,
+      submitted_at: null,
+      submit_notes: null,
+      reviewed_by_user_id: null,
+      reviewed_by_name: null,
+      reviewed_at: null,
+      review_notes: null,
+      committed_at: null,
+      cancelled_at: null,
+      cancel_reason: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      total_items: 1,
+      counted_items: 1,
+      uncounted_items: 0,
+      items_with_variance: 1,
+      items_requiring_approval: 0,
+      total_variance_abs: 2,
+    },
+    item: {
+      id: 'item-1',
+      session_id: 'sess-1',
+      product_id: 'prod-1',
+      product_name: 'Semen',
+      product_sku: 'SMN-01',
+      category_name: null,
+      variant_id: 'var-1',
+      variant_name: '50kg',
+      variant_sku: 'SMN-01-50',
+      variant_barcode: null,
+      base_unit: 'Sak',
+      units: [],
+      counted_qty_base: quickReq.counted_qty_base,
+      count_breakdown: [],
+      location_note: null,
+      notes: null,
+      counted_by_user_id: null,
+      counted_by_name: 'Gudang',
+      counted_at: new Date().toISOString(),
+      system_stock_snapshot: 12,
+      reserved_stock_snapshot: 0,
+      live_current_stock: 11,
+      live_reserved_stock: 0,
+      variance_qty: -2,
+      variance_pct: -16.67,
+      requires_approval: false,
+      below_live_reserved: false,
+      base_buy_price: null,
+      estimated_variance_buy_value: null,
+      committed_previous_stock: 11,
+      committed_stock_change: -2,
+      committed_new_stock: 9,
+      stock_movement_id: null,
+      was_unverified_at_count: true,
+      stock_at_count: 12,
+      live_drift_since_count: -1,
+      rebased_new_stock: 9,
+      commit_status: 'COMMITTED',
+      commit_conflict_reason: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    commit_status: 'COMMITTED',
+    rebased_new_stock: 9,
+    live_drift_since_count: -1,
+    verified_now: true,
+    requires_approval: false,
+  };
+  assert.equal(quickRes.commit_status, 'COMMITTED');
+  assert.equal(quickRes.item.rebased_new_stock, 9);
 
   console.log('✅ Semua unit test @sahabat/shared LULUS!');
 }

@@ -649,8 +649,17 @@ export const STOCK_OPNAME_SCOPE_TYPES = [
   'ZONE',
   'LOW_STOCK',
   'CUSTOM',
+  'QUICK',
 ] as const;
 export type StockOpnameScopeType = (typeof STOCK_OPNAME_SCOPE_TYPES)[number];
+
+export const STOCK_OPNAME_ITEM_COMMIT_STATUSES = [
+  'PENDING',
+  'COMMITTED',
+  'CONFLICT',
+] as const;
+export type StockOpnameItemCommitStatus =
+  (typeof STOCK_OPNAME_ITEM_COMMIT_STATUSES)[number];
 
 export interface OpnameApprovalConfig {
   abs_qty_threshold: number;
@@ -754,8 +763,34 @@ export interface StockOpnameItem<TUnit = SharedVariantUnitRecord> {
   committed_stock_change: number | null;
   committed_new_stock: number | null;
   stock_movement_id: string | null;
+  was_unverified_at_count?: boolean;
+  stock_at_count?: number | null;
+  live_drift_since_count?: number | null;
+  rebased_new_stock?: number | null;
+  commit_status?: StockOpnameItemCommitStatus;
+  commit_conflict_reason?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface QuickOpnameRequest {
+  site_id?: string | null;
+  variant_id: string;
+  counted_qty_base: number;
+  count_breakdown?: StockOpnameCountBreakdownItem[];
+  stock_at_count?: number | null;
+  location_note?: string | null;
+  notes?: string | null;
+}
+
+export interface QuickOpnameResponse<TUnit = SharedVariantUnitRecord> {
+  session: StockOpnameSessionSummary;
+  item: StockOpnameItem<TUnit>;
+  commit_status: StockOpnameItemCommitStatus;
+  rebased_new_stock: number | null;
+  live_drift_since_count: number | null;
+  verified_now: boolean;
+  requires_approval: boolean;
 }
 
 export interface StockOpnameSessionDetail<TUnit = SharedVariantUnitRecord>
@@ -883,6 +918,9 @@ export interface SiteVariantStock {
   reserved_stock: number;
   soft_hold_stock: number;
   available_stock: number;
+  is_stock_verified?: boolean;
+  stock_verified_at?: string | null;
+  stock_verified_by?: string | null;
   updated_at?: string;
 }
 
