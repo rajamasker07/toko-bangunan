@@ -544,6 +544,11 @@ router.get(
   StockOpnameController.getById
 );
 router.post(
+  '/stock-opnames/quick',
+  requirePermission('stock:adjust'),
+  StockOpnameController.quick
+);
+router.post(
   '/stock-opnames',
   requirePermission('stock:adjust'),
   StockOpnameController.create

@@ -10,6 +10,7 @@ import {
   saveIdempotencyResult,
 } from '../utils/idempotency.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
+import { logger } from '../utils/logger.js';
 import { roundStockQty } from '../validators/stockValidator.js';
 import { SiteStockService, type SiteStockSnapshot } from './siteStockService.js';
 import {
@@ -21,6 +22,7 @@ import {
   validateCancelOpnameInput,
   validateCreateOpnameSessionInput,
   validateOpnameConfigInput,
+  validateQuickOpnameInput,
   validateRecordOpnameItemInput,
   validateRejectOpnameInput,
   validateSubmitOpnameInput,
@@ -746,6 +748,19 @@ export class StockOpnameService {
           ? roundStockQty(Number(r.variance_pct))
           : null;
       const requiresApproval = Boolean(r.requires_approval);
+      const wasUnverifiedAtCount = Boolean(r.was_unverified_at_count);
+      const stockAtCount =
+        r.stock_at_count !== null && r.stock_at_count !== undefined
+          ? roundStockQty(Number(r.stock_at_count))
+          : null;
+      const liveDriftSinceCount =
+        stockAtCount !== null ? roundStockQty(liveCurrent - stockAtCount) : null;
+      const rebasedNewStock =
+        isCounted && countedQty !== null && stockAtCount !== null
+          ? roundStockQty(liveCurrent + (countedQty - stockAtCount))
+          : null;
+      const commitStatus = (r.commit_status || 'PENDING') as 'PENDING' | 'COMMITTED' | 'CONFLICT';
+      const commitConflictReason = r.commit_conflict_reason ?? null;
       const baseBuyPrice = Number(r.base_buy_price || 0);
       const estVarianceBuyVal =
         includeBuyPrice && varianceQty !== null
@@ -824,6 +839,12 @@ export class StockOpnameService {
             ? roundStockQty(Number(r.committed_new_stock))
             : null,
         stock_movement_id: r.stock_movement_id ?? null,
+        was_unverified_at_count: wasUnverifiedAtCount,
+        stock_at_count: isBlindMasked ? null : stockAtCount,
+        live_drift_since_count: isBlindMasked ? null : liveDriftSinceCount,
+        rebased_new_stock: isBlindMasked ? null : rebasedNewStock,
+        commit_status: commitStatus,
+        commit_conflict_reason: commitConflictReason,
         created_at: new Date(r.created_at).toISOString(),
         updated_at: new Date(r.updated_at).toISOString(),
       };
@@ -1290,66 +1311,11 @@ export class StockOpnameService {
 
       const config = normalizeOpnameConfig(session.approval_threshold_snapshot);
 
-      // Issue #20 + #29: Validasi optimistik expected_previous_stock terhadap saldo lokasi sesi
-      if (!input.clear_count && input.expected_previous_stock !== undefined) {
-        const { variant: liveVr, siteStock: liveSiteStock } =
-          await SiteStockService.lockVariantAndGetSiteStock(client, variantId.trim(), targetSite.id);
-        const liveCurrent = liveSiteStock.current_stock;
-        const liveReserved = roundStockQty(
-          liveSiteStock.reserved_stock + liveSiteStock.soft_hold_stock
-        );
-        if (Math.abs(liveCurrent - input.expected_previous_stock) > 0.001) {
-          const recentRes = await client.query(
-            `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
-                    reference_no, notes, created_by, created_at
-             FROM stock_movements
-             WHERE variant_id = $1
-               AND (site_id = $2 OR site_id IS NULL)
-             ORDER BY created_at DESC
-             LIMIT 5`,
-            [liveVr.id, targetSite.id]
-          );
-          const countedQty = input.counted_qty_base!;
-          const offlineDelta = roundStockQty(countedQty - input.expected_previous_stock);
-          throw new AppHttpError(
-            409,
-            `Konflik stok opname pada ${liveVr.product_name} (${liveVr.variant_name}) di ${targetSite.name}: stok server berubah dari ${input.expected_previous_stock} menjadi ${liveCurrent} saat perangkat offline.`,
-            'STOCK_OPNAME_CONFLICT',
-            {
-              conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
-              session_id: session.id,
-              session_code: session.session_code,
-              site_id: targetSite.id,
-              site_code: targetSite.code,
-              site_name: targetSite.name,
-              variant_id: liveVr.id,
-              product_id: liveVr.product_id,
-              product_name: liveVr.product_name,
-              variant_name: liveVr.variant_name,
-              sku: liveVr.sku,
-              expected_previous_stock: input.expected_previous_stock,
-              server_current_stock: liveCurrent,
-              server_reserved_stock: liveReserved,
-              server_available_stock: liveSiteStock.available_stock,
-              submitted_mode: 'SET',
-              submitted_amount: countedQty,
-              offline_delta: offlineDelta,
-              suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
-              recent_movements: recentRes.rows.map((m: any) => ({
-                id: m.id,
-                movement_type: m.movement_type,
-                previous_stock: roundStockQty(Number(m.previous_stock)),
-                quantity_change: roundStockQty(Number(m.quantity_change)),
-                current_stock: roundStockQty(Number(m.current_stock)),
-                reference_no: m.reference_no ?? null,
-                notes: m.notes ?? null,
-                created_by: m.created_by ?? 'System',
-                created_at: new Date(m.created_at).toISOString(),
-              })),
-            }
-          );
-        }
-      }
+      const { siteStock: liveSiteStock } = await SiteStockService.lockVariantAndGetSiteStock(
+        client,
+        variantId.trim(),
+        targetSite.id
+      );
 
       if (input.clear_count) {
         await client.query(
@@ -1359,6 +1325,10 @@ export class StockOpnameService {
                variance_qty = NULL,
                variance_pct = NULL,
                requires_approval = FALSE,
+               was_unverified_at_count = FALSE,
+               stock_at_count = NULL,
+               commit_status = 'PENDING',
+               commit_conflict_reason = NULL,
                location_note = COALESCE($2, location_note),
                notes = COALESCE($3, notes),
                counted_by_user_id = NULL,
@@ -1374,7 +1344,11 @@ export class StockOpnameService {
         );
       } else {
         const countedQty = input.counted_qty_base!;
-        const variance = computeItemVariance(systemSnapshot, countedQty, config);
+        const stockAtCount =
+          input.stock_at_count ?? input.expected_previous_stock ?? liveSiteStock.current_stock;
+        const wasUnverifiedAtCount = !liveSiteStock.is_stock_verified;
+        const variance = computeItemVariance(stockAtCount, countedQty, config);
+        const requiresApproval = wasUnverifiedAtCount ? false : variance.requires_approval;
 
         await client.query(
           `UPDATE stock_opname_items
@@ -1383,6 +1357,10 @@ export class StockOpnameService {
                variance_qty = $4,
                variance_pct = $5,
                requires_approval = $6,
+               was_unverified_at_count = $13,
+               stock_at_count = $14,
+               commit_status = 'PENDING',
+               commit_conflict_reason = NULL,
                location_note = CASE WHEN $7::boolean THEN $8 ELSE location_note END,
                notes = CASE WHEN $9::boolean THEN $10 ELSE notes END,
                counted_by_user_id = $11,
@@ -1396,13 +1374,15 @@ export class StockOpnameService {
             JSON.stringify(input.count_breakdown),
             variance.variance_qty,
             variance.variance_pct,
-            variance.requires_approval,
+            requiresApproval,
             input.location_note !== undefined,
             input.location_note ?? null,
             input.notes !== undefined,
             input.notes ?? null,
             actor.userId,
             actor.fullName,
+            wasUnverifiedAtCount,
+            stockAtCount,
           ]
         );
       }
@@ -1479,7 +1459,8 @@ export class StockOpnameService {
       }
 
       const itemsRes = await client.query(
-        `SELECT id, variant_id, system_stock_snapshot, counted_qty_base, requires_approval
+        `SELECT id, variant_id, system_stock_snapshot, stock_at_count, was_unverified_at_count,
+                counted_qty_base, requires_approval, commit_status
          FROM stock_opname_items
          WHERE session_id = $1`,
         [session.id]
@@ -1517,16 +1498,25 @@ export class StockOpnameService {
 
       // Gunakan konfigurasi terbaru saat submit sekaligus menyimpannya sebagai snapshot final
       const latestConfig = await this.readConfig(client);
-      let hasFlaggedItem = false;
+      let hasFlaggedVerifiedItem = false;
+      let hasAnyVerifiedItem = false;
 
       for (const row of countedRows) {
+        if (row.commit_status === 'COMMITTED') continue;
+        const wasUnverified = Boolean(row.was_unverified_at_count);
+        const baseline =
+          row.stock_at_count !== null && row.stock_at_count !== undefined
+            ? Number(row.stock_at_count)
+            : Number(row.system_stock_snapshot);
         const variance = computeItemVariance(
-          Number(row.system_stock_snapshot),
+          baseline,
           Number(row.counted_qty_base),
           latestConfig
         );
-        if (variance.requires_approval) {
-          hasFlaggedItem = true;
+        const reqApproval = wasUnverified ? false : variance.requires_approval;
+        if (!wasUnverified) {
+          hasAnyVerifiedItem = true;
+          if (reqApproval) hasFlaggedVerifiedItem = true;
         }
         await client.query(
           `UPDATE stock_opname_items
@@ -1535,14 +1525,17 @@ export class StockOpnameService {
                requires_approval = $4,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1`,
-          [row.id, variance.variance_qty, variance.variance_pct, variance.requires_approval]
+          [row.id, variance.variance_qty, variance.variance_pct, reqApproval]
         );
       }
 
       const approver = canApproveOpname(actor.role);
       const needsApproval =
-        !approver && (latestConfig.always_require_approval || hasFlaggedItem);
+        !approver &&
+        hasAnyVerifiedItem &&
+        (latestConfig.always_require_approval || hasFlaggedVerifiedItem);
 
+      let newlyVerifiedLogCount = 0;
       if (needsApproval) {
         await client.query(
           `UPDATE stock_opname_sessions
@@ -1563,8 +1556,8 @@ export class StockOpnameService {
           ]
         );
       } else {
-        // Auto-commit langsung (selisih kecil atau disubmit langsung oleh Admin/Owner)
-        await this.commitCountedItemsTx(client, {
+        // Auto-commit langsung dengan auto-rebase delta & partial guardrail per item
+        const commitResult = await this.commitCountedItemsTx(client, {
           sessionId: session.id,
           sessionCode: session.session_code,
           sessionTitle: session.title,
@@ -1573,22 +1566,24 @@ export class StockOpnameService {
           notePrefix: input.submit_notes
             ? `Opname ${session.session_code} (${session.title}) — ${input.submit_notes}`
             : `Opname ${session.session_code} (${session.title})`,
-          enforceExpectedStock: input.enforce_expected_stock,
-          expectedStocks: input.expected_stocks,
         });
+        newlyVerifiedLogCount = commitResult.newlyVerifiedItems.length;
+
+        const nextSessionStatus: StockOpnameStatus =
+          commitResult.conflictCount > 0 ? 'IN_PROGRESS' : 'COMPLETED';
 
         await client.query(
           `UPDATE stock_opname_sessions
-           SET status = 'COMPLETED',
+           SET status = $7::varchar,
                approval_threshold_snapshot = $2::jsonb,
                submitted_by_user_id = $3,
                submitted_by_name = $4,
                submitted_at = CURRENT_TIMESTAMP,
                submit_notes = $5,
-               reviewed_by_user_id = CASE WHEN $6::boolean THEN $3 ELSE reviewed_by_user_id END,
-               reviewed_by_name = CASE WHEN $6::boolean THEN $4 ELSE reviewed_by_name END,
-               reviewed_at = CASE WHEN $6::boolean THEN CURRENT_TIMESTAMP ELSE reviewed_at END,
-               committed_at = CURRENT_TIMESTAMP,
+               reviewed_by_user_id = CASE WHEN $6::boolean AND $7::varchar = 'COMPLETED' THEN $3 ELSE reviewed_by_user_id END,
+               reviewed_by_name = CASE WHEN $6::boolean AND $7::varchar = 'COMPLETED' THEN $4 ELSE reviewed_by_name END,
+               reviewed_at = CASE WHEN $6::boolean AND $7::varchar = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE reviewed_at END,
+               committed_at = CASE WHEN $7::varchar = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE committed_at END,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1`,
           [
@@ -1598,6 +1593,7 @@ export class StockOpnameService {
             actor.fullName,
             input.submit_notes ?? null,
             approver,
+            nextSessionStatus,
           ]
         );
       }
@@ -1616,6 +1612,13 @@ export class StockOpnameService {
       }
 
       await client.query('COMMIT');
+      if (newlyVerifiedLogCount > 0) {
+        logger.info(
+          'STOCK_OPNAME',
+          `Opname awal selesai: ${newlyVerifiedLogCount} item kini terverifikasi pada sesi ${session.session_code}.`,
+          { session_id: session.id, session_code: session.session_code, actor: actor.fullName }
+        );
+      }
       return detail!;
     } catch (error) {
       await client.query('ROLLBACK');
@@ -1683,7 +1686,7 @@ export class StockOpnameService {
         );
       }
 
-      await this.commitCountedItemsTx(client, {
+      const commitResult = await this.commitCountedItemsTx(client, {
         sessionId: session.id,
         sessionCode: session.session_code,
         sessionTitle: session.title,
@@ -1694,17 +1697,20 @@ export class StockOpnameService {
           : `Opname Disetujui ${session.session_code} (${session.title})`,
       });
 
+      const nextStatus: StockOpnameStatus =
+        commitResult.conflictCount > 0 ? 'IN_PROGRESS' : 'COMPLETED';
+
       await client.query(
         `UPDATE stock_opname_sessions
-         SET status = 'COMPLETED',
+         SET status = $5::varchar,
              reviewed_by_user_id = $2,
              reviewed_by_name = $3,
              reviewed_at = CURRENT_TIMESTAMP,
              review_notes = $4,
-             committed_at = CURRENT_TIMESTAMP,
+             committed_at = CASE WHEN $5::varchar = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE committed_at END,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
-        [session.id, actor.userId, actor.fullName, input.review_notes ?? null]
+        [session.id, actor.userId, actor.fullName, input.review_notes ?? null, nextStatus]
       );
 
       const detail = await this.getSessionByIdOrCode(session.id, actor, client);
@@ -1865,10 +1871,11 @@ export class StockOpnameService {
   }
 
   /**
-   * Batch commit transaksional semua item terhitung pada 1 sesi opname:
+   * Batch commit transaksional semua item terhitung yang belum COMMITTED pada 1 sesi opname:
    * - Lock product_variants secara deterministik (ORDER BY id ASC FOR UPDATE)
-   * - Validasi counted_qty_base >= live_reserved_stock
-   * - Update stok & catat stock_movements (STOCK_OPNAME) hanya jika liveDelta !== 0
+   * - Auto-rebase delta: rebasedNewQty = liveCurrent + (countedQty - stockAtCount)
+   * - Guardrail per item: jika rebasedNewQty < 0 atau < (liveReserved + liveSoftHold), tandai item CONFLICT
+   * - Item valid lain tetap COMMITTED & site_variant_stocks.is_stock_verified = TRUE
    */
   private static async commitCountedItemsTx(
     client: PoolClient,
@@ -1879,10 +1886,12 @@ export class StockOpnameService {
       siteId?: string | null;
       actor: StockOpnameActor;
       notePrefix: string;
-      enforceExpectedStock?: boolean;
-      expectedStocks?: Record<string, number>;
     }
-  ) {
+  ): Promise<{
+    committedCount: number;
+    conflictCount: number;
+    newlyVerifiedItems: Array<{ variantId: string; productName: string; variantName: string; siteCode: string }>;
+  }> {
     const targetSite = await SiteStockService.resolveTargetSite(client, params.siteId);
 
     const itemsRes = await client.query(
@@ -1891,22 +1900,22 @@ export class StockOpnameService {
          i.product_id,
          i.variant_id,
          i.system_stock_snapshot,
+         i.stock_at_count,
+         i.was_unverified_at_count,
          i.counted_qty_base,
+         i.commit_status,
          i.notes,
          i.location_note
        FROM stock_opname_items i
        WHERE i.session_id = $1
          AND i.counted_qty_base IS NOT NULL
+         AND COALESCE(i.commit_status, 'PENDING') <> 'COMMITTED'
        ORDER BY i.variant_id ASC`,
       [params.sessionId]
     );
 
     if (itemsRes.rows.length === 0) {
-      throw new AppHttpError(
-        400,
-        'Tidak ada item terhitung untuk dicommit pada sesi opname ini.',
-        'NO_COUNTED_ITEMS'
-      );
+      return { committedCount: 0, conflictCount: 0, newlyVerifiedItems: [] };
     }
 
     const variantIds = itemsRes.rows.map((r: any) => r.variant_id);
@@ -1940,8 +1949,15 @@ export class StockOpnameService {
       siteStockMap.set(vr.id, siteStock);
     }
 
-    // Validasi guardrail reserved_stock per lokasi sebelum menulis mutasi apa pun
-    const reservedViolations: string[] = [];
+    let committedCount = 0;
+    let conflictCount = 0;
+    const newlyVerifiedItems: Array<{
+      variantId: string;
+      productName: string;
+      variantName: string;
+      siteCode: string;
+    }> = [];
+
     for (const item of itemsRes.rows) {
       const vr = variantMap.get(item.variant_id);
       if (!vr) {
@@ -1952,118 +1968,41 @@ export class StockOpnameService {
         );
       }
       const siteStock = siteStockMap.get(item.variant_id)!;
-      const countedQty = roundStockQty(Number(item.counted_qty_base));
-      const liveReserved = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
-      if (countedQty < liveReserved) {
-        reservedViolations.push(
-          `${vr.product_name} (${vr.variant_name}, SKU ${vr.sku}) di ${targetSite.name}: fisik ${countedQty} < ditahan ${liveReserved}`
-        );
-      }
-    }
-
-    if (reservedViolations.length > 0) {
-      throw new AppHttpError(
-        400,
-        `Gagal commit opname karena stok fisik lebih rendah dari stok titipan aktif: ${reservedViolations.slice(0, 3).join('; ')}${reservedViolations.length > 3 ? ` (+${reservedViolations.length - 3} lainnya)` : ''}.`,
-        'STOCK_BELOW_RESERVED'
-      );
-    }
-
-    // Issue #20 + #29: Validasi optimistik expected_previous_stock terhadap saldo lokasi sesi saat batch commit offline
-    if (params.enforceExpectedStock || params.expectedStocks) {
-      const conflicts: Array<Record<string, unknown>> = [];
-      for (const item of itemsRes.rows) {
-        const vr = variantMap.get(item.variant_id);
-        const siteStock = siteStockMap.get(item.variant_id)!;
-        const liveCurrent = siteStock.current_stock;
-        const liveReserved = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
-        const expectedStock =
-          params.expectedStocks && params.expectedStocks[item.variant_id] !== undefined
-            ? roundStockQty(Number(params.expectedStocks[item.variant_id]))
-            : roundStockQty(Number(item.system_stock_snapshot || 0));
-
-        if (Math.abs(liveCurrent - expectedStock) > 0.001) {
-          const countedQty = roundStockQty(Number(item.counted_qty_base));
-          const offlineDelta = roundStockQty(countedQty - expectedStock);
-          const recentRes = await client.query(
-            `SELECT id, movement_type, previous_stock, quantity_change, current_stock,
-                    reference_no, notes, created_by, created_at
-             FROM stock_movements
-             WHERE variant_id = $1
-               AND (site_id = $2 OR site_id IS NULL)
-             ORDER BY created_at DESC
-             LIMIT 5`,
-            [vr.id, targetSite.id]
-          );
-
-          conflicts.push({
-            conflict_type: 'STOCK_CHANGED_CONCURRENTLY',
-            session_id: params.sessionId,
-            session_code: params.sessionCode,
-            site_id: targetSite.id,
-            site_code: targetSite.code,
-            site_name: targetSite.name,
-            variant_id: vr.id,
-            product_id: vr.product_id,
-            product_name: vr.product_name,
-            variant_name: vr.variant_name,
-            sku: vr.sku,
-            expected_previous_stock: expectedStock,
-            server_current_stock: liveCurrent,
-            server_reserved_stock: liveReserved,
-            server_available_stock: siteStock.available_stock,
-            submitted_mode: 'SET',
-            submitted_amount: countedQty,
-            offline_delta: offlineDelta,
-            suggested_delta_rebased_stock: roundStockQty(liveCurrent + offlineDelta),
-            recent_movements: recentRes.rows.map((m: any) => ({
-              id: m.id,
-              movement_type: m.movement_type,
-              previous_stock: roundStockQty(Number(m.previous_stock)),
-              quantity_change: roundStockQty(Number(m.quantity_change)),
-              current_stock: roundStockQty(Number(m.current_stock)),
-              reference_no: m.reference_no ?? null,
-              notes: m.notes ?? null,
-              created_by: m.created_by ?? 'System',
-              created_at: new Date(m.created_at).toISOString(),
-            })),
-          });
-        }
-      }
-
-      if (conflicts.length > 0) {
-        const first = conflicts[0] as Record<string, any>;
-        throw new AppHttpError(
-          409,
-          `Gagal commit sesi opname ${params.sessionCode}: ditemukan ${conflicts.length} varian yang stoknya sudah berubah di server sebelum sync (contoh: ${first.product_name} ${first.expected_previous_stock} -> ${first.server_current_stock}).`,
-          'STOCK_OPNAME_CONFLICT',
-          {
-            ...(conflicts.length === 1 ? first : {}),
-            conflict_type: 'OPNAME_SESSION_STOCK_CONFLICT',
-            session_id: params.sessionId,
-            session_code: params.sessionCode,
-            site_id: targetSite.id,
-            site_code: targetSite.code,
-            site_name: targetSite.name,
-            conflict_count: conflicts.length,
-            conflicts,
-          }
-        );
-      }
-    }
-
-    // Terapkan mutasi stok lokasi secara atomik & sinkronkan agregat product_variants
-    for (const item of itemsRes.rows) {
-      const vr = variantMap.get(item.variant_id);
-      const siteStock = siteStockMap.get(item.variant_id)!;
       const prevLive = siteStock.current_stock;
-      const newQty = roundStockQty(Number(item.counted_qty_base));
-      const liveDelta = roundStockQty(newQty - prevLive);
+      const countedQty = roundStockQty(Number(item.counted_qty_base));
+      const stockAtCount =
+        item.stock_at_count !== null && item.stock_at_count !== undefined
+          ? roundStockQty(Number(item.stock_at_count))
+          : roundStockQty(Number(item.system_stock_snapshot));
+      const delta = roundStockQty(countedQty - stockAtCount);
+      const rebasedNewQty = roundStockQty(prevLive + delta);
+      const liveReserved = roundStockQty(siteStock.reserved_stock + siteStock.soft_hold_stock);
 
+      if (rebasedNewQty < 0 || rebasedNewQty < liveReserved) {
+        const reason =
+          rebasedNewQty < 0
+            ? `Hasil auto-rebase negatif (${rebasedNewQty}). Hitung fisik ${countedQty} saat stok ${stockAtCount}, stok live sekarang ${prevLive}.`
+            : `Hasil auto-rebase (${rebasedNewQty}) lebih rendah dari stok ditahan/titipan (${liveReserved}). Hitung ulang item ini.`;
+        await client.query(
+          `UPDATE stock_opname_items
+           SET commit_status = 'CONFLICT',
+               commit_conflict_reason = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [item.id, reason]
+        );
+        conflictCount++;
+        continue;
+      }
+
+      const liveDelta = roundStockQty(rebasedNewQty - prevLive);
       let movementId: string | null = null;
 
       if (liveDelta !== 0) {
         const itemNoteParts = [`${params.notePrefix} [${targetSite.code}]`];
+        if (Math.abs(prevLive - stockAtCount) > 0.001) {
+          itemNoteParts.push(`Auto-rebase: live ${prevLive}, hitung ${countedQty} @${stockAtCount} -> ${rebasedNewQty}`);
+        }
         if (item.location_note) {
           itemNoteParts.push(`Lokasi: ${item.location_note}`);
         }
@@ -2074,7 +2013,7 @@ export class StockOpnameService {
         const mutation = await SiteStockService.mutateSiteStock(client, {
           variantId: vr.id,
           targetSite,
-          setCurrentStock: newQty,
+          setCurrentStock: rebasedNewQty,
           movement: {
             movementType: 'STOCK_OPNAME',
             referenceNo: params.sessionCode,
@@ -2086,16 +2025,174 @@ export class StockOpnameService {
         movementId = mutation.movementId;
       }
 
+      const wasUnverifiedBeforeCommit = !siteStock.is_stock_verified;
+      await client.query(
+        `UPDATE site_variant_stocks
+         SET is_stock_verified = TRUE,
+             stock_verified_at = CURRENT_TIMESTAMP,
+             stock_verified_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE site_id = $1 AND variant_id = $2`,
+        [targetSite.id, vr.id, params.actor.fullName.slice(0, 100)]
+      );
+      if (wasUnverifiedBeforeCommit) {
+        newlyVerifiedItems.push({
+          variantId: vr.id,
+          productName: vr.product_name,
+          variantName: vr.variant_name,
+          siteCode: targetSite.code,
+        });
+      }
+
       await client.query(
         `UPDATE stock_opname_items
          SET committed_previous_stock = $2,
              committed_stock_change = $3,
              committed_new_stock = $4,
              stock_movement_id = $5,
+             commit_status = 'COMMITTED',
+             commit_conflict_reason = NULL,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
-        [item.id, prevLive, liveDelta, newQty, movementId]
+        [item.id, prevLive, liveDelta, rebasedNewQty, movementId]
       );
+      committedCount++;
+    }
+
+    return { committedCount, conflictCount, newlyVerifiedItems };
+  }
+
+  /**
+   * Quick Opname 1 item: buat sesi ringan scope_type='QUICK', catat hitung,
+   * auto-commit langsung bila item Belum Opname atau tidak melampaui ambang batas approval.
+   */
+  static async quickOpname(rawInput: unknown, actor: StockOpnameActor) {
+    const input = validateQuickOpnameInput(rawInput);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const targetSite = await SiteStockService.resolveTargetSite(client, input.site_id);
+      const { variant: vr, siteStock: liveSiteStock } =
+        await SiteStockService.lockVariantAndGetSiteStock(client, input.variant_id, targetSite.id);
+
+      const latestConfig = await this.readConfig(client);
+      const sessionCode = await this.generateUniqueSessionCode(client);
+      const sessionId = generateUUIDv7();
+      const itemId = generateUUIDv7();
+      const stockAtCount = input.stock_at_count ?? liveSiteStock.current_stock;
+      const wasUnverifiedAtCount = !liveSiteStock.is_stock_verified;
+      const variance = computeItemVariance(stockAtCount, input.counted_qty_base, latestConfig);
+      const approver = canApproveOpname(actor.role);
+      const requiresApproval =
+        wasUnverifiedAtCount
+          ? false
+          : !approver && (latestConfig.always_require_approval || variance.requires_approval);
+
+      await client.query(
+        `INSERT INTO stock_opname_sessions (
+           id, session_code, site_id, title, scope_type, is_blind_count, status, notes,
+           approval_threshold_snapshot, created_by_user_id, created_by_name,
+           submitted_by_user_id, submitted_by_name, submitted_at
+         ) VALUES ($1, $2, $3, $4, 'QUICK', TRUE, 'IN_PROGRESS', $5, $6::jsonb, $7, $8, $7, $8, CURRENT_TIMESTAMP)`,
+        [
+          sessionId,
+          sessionCode,
+          targetSite.id,
+          `Quick Opname ${vr.product_name} (${vr.variant_name})`.slice(0, 180),
+          input.notes ?? null,
+          JSON.stringify(latestConfig),
+          actor.userId,
+          actor.fullName,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO stock_opname_items (
+           id, session_id, product_id, variant_id,
+           system_stock_snapshot, reserved_stock_snapshot,
+           counted_qty_base, count_breakdown, location_note, notes,
+           variance_qty, variance_pct, requires_approval,
+           was_unverified_at_count, stock_at_count, commit_status,
+           counted_by_user_id, counted_by_name, counted_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, 'PENDING', $16, $17, CURRENT_TIMESTAMP)`,
+        [
+          itemId,
+          sessionId,
+          vr.product_id,
+          vr.id,
+          liveSiteStock.current_stock,
+          roundStockQty(liveSiteStock.reserved_stock + liveSiteStock.soft_hold_stock),
+          input.counted_qty_base,
+          JSON.stringify(input.count_breakdown),
+          input.location_note ?? null,
+          input.notes ?? null,
+          variance.variance_qty,
+          variance.variance_pct,
+          requiresApproval,
+          wasUnverifiedAtCount,
+          stockAtCount,
+          actor.userId,
+          actor.fullName,
+        ]
+      );
+
+      let commitStatus: 'PENDING' | 'COMMITTED' | 'CONFLICT' = 'PENDING';
+      let verifiedNow = false;
+      if (requiresApproval) {
+        await client.query(
+          `UPDATE stock_opname_sessions SET status = 'PENDING_APPROVAL', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [sessionId]
+        );
+      } else {
+        const commitRes = await this.commitCountedItemsTx(client, {
+          sessionId,
+          sessionCode,
+          sessionTitle: `Quick Opname ${vr.product_name}`,
+          siteId: targetSite.id,
+          actor,
+          notePrefix: `Quick Opname ${sessionCode}`,
+        });
+        commitStatus = commitRes.conflictCount > 0 ? 'CONFLICT' : 'COMMITTED';
+        verifiedNow = commitRes.newlyVerifiedItems.length > 0;
+        const finalStatus: StockOpnameStatus =
+          commitRes.conflictCount > 0 ? 'IN_PROGRESS' : 'COMPLETED';
+        await client.query(
+          `UPDATE stock_opname_sessions
+           SET status = $2::varchar,
+               committed_at = CASE WHEN $2::varchar = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE NULL END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [sessionId, finalStatus]
+        );
+      }
+
+      const detail = await this.getSessionByIdOrCode(sessionId, actor, client);
+      await client.query('COMMIT');
+
+      if (verifiedNow) {
+        logger.info(
+          'STOCK_OPNAME',
+          `Quick Opname awal selesai: ${vr.product_name} (${vr.variant_name}) di ${targetSite.code} kini terverifikasi.`,
+          { session_id: sessionId, session_code: sessionCode, variant_id: vr.id, actor: actor.fullName }
+        );
+      }
+
+      const item = detail!.items[0];
+      return {
+        session: detail!,
+        item,
+        commit_status: commitStatus,
+        rebased_new_stock: item.rebased_new_stock ?? item.committed_new_stock ?? null,
+        live_drift_since_count: item.live_drift_since_count ?? null,
+        verified_now: verifiedNow,
+        requires_approval: requiresApproval,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
   }
 }

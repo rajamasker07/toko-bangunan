@@ -131,6 +131,25 @@ export class StockOpnameController {
     }
   }
 
+  static async quick(req: Request, res: Response) {
+    try {
+      const result = await StockOpnameService.quickOpname(req.body, getActor(req));
+      const msg =
+        result.commit_status === 'CONFLICT'
+          ? 'Stok berubah saat opname sehingga hasil akhir tidak valid. Silakan hitung ulang item ini.'
+          : result.requires_approval
+            ? 'Quick opname disimpan dan menunggu persetujuan Admin/Owner karena selisih di atas ambang batas.'
+            : 'Quick opname selesai dan stok berhasil diperbarui.';
+      res.status(201).json({
+        success: true,
+        data: result,
+        message: msg,
+      });
+    } catch (error: unknown) {
+      sendErrorResponse(res, error);
+    }
+  }
+
   static async addItem(req: Request, res: Response) {
     try {
       const id = String(req.params.id ?? '').trim();

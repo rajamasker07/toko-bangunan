@@ -17,6 +17,7 @@ export const STOCK_OPNAME_SCOPE_TYPES = [
   'ZONE',
   'LOW_STOCK',
   'CUSTOM',
+  'QUICK',
 ] as const;
 export type StockOpnameScopeType = (typeof STOCK_OPNAME_SCOPE_TYPES)[number];
 
@@ -64,6 +65,17 @@ export interface ValidatedRecordOpnameItemInput {
   location_note?: string | null;
   notes?: string | null;
   expected_previous_stock?: number;
+  stock_at_count?: number;
+}
+
+export interface ValidatedQuickOpnameInput {
+  site_id?: string;
+  variant_id: string;
+  counted_qty_base: number;
+  count_breakdown: OpnameCountBreakdownItem[];
+  stock_at_count?: number;
+  location_note?: string | null;
+  notes?: string | null;
 }
 
 export interface ValidatedSubmitOpnameInput {
@@ -494,14 +506,33 @@ export function validateRecordOpnameItemInput(raw: unknown): ValidatedRecordOpna
   let expectedPreviousStock: number | undefined;
   if (obj.expected_previous_stock !== undefined && obj.expected_previous_stock !== null) {
     const parsedExpected = parseFiniteNumber(obj.expected_previous_stock);
-    if (parsedExpected === null || parsedExpected < 0 || parsedExpected > MAX_STOCK_NUMERIC) {
+    if (
+      parsedExpected === null ||
+      Math.abs(parsedExpected) > MAX_STOCK_NUMERIC
+    ) {
       throw new AppHttpError(
         400,
-        'Nilai expected_previous_stock tidak valid (harus angka >= 0).',
+        'Nilai expected_previous_stock tidak valid.',
         'INVALID_EXPECTED_PREVIOUS_STOCK'
       );
     }
     expectedPreviousStock = roundStockQty(parsedExpected);
+  }
+
+  let stockAtCount: number | undefined;
+  if (obj.stock_at_count !== undefined && obj.stock_at_count !== null) {
+    const parsedStockAtCount = parseFiniteNumber(obj.stock_at_count);
+    if (
+      parsedStockAtCount === null ||
+      Math.abs(parsedStockAtCount) > MAX_STOCK_NUMERIC
+    ) {
+      throw new AppHttpError(
+        400,
+        'Nilai stock_at_count tidak valid.',
+        'INVALID_STOCK_AT_COUNT'
+      );
+    }
+    stockAtCount = roundStockQty(parsedStockAtCount);
   }
 
   return {
@@ -513,6 +544,36 @@ export function validateRecordOpnameItemInput(raw: unknown): ValidatedRecordOpna
     ...(expectedPreviousStock !== undefined
       ? { expected_previous_stock: expectedPreviousStock }
       : {}),
+    ...(stockAtCount !== undefined ? { stock_at_count: stockAtCount } : {}),
+  };
+}
+
+export function validateQuickOpnameInput(raw: unknown): ValidatedQuickOpnameInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AppHttpError(400, 'Payload Quick Opname tidak valid.', 'INVALID_INPUT');
+  }
+  const obj = raw as Record<string, unknown>;
+  const variantId = typeof obj.variant_id === 'string' ? obj.variant_id.trim() : '';
+  if (!isValidUuid(variantId)) {
+    throw new AppHttpError(400, 'variant_id wajib berupa UUID yang valid.', 'INVALID_VARIANT_ID');
+  }
+  const siteId = validateOptionalSiteIdentifier(obj.site_id);
+  const recorded = validateRecordOpnameItemInput({
+    ...obj,
+    clear_count: false,
+  });
+  return {
+    ...(siteId ? { site_id: siteId } : {}),
+    variant_id: variantId,
+    counted_qty_base: recorded.counted_qty_base!,
+    count_breakdown: recorded.count_breakdown,
+    ...(recorded.stock_at_count !== undefined
+      ? { stock_at_count: recorded.stock_at_count }
+      : recorded.expected_previous_stock !== undefined
+        ? { stock_at_count: recorded.expected_previous_stock }
+        : {}),
+    location_note: recorded.location_note,
+    notes: recorded.notes,
   };
 }
 
