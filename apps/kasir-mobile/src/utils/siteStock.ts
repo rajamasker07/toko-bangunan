@@ -11,6 +11,7 @@ export interface VariantSiteStockRow {
   reserved_stock: number;
   soft_hold_stock: number;
   available_stock: number;
+  is_stock_verified: boolean;
 }
 
 export function sortStorageSites<
@@ -47,7 +48,7 @@ function normalizeAvailableStock(row: SiteVariantStock): number {
   const res = parseDecimal(row.reserved_stock, 0);
   const soft = parseDecimal(row.soft_hold_stock, 0);
   const computed = roundQty(cur - res - soft);
-  return Math.max(0, computed);
+  return row.is_stock_verified === false ? computed : Math.max(0, computed);
 }
 
 export function buildVariantSiteStockRows(
@@ -74,10 +75,11 @@ export function buildVariantSiteStockRows(
       existing.current_stock = roundQty(existing.current_stock + cur);
       existing.reserved_stock = roundQty(existing.reserved_stock + res);
       existing.soft_hold_stock = roundQty(existing.soft_hold_stock + soft);
-      existing.available_stock = Math.max(
-        0,
-        roundQty(existing.current_stock - existing.reserved_stock - existing.soft_hold_stock)
+      existing.is_stock_verified = existing.is_stock_verified && Boolean(row.is_stock_verified);
+      const recomputed = roundQty(
+        existing.current_stock - existing.reserved_stock - existing.soft_hold_stock
       );
+      existing.available_stock = existing.is_stock_verified ? Math.max(0, recomputed) : recomputed;
     } else {
       bySite.set(row.site_id, {
         site_id: row.site_id,
@@ -89,6 +91,7 @@ export function buildVariantSiteStockRows(
         reserved_stock: res,
         soft_hold_stock: soft,
         available_stock: avail,
+        is_stock_verified: Boolean(row.is_stock_verified),
       });
     }
   }
@@ -116,6 +119,7 @@ export function buildVariantSiteStockRows(
       reserved_stock: res,
       soft_hold_stock: 0,
       available_stock: avail,
+      is_stock_verified: false,
     });
   }
 
@@ -130,7 +134,7 @@ export function pickDefaultFulfillmentSiteId(
   if (sorted.length === 0) return '';
 
   const mainStore = sorted.find((r) => r.site_type === 'MAIN_STORE');
-  if (mainStore && mainStore.available_stock >= requiredBaseQty) {
+  if (mainStore && (!mainStore.is_stock_verified || mainStore.available_stock >= requiredBaseQty)) {
     return mainStore.site_id;
   }
 

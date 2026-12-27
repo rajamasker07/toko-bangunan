@@ -101,9 +101,11 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
       if (siteFilterId !== 'ALL') {
         const targetRow = rows.find((r) => r.site_id === siteFilterId);
         if (!targetRow) return false;
-        return onlyAvailable ? targetRow.available_stock > 0 : true;
+        return onlyAvailable
+          ? !targetRow.is_stock_verified || targetRow.available_stock > 0
+          : true;
       }
-      return rows.some((r) => r.available_stock > 0);
+      return rows.some((r) => !r.is_stock_verified || r.available_stock > 0);
     });
   }, [products, onlyAvailable, siteFilterId, selectedVariantByProduct, sortedSites]);
 
@@ -194,7 +196,8 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
         <View style={styles.siteStockGrid}>
           {siteRows.map((sr) => {
             const isMain = sr.site_type === 'MAIN_STORE';
-            const outOfStock = sr.available_stock <= 0;
+            const isUnverified = !sr.is_stock_verified;
+            const outOfStock = !isUnverified && sr.available_stock <= 0;
             const totalHeld = roundQty(sr.reserved_stock + sr.soft_hold_stock);
 
             return (
@@ -222,7 +225,19 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
                   </View>
                 </View>
 
-                <Text style={[styles.siteStockValue, outOfStock && styles.siteStockValueEmpty]}>
+                {isUnverified ? (
+                  <View style={styles.unverifiedBadge}>
+                    <Text style={styles.unverifiedBadgeText}>Belum Opname</Text>
+                  </View>
+                ) : null}
+
+                <Text
+                  style={[
+                    styles.siteStockValue,
+                    outOfStock && styles.siteStockValueEmpty,
+                    isUnverified && styles.siteStockValueUnverified,
+                  ]}
+                >
                   Bebas Jual: {formatQty(sr.available_stock)} {baseUnitName}
                 </Text>
 
@@ -596,6 +611,18 @@ const styles = StyleSheet.create({
   siteTypeText: { fontSize: 10, fontWeight: '800', color: '#0f172a' },
   siteStockValue: { fontSize: 14, fontWeight: '800', color: '#047857' },
   siteStockValueEmpty: { color: '#b91c1c' },
+  siteStockValueUnverified: { color: '#b45309' },
+  unverifiedBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#fef3c7',
+    borderColor: '#f59e0b',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginBottom: 2,
+  },
+  unverifiedBadgeText: { fontSize: 10, fontWeight: '800', color: '#92400e' },
   siteHeldCaption: { fontSize: 11, color: '#64748b' },
   sitePhysicalCaption: { fontSize: 11, color: '#475569', fontWeight: '600' },
   quickAddBtn: {

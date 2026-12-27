@@ -299,6 +299,7 @@ export default function KasirWorkspaceScreen() {
             reserved_stock: 0,
             soft_hold_stock: 0,
             available_stock: 0,
+            is_stock_verified: false,
           })),
           params.qtyUnit || 1
         );

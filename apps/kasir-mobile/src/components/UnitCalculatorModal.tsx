@@ -95,8 +95,10 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
   }, [activeUnit, qtyNumber]);
 
   const baseQtyNeeded = conversionSummary?.baseQty ?? 0;
-  const isOverSiteStock =
+  const isSelectedSiteUnverified = Boolean(selectedSiteRow && !selectedSiteRow.is_stock_verified);
+  const isOverSiteStockRaw =
     Boolean(selectedSiteRow) && baseQtyNeeded > (selectedSiteRow?.available_stock ?? 0);
+  const isOverSiteStock = !isSelectedSiteUnverified && isOverSiteStockRaw;
 
   if (!product || !variant) return null;
 
@@ -228,6 +230,11 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
                       <Text style={styles.siteCardTitle}>
                         {row.site_name} ({isMainStore ? 'Toko Utama' : 'Gudang'})
                       </Text>
+                      {!row.is_stock_verified ? (
+                        <View style={styles.unverifiedPill}>
+                          <Text style={styles.unverifiedPillText}>Belum Opname</Text>
+                        </View>
+                      ) : null}
                       <Text style={styles.siteCardStock}>
                         Stok Bebas: {formatQty(row.available_stock)} {baseUnit?.unit_name || 'Unit'}
                       </Text>
@@ -246,6 +253,11 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
                   Permintaan ({formatQty(baseQtyNeeded)} {baseUnit?.unit_name}) melebihi Stok Bebas di{' '}
                   {selectedSiteRow?.site_name} ({formatQty(selectedSiteRow?.available_stock || 0)}{' '}
                   {baseUnit?.unit_name}).
+                </Text>
+              ) : isSelectedSiteUnverified && isOverSiteStockRaw ? (
+                <Text style={styles.unverifiedInfoText}>
+                  Info: Stok {selectedSiteRow?.site_name} berstatus Belum Opname ({formatQty(selectedSiteRow?.available_stock || 0)}{' '}
+                  {baseUnit?.unit_name}). Transaksi tetap diizinkan dan akan direkonsiliasi saat opname.
                 </Text>
               ) : null}
             </View>
@@ -409,6 +421,18 @@ const styles = StyleSheet.create({
   siteCardStock: { fontSize: 15, fontWeight: '800', color: '#0f172a', marginTop: 3 },
   siteCardSub: { fontSize: 11, color: '#475569', marginTop: 2 },
   warnText: { color: '#b91c1c', fontSize: 12, fontWeight: '700' },
+  unverifiedPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#fef3c7',
+    borderColor: '#f59e0b',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    marginVertical: 2,
+  },
+  unverifiedPillText: { fontSize: 10, fontWeight: '800', color: '#92400e' },
+  unverifiedInfoText: { color: '#b45309', fontSize: 12, fontWeight: '700' },
   footer: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
