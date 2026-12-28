@@ -1565,6 +1565,7 @@ export async function initializeDatabase() {
         site_type VARCHAR(20) NOT NULL CHECK (site_type IN ('MAIN_STORE', 'WAREHOUSE')),
         is_default BOOLEAN NOT NULL DEFAULT FALSE,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        allow_auto_allocation BOOLEAN NOT NULL DEFAULT TRUE,
         address TEXT,
         notes TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1596,6 +1597,43 @@ export async function initializeDatabase() {
       );
       CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_site ON site_variant_stocks(site_id);
       CREATE INDEX IF NOT EXISTS idx_site_variant_stocks_variant ON site_variant_stocks(variant_id);
+    `);
+
+    // Migrasi idempoten Issue #72: allow_auto_allocation pada storage_sites & tabel cart_soft_holds
+    if (!(await columnExists(client, 'storage_sites', 'allow_auto_allocation'))) {
+      await client.query(
+        'ALTER TABLE storage_sites ADD COLUMN allow_auto_allocation BOOLEAN NOT NULL DEFAULT TRUE;'
+      );
+    }
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_storage_sites_auto_alloc
+        ON storage_sites(is_active, allow_auto_allocation)
+        WHERE is_active = TRUE AND allow_auto_allocation = TRUE;
+
+      CREATE TABLE IF NOT EXISTS cart_soft_holds (
+        id UUID PRIMARY KEY,
+        cart_session_id VARCHAR(100) NOT NULL,
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        variant_id UUID NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+        site_id UUID NOT NULL REFERENCES storage_sites(id) ON DELETE RESTRICT,
+        qty_base NUMERIC(12, 2) NOT NULL CHECK (qty_base > 0),
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+          CHECK (status IN ('ACTIVE', 'RELEASED', 'EXPIRED', 'COMMITTED')),
+        expires_at TIMESTAMPTZ NOT NULL,
+        released_at TIMESTAMPTZ,
+        committed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_cart_soft_holds_availability
+        ON cart_soft_holds(variant_id, site_id)
+        WHERE status = 'ACTIVE';
+      CREATE INDEX IF NOT EXISTS idx_cart_soft_holds_expires_active
+        ON cart_soft_holds(expires_at)
+        WHERE status = 'ACTIVE';
+      CREATE INDEX IF NOT EXISTS idx_cart_soft_holds_session_active
+        ON cart_soft_holds(cart_session_id)
+        WHERE status = 'ACTIVE';
     `);
 
     // Migrasi idempoten Issue #64: status verifikasi stok (Belum Opname) & guardrail negatif bersyarat
