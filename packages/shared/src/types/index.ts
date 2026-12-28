@@ -863,6 +863,7 @@ export interface StorageSite {
   site_type: StorageSiteType;
   is_default: boolean;
   is_active: boolean;
+  allow_auto_allocation?: boolean;
   address: string | null;
   notes: string | null;
   created_at: string;
@@ -881,6 +882,7 @@ export interface CreateStorageSiteRequest {
   site_type: StorageSiteType;
   is_default?: boolean;
   is_active?: boolean;
+  allow_auto_allocation?: boolean;
   address?: string | null;
   notes?: string | null;
 }
@@ -891,6 +893,7 @@ export interface UpdateStorageSiteRequest {
   site_type?: StorageSiteType;
   is_default?: boolean;
   is_active?: boolean;
+  allow_auto_allocation?: boolean;
   address?: string | null;
   notes?: string | null;
 }
@@ -1430,4 +1433,87 @@ export interface RedeemReservationPickupCouponRequest {
 
 export interface CancelReservationPickupCouponRequest {
   cancel_reason?: string | null;
+}
+
+// ============================================================
+// Auto Warehouse Allocation & Cart Soft Holds (Issue #73)
+// ============================================================
+
+export interface WarehouseAllocationItem {
+  site_id: string;
+  site_code: string;
+  site_name: string;
+  site_type?: StorageSiteType;
+  qty_base: number;
+  qty_unit?: number;
+}
+
+export interface ItemAllocationResult {
+  variant_id: string;
+  requested_qty_base: number;
+  allocated_qty_base: number;
+  shortage_qty_base: number;
+  is_split: boolean;
+  allocations: WarehouseAllocationItem[];
+}
+
+export const CART_SOFT_HOLD_STATUSES = [
+  'ACTIVE',
+  'RELEASED',
+  'EXPIRED',
+  'COMMITTED',
+] as const;
+export type CartSoftHoldStatus = (typeof CART_SOFT_HOLD_STATUSES)[number];
+
+export interface CartSoftHold {
+  id: string;
+  cart_session_id: string;
+  user_id: string | null;
+  variant_id: string;
+  site_id: string;
+  site_code?: string;
+  site_name?: string;
+  qty_base: number;
+  status: CartSoftHoldStatus;
+  expires_at: string;
+  released_at: string | null;
+  committed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReserveCartSoftHoldRequest {
+  cart_session_id: string;
+  variant_id: string;
+  qty_base: number;
+}
+
+export interface UpdateCartSoftHoldQtyRequest {
+  cart_session_id: string;
+  variant_id: string;
+  qty_base: number;
+}
+
+export interface ReleaseCartSoftHoldRequest {
+  cart_session_id: string;
+  variant_id: string;
+}
+
+export interface ClearCartSoftHoldsRequest {
+  cart_session_id: string;
+}
+
+export interface CartSoftHoldMutationResponse {
+  cart_session_id: string;
+  variant_id: string;
+  ttl_minutes: number;
+  expires_at: string;
+  allocation: ItemAllocationResult;
+  holds: CartSoftHold[];
+}
+
+export interface ReleaseCartSoftHoldResponse {
+  cart_session_id: string;
+  variant_id?: string;
+  released_count: number;
 }
