@@ -2,6 +2,7 @@ import { logger } from '../utils/logger.js';
 import { ImportRollbackService } from './importRollbackService.js';
 import { ReservationCouponService } from './reservationCouponService.js';
 import { ServiceOrderService } from './serviceOrderService.js';
+import { WarehouseAllocationService } from './warehouseAllocationService.js';
 
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
@@ -67,6 +68,14 @@ class ServiceOrderSchedulerImpl {
       }
     } catch (err: any) {
       logger.warn('IMPORT_ROLLBACK', `Scheduler purge snapshot import gagal: ${err?.message || err}`);
+    }
+    try {
+      const cartHoldResult = await WarehouseAllocationService.releaseExpiredCartSoftHolds();
+      if (cartHoldResult.expired_count > 0) {
+        logger.info('CART_SOFT_HOLD', 'Melepaskan soft-hold keranjang kadaluarsa', cartHoldResult);
+      }
+    } catch (err: any) {
+      logger.warn('CART_SOFT_HOLD', `Scheduler auto-expire soft-hold keranjang gagal: ${err?.message || err}`);
     } finally {
       this.isRunning = false;
     }
