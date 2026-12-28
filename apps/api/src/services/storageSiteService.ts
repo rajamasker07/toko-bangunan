@@ -21,6 +21,7 @@ function mapSiteRow(row: any): StorageSite {
     site_type: row.site_type as StorageSiteType,
     is_default: Boolean(row.is_default),
     is_active: Boolean(row.is_active),
+    allow_auto_allocation: row.allow_auto_allocation !== false,
     address: row.address ?? null,
     notes: row.notes ?? null,
     created_at: row.created_at ? new Date(row.created_at).toISOString() : '',
@@ -340,6 +341,8 @@ export class StorageSiteService {
 
       const isDefault = Boolean(input.is_default);
       const isActive = input.is_active === undefined ? true : Boolean(input.is_active);
+      const allowAutoAllocation =
+        input.allow_auto_allocation === undefined ? true : Boolean(input.allow_auto_allocation);
 
       if (isDefault) {
         await client.query(
@@ -351,9 +354,9 @@ export class StorageSiteService {
       const insertRes = await client.query(
         `
         INSERT INTO storage_sites (
-          id, code, name, site_type, is_default, is_active, address, notes, created_at, updated_at
+          id, code, name, site_type, is_default, is_active, allow_auto_allocation, address, notes, created_at, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         )
         RETURNING *
         `,
@@ -364,6 +367,7 @@ export class StorageSiteService {
           input.site_type,
           isDefault,
           isActive,
+          allowAutoAllocation,
           input.address ?? null,
           input.notes ?? null,
         ]
@@ -413,6 +417,10 @@ export class StorageSiteService {
         input.is_default !== undefined ? input.is_default : Boolean(existing.is_default);
       const nextIsActive =
         input.is_active !== undefined ? input.is_active : Boolean(existing.is_active);
+      const nextAllowAutoAllocation =
+        input.allow_auto_allocation !== undefined
+          ? Boolean(input.allow_auto_allocation)
+          : existing.allow_auto_allocation !== false;
       const nextAddress = input.address !== undefined ? input.address : existing.address;
       const nextNotes = input.notes !== undefined ? input.notes : existing.notes;
 
@@ -480,8 +488,9 @@ export class StorageSiteService {
             site_type = $4,
             is_default = $5,
             is_active = $6,
-            address = $7,
-            notes = $8,
+            allow_auto_allocation = $7,
+            address = $8,
+            notes = $9,
             updated_at = CURRENT_TIMESTAMP
         WHERE id = $1
         `,
@@ -492,6 +501,7 @@ export class StorageSiteService {
           nextType,
           nextIsDefault,
           nextIsActive,
+          nextAllowAutoAllocation,
           nextAddress ?? null,
           nextNotes ?? null,
         ]
