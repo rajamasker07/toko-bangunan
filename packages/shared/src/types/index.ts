@@ -1266,6 +1266,9 @@ export interface ServiceOrderListFilters {
   status?: 'ALL' | ServiceOrderStatus;
   search?: string;
   queueDate?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  incompletePickupOnly?: boolean;
   page?: number;
   limit?: number;
 }

@@ -152,3 +152,18 @@ export function pickDefaultFulfillmentSiteId(
 
   return mainStore?.site_id || sorted[0].site_id;
 }
+
+export function summarizeTotalAvailableStock(rows: readonly VariantSiteStockRow[]): {
+  totalAvailable: number;
+  hasUnverified: boolean;
+} {
+  let totalAvailable = 0;
+  let hasUnverified = false;
+  for (const r of rows) {
+    if (!r.is_stock_verified) {
+      hasUnverified = true;
+    }
+    totalAvailable = roundQty(totalAvailable + Math.max(0, r.available_stock));
+  }
+  return { totalAvailable, hasUnverified };
+}

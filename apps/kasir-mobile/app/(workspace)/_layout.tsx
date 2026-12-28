@@ -38,6 +38,7 @@ export default function WorkspaceLayout() {
   const isStockTab = pathname.includes('/stock');
   const isReservationsTab = pathname.includes('/reservations');
   const isTransfersTab = pathname.includes('/transfers');
+  const isSettingsTab = pathname.includes('/settings');
 
   // Auto-guard: jika operator berganti PIN atau akses rute di luar izin, arahkan ke default role-nya
   useEffect(() => {
@@ -218,28 +219,30 @@ export default function WorkspaceLayout() {
                 ) : null}
               </Pressable>
             ) : null}
+
+            <Pressable
+              onPress={() => router.replace('/(workspace)/settings')}
+              style={[styles.navTab, isSettingsTab && styles.navTabActive]}
+            >
+              <Ionicons
+                name="settings-outline"
+                size={15}
+                color={isSettingsTab ? '#0f172a' : '#cbd5e1'}
+              />
+              <Text style={[styles.navTabText, isSettingsTab && styles.navTabTextActive]}>
+                Konfigurasi
+              </Text>
+              <View
+                style={[
+                  styles.printerDot,
+                  { backgroundColor: isPrinterReady ? '#22c55e' : '#f59e0b' },
+                ]}
+              />
+            </Pressable>
           </ScrollView>
         </View>
 
         <View style={styles.rightSection}>
-          <Pressable
-            onPress={() => setSettingsModalOpen(true)}
-            style={styles.printerChip}
-          >
-            <View
-              style={[
-                styles.printerDot,
-                { backgroundColor: isPrinterReady ? '#22c55e' : '#f59e0b' },
-              ]}
-            />
-            <Ionicons name="print-outline" size={14} color="#e2e8f0" />
-            <Text style={styles.printerChipText} numberOfLines={1}>
-              {preferences.printerName
-                ? `${preferences.printerName} • ${preferences.paperWidth}mm`
-                : `Printer (${preferences.paperWidth}mm)`}
-            </Text>
-          </Pressable>
-
           {user ? (
             <View style={styles.userPill}>
               <View style={styles.userDot} />
@@ -315,8 +318,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
     borderRadius: 10,
     backgroundColor: '#1e293b',
   },
@@ -363,16 +366,16 @@ const styles = StyleSheet.create({
   pinBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     backgroundColor: '#2563eb',
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
     borderRadius: 10,
   },
-  pinBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+  pinBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
   logoutBtn: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
     borderRadius: 10,
     backgroundColor: '#450a0a',
     alignItems: 'center',

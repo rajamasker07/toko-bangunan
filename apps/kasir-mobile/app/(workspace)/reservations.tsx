@@ -1048,7 +1048,7 @@ export default function KasirReservationsScreen() {
             </View>
             <View style={styles.modalBody}>
               <View style={styles.presetRow}>
-                {[3, 7, 14, 30].map((d) => {
+                {[0, 3, 7, 14, 30].map((d) => {
                   const dt = addDaysIsoDate(d);
                   const active = newDeadline === dt;
                   return (
@@ -1058,7 +1058,7 @@ export default function KasirReservationsScreen() {
                       style={[styles.filterPill, active && styles.filterPillActive]}
                     >
                       <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>
-                        +{d} Hari
+                        {d === 0 ? 'Hari Ini' : `+${d} Hari`}
                       </Text>
                     </Pressable>
                   );

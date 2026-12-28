@@ -24,10 +24,7 @@ interface PrinterSettingsModalProps {
   onClose: () => void;
 }
 
-export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
-  visible,
-  onClose,
-}) => {
+export const PrinterSettingsContent: React.FC = () => {
   const { width } = useWindowDimensions();
   const isTwoCol = width >= 720;
 
@@ -69,11 +66,9 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
   }, [hardwareStatus.supported, refreshHardwareStatus]);
 
   useEffect(() => {
-    if (visible) {
-      setBanner(null);
-      loadPaired();
-    }
-  }, [visible, loadPaired]);
+    setBanner(null);
+    loadPaired();
+  }, [loadPaired]);
 
   const handleScanNearby = async () => {
     setBanner(null);
@@ -161,24 +156,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <View style={styles.header}>
-            <View style={styles.headerIcon}>
-              <Ionicons name="print" size={20} color="#0f172a" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Pengaturan Mini Thermal Printer Bluetooth</Text>
-              <Text style={styles.subtitle}>
-                Simpan printer utama 58mm/80mm di MMKV • Fallback otomatis ke expo-print bila terputus
-              </Text>
-            </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
-              <Ionicons name="close" size={20} color="#475569" />
-            </Pressable>
-          </View>
-
+    <>
           {banner ? (
             <View
               style={[
@@ -460,6 +438,34 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
               </View>
             </View>
           </ScrollView>
+    </>
+  );
+};
+
+export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
+  visible,
+  onClose,
+}) => {
+  if (!visible) return null;
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <View style={styles.sheet}>
+          <View style={styles.header}>
+            <View style={styles.headerIcon}>
+              <Ionicons name="print" size={20} color="#0f172a" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>Pengaturan Mini Thermal Printer Bluetooth</Text>
+              <Text style={styles.subtitle}>
+                Simpan printer utama 58mm/80mm di MMKV • Fallback otomatis ke expo-print bila terputus
+              </Text>
+            </View>
+            <Pressable onPress={onClose} style={styles.closeBtn}>
+              <Ionicons name="close" size={20} color="#475569" />
+            </Pressable>
+          </View>
+          <PrinterSettingsContent />
         </View>
       </View>
     </Modal>

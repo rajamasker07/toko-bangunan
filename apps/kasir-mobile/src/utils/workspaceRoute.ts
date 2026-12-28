@@ -6,7 +6,8 @@ export type WorkspaceRoute =
   | '/(workspace)/pelayanan'
   | '/(workspace)/stock'
   | '/(workspace)/reservations'
-  | '/(workspace)/transfers';
+  | '/(workspace)/transfers'
+  | '/(workspace)/settings';
 
 /**
  * Menentukan layar workspace awal berdasarkan role & izin user.

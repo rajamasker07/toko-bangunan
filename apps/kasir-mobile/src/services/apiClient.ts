@@ -401,6 +401,9 @@ export const kasirApi = {
     if (filters?.status) qs.set('status', filters.status);
     if (filters?.search?.trim()) qs.set('search', filters.search.trim());
     if (filters?.queueDate) qs.set('queueDate', filters.queueDate);
+    if (filters?.dateFrom?.trim()) qs.set('dateFrom', filters.dateFrom.trim());
+    if (filters?.dateTo?.trim()) qs.set('dateTo', filters.dateTo.trim());
+    if (filters?.incompletePickupOnly) qs.set('incompletePickupOnly', 'true');
     if (filters?.page !== undefined) qs.set('page', String(filters.page));
     if (filters?.limit !== undefined) qs.set('limit', String(filters.limit));
     const qStr = qs.toString();

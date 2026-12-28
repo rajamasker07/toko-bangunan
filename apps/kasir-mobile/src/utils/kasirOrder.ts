@@ -224,3 +224,53 @@ export function getReservationCouponAvailability(
     canIssueCoupon: totalAvailableForCouponBase > 0,
   };
 }
+
+export function hasIncompletePickupTickets(
+  order?: Pick<ServiceOrder, 'pickup_tickets'> | null
+): boolean {
+  const tickets = order?.pickup_tickets;
+  if (!Array.isArray(tickets) || tickets.length === 0) return false;
+  return tickets.some(
+    (t) => t.status === 'PENDING_PICKUP' || t.status === 'PARTIAL_PICKUP'
+  );
+}
+
+export function getPickupTicketStatusLabel(status: WarehousePickupTicket['status']): string {
+  switch (status) {
+    case 'PENDING_PICKUP':
+      return 'MENUNGGU PENGAMBILAN';
+    case 'PARTIAL_PICKUP':
+      return 'AMBIL SEBAGIAN';
+    case 'COMPLETED':
+      return 'SELESAI';
+    case 'CANCELLED':
+      return 'DIBATALKAN';
+    default:
+      return status;
+  }
+}
+
+export function getOrderDisplayStatusMeta(
+  order: Pick<ServiceOrder, 'status' | 'pickup_tickets'>
+): { label: string; bg: string; text: string } {
+  switch (order.status) {
+    case 'WAITING_CASHIER':
+      return { label: 'MENUNGGU KASIR', bg: '#fef3c7', text: '#92400e' };
+    case 'CONFIRMED': {
+      const tickets = order.pickup_tickets || [];
+      if (tickets.some((t) => t.status === 'PARTIAL_PICKUP')) {
+        return { label: 'AMBIL SEBAGIAN', bg: '#dbeafe', text: '#1d4ed8' };
+      }
+      if (tickets.some((t) => t.status === 'PENDING_PICKUP')) {
+        return { label: 'MENUNGGU PENGAMBILAN', bg: '#fef3c7', text: '#92400e' };
+      }
+      return { label: 'SELESAI', bg: '#dcfce7', text: '#166534' };
+    }
+    case 'CANCELLED':
+      return { label: 'DIBATALKAN', bg: '#fee2e2', text: '#b91c1c' };
+    case 'EXPIRED':
+      return { label: 'KADALUARSA', bg: '#e2e8f0', text: '#475569' };
+    default:
+      return { label: order.status, bg: '#e2e8f0', text: '#334155' };
+  }
+}

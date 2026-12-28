@@ -39,6 +39,11 @@ export class ServiceOrderController {
 
   static async list(req: Request, res: Response) {
     try {
+      const incompleteRaw = String(
+        req.query.incompletePickupOnly ?? req.query.incomplete_pickup_only ?? ''
+      )
+        .trim()
+        .toLowerCase();
       const result = await ServiceOrderService.listOrders({
         status: req.query.status as any,
         search: typeof req.query.search === 'string' ? req.query.search : undefined,
@@ -46,6 +51,15 @@ export class ServiceOrderController {
           typeof (req.query.queueDate ?? req.query.queue_date) === 'string'
             ? String(req.query.queueDate ?? req.query.queue_date)
             : undefined,
+        dateFrom:
+          typeof (req.query.dateFrom ?? req.query.date_from) === 'string'
+            ? String(req.query.dateFrom ?? req.query.date_from)
+            : undefined,
+        dateTo:
+          typeof (req.query.dateTo ?? req.query.date_to) === 'string'
+            ? String(req.query.dateTo ?? req.query.date_to)
+            : undefined,
+        incompletePickupOnly: incompleteRaw === 'true' || incompleteRaw === '1',
         page: req.query.page ? Number(req.query.page) : undefined,
         limit: req.query.limit ? Number(req.query.limit) : undefined,
       });

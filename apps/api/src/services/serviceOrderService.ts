@@ -1328,6 +1328,25 @@ export class ServiceOrderService {
       conditions.push(`so.queue_date = $${params.length}::date`);
     }
 
+    if (filters.dateFrom && filters.dateFrom.trim()) {
+      params.push(filters.dateFrom.trim());
+      conditions.push(`so.queue_date >= $${params.length}::date`);
+    }
+
+    if (filters.dateTo && filters.dateTo.trim()) {
+      params.push(filters.dateTo.trim());
+      conditions.push(`so.queue_date <= $${params.length}::date`);
+    }
+
+    if (filters.incompletePickupOnly) {
+      conditions.push(`EXISTS (
+        SELECT 1
+        FROM warehouse_pickup_tickets wpt_inc
+        WHERE wpt_inc.order_id = so.id
+          AND wpt_inc.status IN ('PENDING_PICKUP', 'PARTIAL_PICKUP')
+      )`);
+    }
+
     if (filters.search && filters.search.trim()) {
       params.push(`%${filters.search.trim().toLowerCase()}%`);
       const idx = params.length;

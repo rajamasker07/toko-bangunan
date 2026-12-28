@@ -20,6 +20,7 @@ import { getBaseUnit } from '@sahabat/shared/unit-conversion';
 import { AllocationBadges } from '../../src/components/AllocationBadges';
 import { BarcodeScannerModal } from '../../src/components/BarcodeScannerModal';
 import { UnitCalculatorModal } from '../../src/components/UnitCalculatorModal';
+import { VariantPickerModal } from '../../src/components/VariantPickerModal';
 import { useAuth } from '../../src/context/AuthContext';
 import { useDebouncedValue } from '../../src/hooks/useDebouncedValue';
 import { kasirApi } from '../../src/services/apiClient';
@@ -36,6 +37,7 @@ import {
   buildVariantSiteStockRows,
   pickDefaultFulfillmentSiteId,
   sortStorageSites,
+  summarizeTotalAvailableStock,
 } from '../../src/utils/siteStock';
 
 function createCartSessionId(): string {
@@ -82,6 +84,7 @@ export default function PelayananWorkspaceScreen() {
     product: CatalogProduct;
     variant: CatalogVariant;
   } | null>(null);
+  const [variantPickerProduct, setVariantPickerProduct] = useState<CatalogProduct | null>(null);
 
   // Kanan: Keranjang Nota P-... & Antrean Aktif
   const [rightTab, setRightTab] = useState<RightPanelTab>('cart');
@@ -538,7 +541,10 @@ export default function PelayananWorkspaceScreen() {
     const baseUnit = getBaseUnit(units) || units[0];
     const baseUnitName = baseUnit?.unit_name || 'Unit';
     const siteRows = buildVariantSiteStockRows(activeVariant, sortedSites);
-    const hasUnverifiedSite = siteRows.some((sr) => !sr.is_stock_verified);
+    const { totalAvailable, hasUnverified: hasUnverifiedSite } =
+      summarizeTotalAvailableStock(siteRows);
+    const isTotalOut = !hasUnverifiedSite && totalAvailable <= 0;
+    const hasMultiVariants = variants.length > 1 || item.has_variants;
 
     return (
       <View style={styles.productCard}>
@@ -569,85 +575,36 @@ export default function PelayananWorkspaceScreen() {
           </Pressable>
         </View>
 
-        {/* Pemilih Varian */}
-        {variants.length > 1 || item.has_variants ? (
-          <View style={styles.variantPillsRow}>
-            {variants.map((v) => {
-              const selected = v.id === activeVariant.id;
-              return (
-                <Pressable
-                  key={v.id}
-                  onPress={() =>
-                    setSelectedVariantByProduct((prev) => ({ ...prev, [item.id]: v.id }))
-                  }
-                  style={[styles.variantPill, selected && styles.variantPillSelected]}
-                >
-                  <Text style={[styles.variantPillText, selected && styles.variantPillTextSelected]}>
-                    {v.variant_name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+        {/* Pemilih Varian via Popup */}
+        {hasMultiVariants ? (
+          <Pressable
+            onPress={() => setVariantPickerProduct(item)}
+            style={styles.variantTriggerBtn}
+          >
+            <Ionicons name="color-filter-outline" size={16} color="#0f172a" />
+            <Text style={styles.variantTriggerText} numberOfLines={1}>
+              Varian ({variants.length}): {activeVariant.variant_name}
+            </Text>
+            <Ionicons name="chevron-down" size={16} color="#475569" />
+          </Pressable>
         ) : null}
 
-        {/* Rincian Stok Bebas Jual Multi-Lokasi (Toko Utama vs Tiap Gudang) */}
-        <View style={styles.siteStockGrid}>
-          {siteRows.map((sr) => {
-            const isMain = sr.site_type === 'MAIN_STORE';
-            const isUnverified = !sr.is_stock_verified;
-            const outOfStock = !isUnverified && sr.available_stock <= 0;
-            const totalHeld = roundQty(sr.reserved_stock + sr.soft_hold_stock);
-
-            return (
-              <View
-                key={sr.site_id}
-                style={[
-                  styles.siteStockCard,
-                  isMain ? styles.siteStockStore : styles.siteStockWarehouse,
-                  outOfStock && styles.siteStockEmpty,
-                ]}
-              >
-                <View style={styles.siteStockHeader}>
-                  <Text style={styles.siteStockName} numberOfLines={1}>
-                    {sr.site_name}
-                  </Text>
-                  <View
-                    style={[
-                      styles.siteTypeBadge,
-                      isMain ? styles.siteTypeStoreBadge : styles.siteTypeWarehouseBadge,
-                    ]}
-                  >
-                    <Text style={styles.siteTypeText}>
-                      {isMain ? 'Toko Utama' : 'Gudang'}
-                    </Text>
-                  </View>
-                </View>
-
-                {isUnverified ? (
-                  <View style={styles.unverifiedBadge}>
-                    <Text style={styles.unverifiedBadgeText}>Belum Opname</Text>
-                  </View>
-                ) : null}
-
-                <Text
-                  style={[
-                    styles.siteStockValue,
-                    outOfStock && styles.siteStockValueEmpty,
-                    isUnverified && styles.siteStockValueUnverified,
-                  ]}
-                >
-                  Bebas Jual: {formatQty(sr.available_stock)} {baseUnitName}
-                </Text>
-
-                {totalHeld > 0 ? (
-                  <Text style={styles.siteHeldCaption}>
-                    Ditahan: {formatQty(sr.soft_hold_stock)} nota • {formatQty(sr.reserved_stock)} titip
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
+        {/* Sisa Stok Bebas (Detail per gudang tersedia di menu Cek Stok) */}
+        <View style={styles.freeStockRow}>
+          <Ionicons
+            name="cube-outline"
+            size={15}
+            color={isTotalOut ? '#b91c1c' : hasUnverifiedSite ? '#b45309' : '#047857'}
+          />
+          <Text
+            style={[
+              styles.freeStockText,
+              isTotalOut && styles.siteStockValueEmpty,
+              hasUnverifiedSite && styles.siteStockValueUnverified,
+            ]}
+          >
+            Sisa Stok Bebas: {formatQty(totalAvailable)} {baseUnitName}
+          </Text>
         </View>
 
         {/* Daftar Harga Jual & Grosir (Tanpa HPP) */}
@@ -668,22 +625,26 @@ export default function PelayananWorkspaceScreen() {
 
         <Pressable
           disabled={!canCreateOrder}
-          onPress={() =>
+          onPress={() => {
+            if (variants.length > 1) {
+              setVariantPickerProduct(item);
+              return;
+            }
             addLineToCart({
               product: item,
               variant: activeVariant,
               unit: baseUnit,
               qtyUnit: 1,
-            })
-          }
+            });
+          }}
           style={[
             styles.quickAddBtn,
             !canCreateOrder && styles.quickAddBtnDisabled,
           ]}
         >
           <Ionicons
-            name="add-circle-outline"
-            size={14}
+            name={variants.length > 1 ? 'color-filter-outline' : 'add-circle-outline'}
+            size={18}
             color={!canCreateOrder ? '#94a3b8' : '#ffffff'}
           />
           <Text
@@ -692,7 +653,7 @@ export default function PelayananWorkspaceScreen() {
               !canCreateOrder && styles.quickAddTextDisabled,
             ]}
           >
-            + Tambah ke Nota (Otomatis)
+            {variants.length > 1 ? 'Pilih Varian & Tambah' : '+ Tambah ke Nota (Otomatis)'}
           </Text>
         </Pressable>
       </View>
@@ -1221,6 +1182,25 @@ export default function PelayananWorkspaceScreen() {
         onClose={() => setCalculatorTarget(null)}
         onAddToCart={(payload) => addLineToCart(payload)}
       />
+
+      <VariantPickerModal
+        visible={Boolean(variantPickerProduct)}
+        product={variantPickerProduct}
+        sites={sortedSites}
+        selectedVariantId={
+          variantPickerProduct ? selectedVariantByProduct[variantPickerProduct.id] : undefined
+        }
+        canAddToOrder={canCreateOrder}
+        onClose={() => setVariantPickerProduct(null)}
+        onSelectVariant={(variant) => {
+          if (!variantPickerProduct) return;
+          setSelectedVariantByProduct((prev) => ({
+            ...prev,
+            [variantPickerProduct.id]: variant.id,
+          }));
+        }}
+        onAddToCart={canCreateOrder ? (payload) => addLineToCart(payload) : undefined}
+      />
     </View>
   );
 }
@@ -1386,19 +1366,43 @@ const styles = StyleSheet.create({
   },
   unverifiedBadgeText: { fontSize: 10, fontWeight: '800', color: '#92400e' },
   siteHeldCaption: { fontSize: 11, color: '#b45309', fontWeight: '600' },
+  variantTriggerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    minHeight: 40,
+    borderRadius: 10,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  variantTriggerText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  freeStockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  freeStockText: { fontSize: 13, fontWeight: '800', color: '#047857' },
   quickAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
+    gap: 6,
     backgroundColor: '#d97706',
-    borderRadius: 8,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
+    borderRadius: 10,
+    minHeight: 44,
+    paddingHorizontal: 12,
     marginTop: 2,
   },
   quickAddBtnDisabled: { backgroundColor: '#e2e8f0' },
-  quickAddText: { fontSize: 11, fontWeight: '800', color: '#ffffff' },
+  quickAddText: { fontSize: 13, fontWeight: '800', color: '#ffffff' },
   quickAddTextDisabled: { color: '#94a3b8' },
   priceStrip: {
     flexDirection: 'row',

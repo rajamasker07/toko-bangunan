@@ -23,9 +23,10 @@ import type {
   CatalogVariantUnit,
   StorageSite,
 } from '../types';
-import { buildVariantSiteStockRows, sortStorageSites } from '../utils/siteStock';
+import { buildVariantSiteStockRows, sortStorageSites, summarizeTotalAvailableStock } from '../utils/siteStock';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { UnitCalculatorModal } from './UnitCalculatorModal';
+import { VariantPickerModal } from './VariantPickerModal';
 
 type SearchMode = 'hybrid' | 'keyword';
 
@@ -67,6 +68,7 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
     product: CatalogProduct;
     variant: CatalogVariant;
   } | null>(null);
+  const [variantPickerProduct, setVariantPickerProduct] = useState<CatalogProduct | null>(null);
 
   const sortedSites = useMemo(
     () => sortStorageSites(sites.filter((s) => s.is_active !== false)),
@@ -145,11 +147,14 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
     const baseUnit = getBaseUnit(units) || units[0];
     const baseUnitName = baseUnit?.unit_name || 'Unit';
     const allSiteRows = buildVariantSiteStockRows(activeVariant, sortedSites);
-    const hasUnverifiedSite = allSiteRows.some((sr) => !sr.is_stock_verified);
+    const { totalAvailable, hasUnverified: hasUnverifiedSite } =
+      summarizeTotalAvailableStock(allSiteRows);
+    const isTotalOut = !hasUnverifiedSite && totalAvailable <= 0;
     const siteRows =
       siteFilterId === 'ALL'
         ? allSiteRows
         : allSiteRows.filter((sr) => sr.site_id === siteFilterId);
+    const hasMultiVariants = variants.length > 1 || item.has_variants;
 
     return (
       <View style={styles.productCard}>
@@ -180,89 +185,93 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
           </Pressable>
         </View>
 
-        {variants.length > 1 || item.has_variants ? (
-          <View style={styles.variantPillsRow}>
-            {variants.map((v) => {
-              const selected = v.id === activeVariant.id;
-              return (
-                <Pressable
-                  key={v.id}
-                  onPress={() =>
-                    setSelectedVariantByProduct((prev) => ({ ...prev, [item.id]: v.id }))
-                  }
-                  style={[styles.variantPill, selected && styles.variantPillSelected]}
-                >
-                  <Text style={[styles.variantPillText, selected && styles.variantPillTextSelected]}>
-                    {v.variant_name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+        {hasMultiVariants ? (
+          <Pressable
+            onPress={() => setVariantPickerProduct(item)}
+            style={styles.variantTriggerBtn}
+          >
+            <Ionicons name="color-filter-outline" size={16} color="#0f172a" />
+            <Text style={styles.variantTriggerText} numberOfLines={1}>
+              Varian ({variants.length}): {activeVariant.variant_name}
+            </Text>
+            <Ionicons name="chevron-down" size={16} color="#475569" />
+          </Pressable>
         ) : null}
 
-        <View style={styles.siteStockGrid}>
-          {siteRows.map((sr) => {
-            const isMain = sr.site_type === 'MAIN_STORE';
-            const isUnverified = !sr.is_stock_verified;
-            const outOfStock = !isUnverified && sr.available_stock <= 0;
-            const totalHeld = roundQty(sr.reserved_stock + sr.soft_hold_stock);
+        {showPhysicalDetail ? (
+          <View style={styles.siteStockGrid}>
+            {siteRows.map((sr) => {
+              const isMain = sr.site_type === 'MAIN_STORE';
+              const isUnverified = !sr.is_stock_verified;
+              const outOfStock = !isUnverified && sr.available_stock <= 0;
+              const totalHeld = roundQty(sr.reserved_stock + sr.soft_hold_stock);
 
-            return (
-              <View
-                key={sr.site_id}
-                style={[
-                  styles.siteStockCard,
-                  isMain ? styles.siteStockStore : styles.siteStockWarehouse,
-                  outOfStock && styles.siteStockEmpty,
-                ]}
-              >
-                <View style={styles.siteStockHeader}>
-                  <Text style={styles.siteStockName} numberOfLines={1}>
-                    {sr.site_name}
-                  </Text>
-                  <View
-                    style={[
-                      styles.siteTypeBadge,
-                      isMain ? styles.siteTypeStoreBadge : styles.siteTypeWarehouseBadge,
-                    ]}
-                  >
-                    <Text style={styles.siteTypeText}>
-                      {isMain ? 'Toko Utama' : 'Gudang'}
-                    </Text>
-                  </View>
-                </View>
-
-                {isUnverified ? (
-                  <View style={styles.unverifiedBadge}>
-                    <Text style={styles.unverifiedBadgeText}>Belum Opname</Text>
-                  </View>
-                ) : null}
-
-                <Text
+              return (
+                <View
+                  key={sr.site_id}
                   style={[
-                    styles.siteStockValue,
-                    outOfStock && styles.siteStockValueEmpty,
-                    isUnverified && styles.siteStockValueUnverified,
+                    styles.siteStockCard,
+                    isMain ? styles.siteStockStore : styles.siteStockWarehouse,
+                    outOfStock && styles.siteStockEmpty,
                   ]}
                 >
-                  Bebas Jual: {formatQty(sr.available_stock)} {baseUnitName}
-                </Text>
+                  <View style={styles.siteStockHeader}>
+                    <Text style={styles.siteStockName} numberOfLines={1}>
+                      {sr.site_name}
+                    </Text>
+                    <View
+                      style={[
+                        styles.siteTypeBadge,
+                        isMain ? styles.siteTypeStoreBadge : styles.siteTypeWarehouseBadge,
+                      ]}
+                    >
+                      <Text style={styles.siteTypeText}>
+                        {isMain ? 'Toko Utama' : 'Gudang'}
+                      </Text>
+                    </View>
+                  </View>
 
-                {showPhysicalDetail ? (
+                  {isUnverified ? (
+                    <View style={styles.unverifiedBadge}>
+                      <Text style={styles.unverifiedBadgeText}>Belum Opname</Text>
+                    </View>
+                  ) : null}
+
+                  <Text
+                    style={[
+                      styles.siteStockValue,
+                      outOfStock && styles.siteStockValueEmpty,
+                      isUnverified && styles.siteStockValueUnverified,
+                    ]}
+                  >
+                    Bebas Jual: {formatQty(sr.available_stock)} {baseUnitName}
+                  </Text>
+
                   <Text style={styles.sitePhysicalCaption}>
                     Fisik: {formatQty(sr.current_stock)} • Titip TTP: {formatQty(sr.reserved_stock)} • Hold P: {formatQty(sr.soft_hold_stock)}
                   </Text>
-                ) : totalHeld > 0 ? (
-                  <Text style={styles.siteHeldCaption}>
-                    Ditahan: {formatQty(sr.soft_hold_stock)} nota • {formatQty(sr.reserved_stock)} titip
-                  </Text>
-                ) : null}
-
-              </View>
-            );
-          })}
-        </View>
+                </View>
+              );
+            })}
+          </View>
+        ) : (
+          <View style={styles.freeStockRow}>
+            <Ionicons
+              name="cube-outline"
+              size={15}
+              color={isTotalOut ? '#b91c1c' : hasUnverifiedSite ? '#b45309' : '#047857'}
+            />
+            <Text
+              style={[
+                styles.freeStockText,
+                isTotalOut && styles.siteStockValueEmpty,
+                hasUnverifiedSite && styles.siteStockValueUnverified,
+              ]}
+            >
+              Sisa Stok Bebas: {formatQty(totalAvailable)} {baseUnitName}
+            </Text>
+          </View>
+        )}
 
         {/* Harga Jual & Grosir (Tanpa HPP) */}
         <View style={styles.priceStrip}>
@@ -283,22 +292,26 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
         {onAddLine ? (
           <Pressable
             disabled={!canAddToOrder}
-            onPress={() =>
+            onPress={() => {
+              if (variants.length > 1) {
+                setVariantPickerProduct(item);
+                return;
+              }
               onAddLine({
                 product: item,
                 variant: activeVariant,
                 unit: baseUnit,
                 qtyUnit: 1,
-              })
-            }
+              });
+            }}
             style={[
               styles.quickAddBtn,
               !canAddToOrder && styles.quickAddBtnDisabled,
             ]}
           >
             <Ionicons
-              name="add-circle-outline"
-              size={14}
+              name={variants.length > 1 ? 'color-filter-outline' : 'add-circle-outline'}
+              size={18}
               color={!canAddToOrder ? '#94a3b8' : '#ffffff'}
             />
             <Text
@@ -307,7 +320,9 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
                 !canAddToOrder && styles.quickAddTextDisabled,
               ]}
             >
-              {addButtonLabelPrefix} ke Nota (Otomatis)
+              {variants.length > 1
+                ? 'Pilih Varian & Tambah'
+                : `${addButtonLabelPrefix} ke Nota (Otomatis)`}
             </Text>
           </Pressable>
         ) : null}
@@ -473,6 +488,25 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
         onClose={() => setCalculatorTarget(null)}
         onAddToCart={canAddToOrder ? onAddLine : undefined}
       />
+
+      <VariantPickerModal
+        visible={Boolean(variantPickerProduct)}
+        product={variantPickerProduct}
+        sites={sortedSites}
+        selectedVariantId={
+          variantPickerProduct ? selectedVariantByProduct[variantPickerProduct.id] : undefined
+        }
+        canAddToOrder={canAddToOrder}
+        onClose={() => setVariantPickerProduct(null)}
+        onSelectVariant={(variant) => {
+          if (!variantPickerProduct) return;
+          setSelectedVariantByProduct((prev) => ({
+            ...prev,
+            [variantPickerProduct.id]: variant.id,
+          }));
+        }}
+        onAddToCart={canAddToOrder && onAddLine ? onAddLine : undefined}
+      />
     </View>
   );
 };
@@ -633,19 +667,43 @@ const styles = StyleSheet.create({
   unverifiedBadgeText: { fontSize: 10, fontWeight: '800', color: '#92400e' },
   siteHeldCaption: { fontSize: 11, color: '#64748b' },
   sitePhysicalCaption: { fontSize: 11, color: '#475569', fontWeight: '600' },
+  variantTriggerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    minHeight: 40,
+    borderRadius: 10,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  variantTriggerText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  freeStockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  freeStockText: { fontSize: 13, fontWeight: '800', color: '#047857' },
   quickAddBtn: {
     marginTop: 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 6,
     backgroundColor: '#d97706',
-    borderRadius: 8,
-    paddingVertical: 7,
-    paddingHorizontal: 8,
+    borderRadius: 10,
+    minHeight: 44,
+    paddingHorizontal: 12,
   },
   quickAddBtnDisabled: { backgroundColor: '#e2e8f0' },
-  quickAddText: { fontSize: 12, fontWeight: '700', color: '#ffffff' },
+  quickAddText: { fontSize: 13, fontWeight: '800', color: '#ffffff' },
   quickAddTextDisabled: { color: '#94a3b8' },
   priceStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   priceTag: {

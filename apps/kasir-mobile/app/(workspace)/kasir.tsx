@@ -39,6 +39,8 @@ import type {
 import { getSoftHoldRemainingInfo } from '../../src/utils/countdown';
 import {
   addDaysIsoDate,
+  getOrderDisplayStatusMeta,
+  getPickupTicketStatusLabel,
   isValidIsoDateInput,
   mapServiceOrderToDraftLines,
   toServiceOrderItemsPayload,
@@ -50,7 +52,7 @@ function createCartSessionId(): string {
   return `ks-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-type QueueStatusFilter = 'WAITING_CASHIER' | 'CONFIRMED' | 'ALL';
+type QueueStatusFilter = 'WAITING_CASHIER' | 'INCOMPLETE_PICKUP' | 'CONFIRMED' | 'ALL';
 
 function askConfirm(
   title: string,
@@ -68,21 +70,6 @@ function askConfirm(
     { text: 'Batal', style: 'cancel' },
     { text: confirmLabel, style: 'destructive', onPress: onConfirm },
   ]);
-}
-
-function getStatusBadgeMeta(status: ServiceOrder['status']) {
-  switch (status) {
-    case 'WAITING_CASHIER':
-      return { label: 'MENUNGGU KASIR', bg: '#fef3c7', text: '#92400e' };
-    case 'CONFIRMED':
-      return { label: 'SELESAI', bg: '#dcfce7', text: '#166534' };
-    case 'CANCELLED':
-      return { label: 'DIBATALKAN', bg: '#fee2e2', text: '#b91c1c' };
-    case 'EXPIRED':
-      return { label: 'KADALUARSA', bg: '#e2e8f0', text: '#475569' };
-    default:
-      return { label: status, bg: '#e2e8f0', text: '#334155' };
-  }
 }
 
 export default function KasirWorkspaceScreen() {
@@ -107,6 +94,9 @@ export default function KasirWorkspaceScreen() {
   // Filter antrean sebelah kiri
   const [statusFilter, setStatusFilter] = useState<QueueStatusFilter>('WAITING_CASHIER');
   const [searchInput, setSearchInput] = useState('');
+  const [dateFromInput, setDateFromInput] = useState('');
+  const [dateToInput, setDateToInput] = useState('');
+  const [showDateFilter, setShowDateFilter] = useState(false);
   const debouncedSearch = useDebouncedValue(searchInput, 250);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -165,16 +155,22 @@ export default function KasirWorkspaceScreen() {
     [sites]
   );
 
+  const validDateFrom = isValidIsoDateInput(dateFromInput) ? dateFromInput.trim() : undefined;
+  const validDateTo = isValidIsoDateInput(dateToInput) ? dateToInput.trim() : undefined;
+
   const {
     data: ordersRes,
     isLoading: loadingList,
     isFetching: fetchingList,
     refetch: refetchList,
   } = useQuery({
-    queryKey: ['kasir-service-orders', statusFilter, debouncedSearch],
+    queryKey: ['kasir-service-orders', statusFilter, debouncedSearch, validDateFrom, validDateTo],
     queryFn: () =>
       kasirApi.listServiceOrders({
-        status: statusFilter,
+        status: statusFilter === 'INCOMPLETE_PICKUP' ? 'CONFIRMED' : statusFilter,
+        incompletePickupOnly: statusFilter === 'INCOMPLETE_PICKUP' ? true : undefined,
+        dateFrom: validDateFrom,
+        dateTo: validDateTo,
         search: debouncedSearch.trim() || undefined,
         limit: 40,
       }),
@@ -759,7 +755,7 @@ export default function KasirWorkspaceScreen() {
 
   const renderQueueCard = ({ item }: { item: ServiceOrder }) => {
     const selected = !isNewDraft && item.id === selectedOrderId;
-    const badge = getStatusBadgeMeta(item.status);
+    const badge = getOrderDisplayStatusMeta(item);
     const countdown = getSoftHoldRemainingInfo(item.expires_at, nowMs);
 
     return (
@@ -843,10 +839,15 @@ export default function KasirWorkspaceScreen() {
             ) : null}
           </View>
 
-          <View style={styles.filterRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+          >
             {(
               [
                 { key: 'WAITING_CASHIER', label: 'Menunggu' },
+                { key: 'INCOMPLETE_PICKUP', label: 'Belum Diambil' },
                 { key: 'CONFIRMED', label: 'Selesai' },
                 { key: 'ALL', label: 'Semua' },
               ] as const
@@ -864,10 +865,94 @@ export default function KasirWorkspaceScreen() {
                 </Pressable>
               );
             })}
+            <Pressable
+              onPress={() => setShowDateFilter((v) => !v)}
+              style={[
+                styles.dateToggleBtn,
+                (showDateFilter || Boolean(validDateFrom || validDateTo)) &&
+                  styles.dateToggleBtnActive,
+              ]}
+            >
+              <Ionicons
+                name="calendar-outline"
+                size={15}
+                color={
+                  showDateFilter || Boolean(validDateFrom || validDateTo)
+                    ? '#ffffff'
+                    : '#0f172a'
+                }
+              />
+            </Pressable>
             <Pressable onPress={() => refetchList()} style={styles.refreshIconBtn}>
               <Ionicons name="refresh" size={16} color="#0f172a" />
             </Pressable>
-          </View>
+          </ScrollView>
+
+          {showDateFilter || validDateFrom || validDateTo ? (
+            <View style={styles.dateFilterPanel}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.datePresetRow}
+              >
+                {[
+                  { label: 'Semua', from: '', to: '' },
+                  { label: 'Hari Ini', from: addDaysIsoDate(0), to: addDaysIsoDate(0) },
+                  { label: '7 Hari', from: addDaysIsoDate(-6), to: addDaysIsoDate(0) },
+                  { label: '30 Hari', from: addDaysIsoDate(-29), to: addDaysIsoDate(0) },
+                ].map((preset) => {
+                  const active = dateFromInput === preset.from && dateToInput === preset.to;
+                  return (
+                    <Pressable
+                      key={preset.label}
+                      onPress={() => {
+                        setDateFromInput(preset.from);
+                        setDateToInput(preset.to);
+                      }}
+                      style={[styles.datePresetChip, active && styles.datePresetChipActive]}
+                    >
+                      <Text
+                        style={[
+                          styles.datePresetText,
+                          active && styles.datePresetTextActive,
+                        ]}
+                      >
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <View style={styles.dateInputsRow}>
+                <TextInput
+                  value={dateFromInput}
+                  onChangeText={setDateFromInput}
+                  placeholder="Dari (YYYY-MM-DD)"
+                  placeholderTextColor="#94a3b8"
+                  style={[styles.dateInput, { flex: 1 }]}
+                />
+                <Text style={styles.dateSep}>-</Text>
+                <TextInput
+                  value={dateToInput}
+                  onChangeText={setDateToInput}
+                  placeholder="Sampai (YYYY-MM-DD)"
+                  placeholderTextColor="#94a3b8"
+                  style={[styles.dateInput, { flex: 1 }]}
+                />
+                {dateFromInput || dateToInput ? (
+                  <Pressable
+                    onPress={() => {
+                      setDateFromInput('');
+                      setDateToInput('');
+                    }}
+                    style={styles.dateClearBtn}
+                  >
+                    <Ionicons name="close" size={16} color="#b91c1c" />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
         </View>
 
         {loadingList ? (
@@ -966,16 +1051,16 @@ export default function KasirWorkspaceScreen() {
                     <View
                       style={[
                         styles.statusBadge,
-                        { backgroundColor: getStatusBadgeMeta(selectedOrderDetail.status).bg },
+                        { backgroundColor: getOrderDisplayStatusMeta(selectedOrderDetail).bg },
                       ]}
                     >
                       <Text
                         style={[
                           styles.statusText,
-                          { color: getStatusBadgeMeta(selectedOrderDetail.status).text },
+                          { color: getOrderDisplayStatusMeta(selectedOrderDetail).text },
                         ]}
                       >
-                        {getStatusBadgeMeta(selectedOrderDetail.status).label}
+                        {getOrderDisplayStatusMeta(selectedOrderDetail).label}
                       </Text>
                     </View>
                   ) : null}
@@ -1172,7 +1257,7 @@ export default function KasirWorkspaceScreen() {
                   {(selectedOrderDetail.pickup_tickets || []).map((t) => (
                     <Text key={t.id} style={styles.confirmedRefLine}>
                       • Tiket Ambil: <Text style={styles.bold}>{t.ticket_code}</Text> ({t.site_name}
-                      ) — {t.status}
+                      ) — {getPickupTicketStatusLabel(t.status)}
                     </Text>
                   ))}
                   {(selectedOrderDetail.reservation_refs || []).map((r) => (
@@ -1346,7 +1431,7 @@ export default function KasirWorkspaceScreen() {
 
               <Text style={styles.fieldLabel}>Batas Waktu Ambil (YYYY-MM-DD) *</Text>
               <View style={styles.presetDaysRow}>
-                {[3, 7, 14, 30].map((days) => {
+                {[0, 3, 7, 14, 30].map((days) => {
                   const target = addDaysIsoDate(days);
                   const active = resPickupDeadline === target;
                   return (
@@ -1356,7 +1441,7 @@ export default function KasirWorkspaceScreen() {
                       style={[styles.presetDayPill, active && styles.presetDayPillActive]}
                     >
                       <Text style={[styles.presetDayText, active && { color: '#ffffff' }]}>
-                        +{days} Hari
+                        {days === 0 ? 'Hari Ini' : `+${days} Hari`}
                       </Text>
                     </Pressable>
                   );
@@ -1477,20 +1562,66 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, fontSize: 13, color: '#0f172a' },
   filterRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   filterPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 999,
     backgroundColor: '#e2e8f0',
   },
   filterPillActive: { backgroundColor: '#0f172a' },
   filterPillText: { fontSize: 12, fontWeight: '700', color: '#475569' },
   filterPillTextActive: { color: '#ffffff' },
+  dateToggleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#e2e8f0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dateToggleBtnActive: { backgroundColor: '#2563eb' },
   refreshIconBtn: {
-    marginLeft: 'auto',
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#e2e8f0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dateFilterPanel: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    padding: 8,
+    gap: 6,
+  },
+  datePresetRow: { flexDirection: 'row', gap: 6 },
+  datePresetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#f1f5f9',
+  },
+  datePresetChipActive: { backgroundColor: '#2563eb' },
+  datePresetText: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  datePresetTextActive: { color: '#ffffff' },
+  dateInputsRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dateInput: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    height: 36,
+    fontSize: 12,
+    color: '#0f172a',
+  },
+  dateSep: { fontSize: 13, fontWeight: '700', color: '#64748b' },
+  dateClearBtn: {
     width: 32,
     height: 32,
     borderRadius: 8,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#fee2e2',
     alignItems: 'center',
     justifyContent: 'center',
   },
