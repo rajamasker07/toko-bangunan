@@ -264,3 +264,84 @@ export function checkStoreLowWithWarehouseBackup(
     mainStoreName: mainStore.site_name,
   };
 }
+
+/**
+ * Mengecek apakah varian memiliki stok yang belum terverifikasi opname (Belum Opname)
+ * secara global atau pada lokasi tertentu.
+ */
+export function isVariantUnverifiedAtSite(
+  variant: Pick<ProductVariant, 'site_stocks'>,
+  siteId?: string
+): boolean {
+  const rows = variant.site_stocks || [];
+  if (!siteId) {
+    return rows.some((s) => s.is_stock_verified === false);
+  }
+  const row = rows.find((s) => s.site_id === siteId);
+  return row ? row.is_stock_verified === false : false;
+}
+
+/**
+ * Mengecek apakah produk memiliki minimal satu varian berstatus Belum Opname
+ * secara global atau pada lokasi tertentu.
+ */
+export function hasUnverifiedStock(
+  product: Pick<Product, 'variants'>,
+  siteId?: string
+): boolean {
+  return (product.variants || []).some((v) => isVariantUnverifiedAtSite(v, siteId));
+}
+
+export interface SiteVerificationProgressEntry {
+  site_id: string;
+  site_code: string;
+  site_name: string;
+  site_type: 'MAIN_STORE' | 'WAREHOUSE';
+  verified_count: number;
+  unverified_count: number;
+  total_count: number;
+  progress_pct: number;
+}
+
+/**
+ * Menghitung progres verifikasi opname (Terverifikasi vs Belum Opname) per lokasi penyimpanan.
+ */
+export function computeSiteVerificationProgress(
+  products: readonly Pick<Product, 'variants'>[],
+  storageSites: readonly StorageSite[]
+): SiteVerificationProgressEntry[] {
+  const activeSites = sortStorageSites(storageSites.filter((s) => s.is_active !== false));
+  const counts = new Map<string, { verified: number; unverified: number }>();
+  for (const site of activeSites) {
+    counts.set(site.id, { verified: 0, unverified: 0 });
+  }
+
+  for (const product of products) {
+    for (const variant of product.variants || []) {
+      for (const row of variant.site_stocks || []) {
+        const entry = counts.get(row.site_id);
+        if (!entry) continue;
+        if (row.is_stock_verified === false) {
+          entry.unverified += 1;
+        } else {
+          entry.verified += 1;
+        }
+      }
+    }
+  }
+
+  return activeSites.map((site) => {
+    const c = counts.get(site.id) || { verified: 0, unverified: 0 };
+    const total = c.verified + c.unverified;
+    return {
+      site_id: site.id,
+      site_code: site.code,
+      site_name: site.name,
+      site_type: site.site_type,
+      verified_count: c.verified,
+      unverified_count: c.unverified,
+      total_count: total,
+      progress_pct: total > 0 ? Math.round((c.verified / total) * 100) : 0,
+    };
+  });
+}

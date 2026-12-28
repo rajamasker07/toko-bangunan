@@ -955,6 +955,7 @@ export const App: React.FC = () => {
             <DashboardView
               summary={summary}
               loading={loadingSummary}
+              products={products}
               storageSites={storageSites}
               goodsReceiptSummary={goodsReceiptSummary}
               inTransitTransferCount={inTransitTransferCount}

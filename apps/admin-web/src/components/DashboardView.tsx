@@ -32,6 +32,7 @@ import type {
   DashboardSummary,
   GoodsReceiptSummaryStats,
   MarginAlertItem,
+  Product,
   ReservationPickupCoupon,
   ReservationPickupCouponSummary,
   StockAlertItem,
@@ -49,7 +50,7 @@ import type {
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { formatDate, formatRupiah, formatStock } from '../utils/format';
-import { sortStorageSites } from '../utils/siteStock';
+import { computeSiteVerificationProgress, sortStorageSites } from '../utils/siteStock';
 import {
   buildSupplierRestockOrderMessage,
   buildWhatsAppUrl,
@@ -72,6 +73,7 @@ interface TriagePreviewRow {
 interface DashboardViewProps {
   summary: DashboardSummary | null;
   loading: boolean;
+  products?: Product[];
   storageSites?: StorageSite[];
   goodsReceiptSummary?: GoodsReceiptSummaryStats | null;
   inTransitTransferCount?: number;
@@ -377,6 +379,7 @@ const StockFlowSvgChart: React.FC<{
 export const DashboardView: React.FC<DashboardViewProps> = ({
   summary: parentSummary,
   loading: parentLoading,
+  products = [],
   storageSites = [],
   goodsReceiptSummary,
   inTransitTransferCount = 0,
@@ -454,6 +457,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     () => sortStorageSites(storageSites.filter((s) => s.is_active !== false)),
     [storageSites]
   );
+
+  const siteVerificationProgress = useMemo(() => {
+    const all = computeSiteVerificationProgress(products, storageSites);
+    if (selectedSiteId) {
+      return all.filter((entry) => entry.site_id === selectedSiteId);
+    }
+    return all;
+  }, [products, storageSites, selectedSiteId]);
+
+  const totalVerificationStats = useMemo(() => {
+    let verified = 0;
+    let unverified = 0;
+    for (const entry of siteVerificationProgress) {
+      verified += entry.verified_count;
+      unverified += entry.unverified_count;
+    }
+    const total = verified + unverified;
+    return {
+      verified,
+      unverified,
+      total,
+      progressPct: total > 0 ? Math.round((verified / total) * 100) : 0,
+    };
+  }, [siteVerificationProgress]);
 
   // Per-site active workload map (PKP + KPT pending counts)
   const siteTaskCountMap = useMemo(() => {
@@ -1698,6 +1725,78 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Indikator Progres Verifikasi Opname (Terverifikasi vs Belum Opname) */}
+      {totalVerificationStats.total > 0 && (
+        <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-amber-500" />
+                Progres Verifikasi Opname per Lokasi
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {totalVerificationStats.verified}
+                </span>{' '}
+                Terverifikasi •{' '}
+                <span className="font-bold text-amber-600 dark:text-amber-400">
+                  {totalVerificationStats.unverified}
+                </span>{' '}
+                Belum Opname ({totalVerificationStats.progressPct}%)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateToProducts('unverified')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 hover:bg-amber-500/20 transition-colors"
+            >
+              <span>Filter Belum Opname</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {siteVerificationProgress.map((entry) => (
+              <div
+                key={entry.site_id}
+                onClick={() => onNavigateToProducts('unverified')}
+                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 hover:border-amber-500/50 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                    {entry.site_name}
+                  </span>
+                  <span className="font-mono font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                    {entry.progress_pct}%
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      entry.unverified_count === 0 ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                    style={{ width: `${entry.progress_pct}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {entry.verified_count} Terverifikasi
+                  </span>
+                  <span
+                    className={
+                      entry.unverified_count > 0
+                        ? 'text-amber-600 dark:text-amber-400 font-bold'
+                        : 'text-slate-400 font-medium'
+                    }
+                  >
+                    {entry.unverified_count} Belum Opname
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* ZONA 4: Stock Flow SVG Chart (7 col) + Velocity & Warehouse Pipeline (5 col) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">

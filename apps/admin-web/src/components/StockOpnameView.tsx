@@ -76,6 +76,7 @@ const SCOPE_LABELS: Record<StockOpnameScopeType, string> = {
   ZONE: 'Per Zona / Rak',
   LOW_STOCK: 'Stok Kritis',
   CUSTOM: 'Pilihan Khusus',
+  QUICK: 'Quick Opname',
 };
 
 const PAGE_LIMIT = 20;
@@ -127,7 +128,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const [selectedDetail, setSelectedDetail] = useState<StockOpnameSessionDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
   const [isDetailOpen, setIsDetailOpen] = useState<boolean>(false);
-  const [itemFilter, setItemFilter] = useState<'all' | 'variance' | 'approval'>('all');
+  const [itemFilter, setItemFilter] = useState<'all' | 'variance' | 'approval' | 'conflict'>('all');
   const [itemSearch, setItemSearch] = useState<string>('');
 
   // Decision Form State inside Modal
@@ -288,6 +289,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       if (itemFilter === 'approval' && !it.requires_approval) {
         return false;
       }
+      if (itemFilter === 'conflict' && it.commit_status !== 'CONFLICT') {
+        return false;
+      }
       if (!q) return true;
       return (
         it.product_name.toLowerCase().includes(q) ||
@@ -297,6 +301,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       );
     });
   }, [selectedDetail, itemFilter, itemSearch]);
+
+  const conflictItemCount = useMemo(() => {
+    if (!selectedDetail) return 0;
+    return selectedDetail.items.filter((it) => it.commit_status === 'CONFLICT').length;
+  }, [selectedDetail]);
 
   const liveMovedCount = useMemo(() => {
     if (!selectedDetail || selectedDetail.is_blind_masked) return 0;
@@ -473,6 +482,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             <option value="ZONE">Per Zona / Rak</option>
             <option value="LOW_STOCK">Stok Kritis</option>
             <option value="CUSTOM">Pilihan Khusus</option>
+            <option value="QUICK">Quick Opname</option>
           </select>
 
           <select
@@ -571,6 +581,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                             <span className="font-mono font-bold text-slate-900 dark:text-white">
                               {sess.session_code}
                             </span>
+                            {sess.scope_type === 'QUICK' && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/60"
+                                title="Sesi Quick Opname 1 item dari gudang"
+                              >
+                                Quick Opname
+                              </span>
+                            )}
                             {sess.is_blind_count && (
                               <span
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
@@ -850,6 +868,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                       {STATUS_META[selectedDetail.status]?.label || selectedDetail.status}
                     </span>
                   )}
+                  {selectedDetail?.scope_type === 'QUICK' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/60">
+                      Quick Opname
+                    </span>
+                  )}
                   {selectedDetail?.is_blind_count && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                       <EyeOff className="w-3 h-3" />
@@ -1034,6 +1057,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                             id: 'approval',
                             label: `Wajib Approval (${selectedDetail.items_requiring_approval ?? 0})`,
                           },
+                          ...(conflictItemCount > 0
+                            ? [{ id: 'conflict' as const, label: `Konflik (${conflictItemCount})` }]
+                            : []),
                         ] as const
                       ).map((tab) => (
                         <button
@@ -1073,6 +1099,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                           <th className="py-2.5 px-3 text-right">Snapshot Sistem</th>
                           <th className="py-2.5 px-3 text-right">Hitung Fisik</th>
                           <th className="py-2.5 px-3 text-right">Selisih</th>
+                          <th className="py-2.5 px-3">Auto-Rebase Delta</th>
                           {showFinancialsInModal && (
                             <th className="py-2.5 px-3 text-right">Dampak Modal</th>
                           )}
@@ -1083,7 +1110,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                         {filteredModalItems.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={showFinancialsInModal ? 6 : 5}
+                              colSpan={showFinancialsInModal ? 7 : 6}
                               className="py-8 text-center text-slate-400"
                             >
                               Tidak ada item pada filter ini.
@@ -1097,20 +1124,29 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                               it.system_stock_snapshot !== null &&
                               Math.abs(it.live_current_stock - it.system_stock_snapshot) > 0.001;
                             const varQty = it.variance_qty;
+                            const isConflict = it.commit_status === 'CONFLICT';
+                            const stockAtCount = it.stock_at_count ?? it.system_stock_snapshot;
+                            const drift = it.live_drift_since_count;
+                            const rebasedStock = it.rebased_new_stock;
                             return (
                               <tr
                                 key={it.id}
                                 className={
-                                  it.below_live_reserved
-                                    ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                                  isConflict || it.below_live_reserved
+                                    ? 'bg-rose-50/80 dark:bg-rose-950/30'
                                     : it.requires_approval
                                       ? 'bg-amber-50/50 dark:bg-amber-950/15'
                                       : ''
                                 }
                               >
                                 <td className="py-2.5 px-3">
-                                  <div className="font-bold text-slate-900 dark:text-white">
-                                    {it.product_name}
+                                  <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                                    <span>{it.product_name}</span>
+                                    {it.was_unverified_at_count && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 text-[10px] font-bold">
+                                        Opname Pertama (Belum Opname)
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                     {it.variant_name} • {it.variant_sku}
@@ -1192,6 +1228,41 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                   )}
                                 </td>
 
+                                <td className="py-2.5 px-3 font-mono text-[10px] whitespace-nowrap">
+                                  {selectedDetail.is_blind_masked || it.counted_qty_base === null ? (
+                                    <span className="text-slate-400">-</span>
+                                  ) : (
+                                    <div className="space-y-0.5 text-slate-600 dark:text-slate-300">
+                                      <div>
+                                        Saat hitung: <strong>{formatStock(stockAtCount)}</strong> &rarr; Fisik:{' '}
+                                        <strong>{formatStock(it.counted_qty_base)}</strong>
+                                      </div>
+                                      <div>
+                                        Mutasi berjalan:{' '}
+                                        <strong
+                                          className={
+                                            drift === null || drift === undefined || drift === 0
+                                              ? 'text-slate-500'
+                                              : drift > 0
+                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                : 'text-rose-600 dark:text-rose-400'
+                                          }
+                                        >
+                                          {drift === null || drift === undefined
+                                            ? '0'
+                                            : `${drift > 0 ? '+' : ''}${formatStock(drift)}`}
+                                        </strong>
+                                      </div>
+                                      <div className={isConflict ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-sky-700 dark:text-sky-300 font-bold'}>
+                                        Rebased:{' '}
+                                        {rebasedStock !== null && rebasedStock !== undefined
+                                          ? `${formatStock(rebasedStock)} ${it.base_unit}`
+                                          : '-'}
+                                      </div>
+                                    </div>
+                                  )}
+                                </td>
+
                                 {showFinancialsInModal && (
                                   <td className="py-2.5 px-3 text-right font-mono font-bold">
                                     {it.estimated_variance_buy_value === null ? (
@@ -1214,7 +1285,19 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                 )}
 
                                 <td className="py-2.5 px-3 text-[11px] space-y-0.5">
-                                  {it.below_live_reserved && (
+                                  {isConflict && (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                                        CONFLICT
+                                      </span>
+                                      {it.commit_conflict_reason && (
+                                        <div className="text-[10px] text-rose-700 dark:text-rose-300 font-semibold">
+                                          {it.commit_conflict_reason}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                  {it.below_live_reserved && !isConflict && (
                                     <span className="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
                                       &lt; Stok Titipan
                                     </span>

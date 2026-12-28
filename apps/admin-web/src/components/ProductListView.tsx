@@ -11,6 +11,7 @@ import { formatRupiah, formatStock } from '../utils/format';
 import {
   checkStoreLowWithWarehouseBackup,
   getProductStockMetricsForSite,
+  hasUnverifiedStock,
   sortStorageSites,
 } from '../utils/siteStock';
 import { useAuth } from '../context/AuthContext';
@@ -405,6 +406,8 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
         matchStock = siteMetrics.isOut;
       } else if (stockFilter === 'normal') {
         matchStock = !siteMetrics.isLow && !siteMetrics.isOut;
+      } else if (stockFilter === 'unverified') {
+        matchStock = hasUnverifiedStock(p, selectedSiteId || undefined);
       }
 
       let matchSale = true;
@@ -436,13 +439,15 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
     let low = 0;
     let out = 0;
     let normal = 0;
+    let unverified = 0;
     for (const p of products) {
       const m = getProductStockMetricsForSite(p, selectedSiteId || undefined, storageSites);
       if (m.isOut) out++;
       else if (m.isLow) low++;
       else normal++;
+      if (hasUnverifiedStock(p, selectedSiteId || undefined)) unverified++;
     }
-    return { total: products.length, low, out, normal };
+    return { total: products.length, low, out, normal, unverified };
   }, [products, selectedSiteId, storageSites]);
 
   // Searchable options Kategori: DIBATASI HANYA dari produk yang sedang tampil / cocok
@@ -982,6 +987,18 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
               <ShieldCheck className="w-3 h-3" />
               <span>Stok Aman ({stockConditionCounts.normal})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setStockFilter('unverified')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 ${
+                stockFilter === 'unverified'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 hover:bg-amber-500/20'
+              }`}
+            >
+              <AlertTriangle className="w-3 h-3" />
+              <span>Belum Opname ({stockConditionCounts.unverified})</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1200,6 +1217,7 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                   );
                   const isLow = siteMetrics.isLow;
                   const isOut = siteMetrics.isOut;
+                  const isUnverified = hasUnverifiedStock(product, selectedSiteId || undefined);
                   const reservedStock = siteMetrics.reserved;
                   const availableStock = siteMetrics.available;
                   const storeWarning = checkStoreLowWithWarehouseBackup(
@@ -1255,6 +1273,15 @@ export const ProductListView: React.FC<ProductListViewProps> = ({
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-500/10 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 px-2 py-0.5 rounded-full">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                               Masih Dijual
+                            </span>
+                          )}
+                          {isUnverified && (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-400/50 px-2 py-0.5 rounded-full"
+                              title="Ada varian pada lokasi ini yang belum diverifikasi opname"
+                            >
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Belum Opname
                             </span>
                           )}
                         </div>
