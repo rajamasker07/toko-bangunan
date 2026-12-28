@@ -482,8 +482,8 @@ async function runTests() {
     assert.equal(approveRes.body.data.status, 'COMPLETED');
     const approvedItem = approveRes.body.data.items[0];
     assert.equal(approvedItem.committed_previous_stock, 36, 'Harus dihitung dari live stock saat commit');
-    assert.equal(approvedItem.committed_stock_change, -16);
-    assert.equal(approvedItem.committed_new_stock, 20);
+    assert.equal(approvedItem.committed_stock_change, -14, 'Auto-rebase delta mempertahankan selisih hitung awal (-14) saat ada restock konkuren (+2)');
+    assert.equal(approvedItem.committed_new_stock, 22, 'Stok akhir = live stock 36 + delta hitung -14');
 
     // Replay approve idempotent
     const approveReplay = await httpRequest(
@@ -505,8 +505,8 @@ async function runTests() {
     assert.equal(zoneMovCnt.rows[0].cnt, 1);
     console.log('   ✓ Alur PENDING_APPROVAL, Reject Hitung Ulang, Live Delta & Approve Idempotent lulus.');
 
-    // 5. Uji Guardrail reserved_stock + Atomic Rollback + Cancel
-    console.log('5. Menguji guardrail reserved_stock (atomic rollback) & pembatalan sesi...');
+    // 5. Uji Guardrail reserved_stock (per-item CONFLICT guardrail / partial commit #67) & Cancel
+    console.log('5. Menguji guardrail reserved_stock (per-item CONFLICT / partial commit) & pembatalan sesi...');
     await query('UPDATE product_variants SET reserved_stock = 15 WHERE id = $1', [variantAId]);
 
     const customRes = await httpRequest(baseUrl, 'POST', '/api/v1/stock-opnames', {
@@ -535,21 +535,27 @@ async function runTests() {
       { token: owner.token, body: { counted_qty_base: 45 } }
     );
 
-    const blockedCommit = await httpRequest(
+    const partialCommit = await httpRequest(
       baseUrl,
       'POST',
       `/api/v1/stock-opnames/${customSession.id}/submit`,
       { token: owner.token, body: {} }
     );
-    assert.equal(blockedCommit.status, 400);
-    assert.equal(blockedCommit.body.code, 'STOCK_BELOW_RESERVED');
+    assert.equal(partialCommit.status, 200);
+    assert.equal(partialCommit.body.data.status, 'IN_PROGRESS', 'Sesi kembali IN_PROGRESS jika ada item CONFLICT');
+    const itemsAfterPartial = partialCommit.body.data.items;
+    const itemA = itemsAfterPartial.find((it: { variant_id: string }) => it.variant_id === variantAId);
+    const itemB = itemsAfterPartial.find((it: { variant_id: string }) => it.variant_id === variantBId);
+    assert.equal(itemA.commit_status, 'CONFLICT');
+    assert.ok(String(itemA.commit_conflict_reason || '').length > 0);
+    assert.equal(itemB.commit_status, 'COMMITTED');
 
-    // Pastikan Varian B ikut rollback (tetap 50, bukan 45)
-    const stockBAfterRollback = await query(
+    // Varian B ter-commit parsial (menjadi 45), sedangkan Varian A tetap tertahan
+    const stockBAfterPartial = await query(
       'SELECT current_stock FROM product_variants WHERE id = $1',
       [variantBId]
     );
-    assert.equal(Number(stockBAfterRollback.rows[0].current_stock), 50, 'Batch rollback wajib atomik');
+    assert.equal(Number(stockBAfterPartial.rows[0].current_stock), 45, 'Item valid wajib tetap ter-commit parsial');
 
     // Batalkan sesi
     const cancelRes = await httpRequest(

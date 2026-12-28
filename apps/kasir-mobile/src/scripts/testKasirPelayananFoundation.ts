@@ -158,6 +158,7 @@ async function runTests(): Promise<void> {
         reserved_stock: 5,
         soft_hold_stock: 3,
         available_stock: 12,
+        is_stock_verified: true,
       },
       {
         site_id: 'site-gdg1',
@@ -166,6 +167,7 @@ async function runTests(): Promise<void> {
         reserved_stock: 5,
         soft_hold_stock: 0,
         available_stock: 75,
+        is_stock_verified: true,
       },
     ],
     units: [
