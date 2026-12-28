@@ -1,5 +1,6 @@
 import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
 import type {
+  WarehouseAllocationItem,
   CashierReservation,
   CashierReservationItem,
   CatalogVariantUnit,
@@ -25,6 +26,9 @@ export interface CashierOrderDraftLine {
   sellPrice: number;
   qtyUnit: number;
   fulfillmentSiteId: string;
+  allocations?: WarehouseAllocationItem[];
+  holdExpiresAt?: string | null;
+  holdError?: string | null;
   notes?: string;
 }
 
@@ -88,16 +92,35 @@ export function mapCartLineToDraftLine(line: OrderCartLine): CashierOrderDraftLi
 export function toServiceOrderItemsPayload(
   lines: readonly Pick<
     CashierOrderDraftLine,
-    'variantId' | 'fulfillmentSiteId' | 'unitName' | 'qtyUnit' | 'notes'
+    'variantId' | 'fulfillmentSiteId' | 'unitName' | 'conversionFactor' | 'qtyUnit' | 'notes' | 'allocations'
   >[]
 ): CreateServiceOrderItemInput[] {
-  return lines.map((line) => ({
-    variant_id: line.variantId,
-    fulfillment_site_id: line.fulfillmentSiteId,
-    unit_name: line.unitName,
-    qty_unit: Math.max(0.01, roundQty(line.qtyUnit)),
-    notes: line.notes?.trim() || null,
-  }));
+  const result: CreateServiceOrderItemInput[] = [];
+  for (const line of lines) {
+    const slices = line.allocations && line.allocations.length > 0 ? line.allocations : null;
+    if (slices) {
+      const factor = Math.max(0.0001, parseDecimal(line.conversionFactor, 1));
+      for (const slice of slices) {
+        const qtyInUnit = Math.max(0.01, roundQty(slice.qty_base / factor));
+        result.push({
+          variant_id: line.variantId,
+          fulfillment_site_id: slice.site_id,
+          unit_name: line.unitName,
+          qty_unit: qtyInUnit,
+          notes: line.notes?.trim() || null,
+        });
+      }
+    } else {
+      result.push({
+        variant_id: line.variantId,
+        fulfillment_site_id: line.fulfillmentSiteId,
+        unit_name: line.unitName,
+        qty_unit: Math.max(0.01, roundQty(line.qtyUnit)),
+        notes: line.notes?.trim() || null,
+      });
+    }
+  }
+  return result;
 }
 
 export function buildPickupReceiptBreakdown(

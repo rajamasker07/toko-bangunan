@@ -17,10 +17,7 @@ import {
   sumMixedUnitQuantities,
 } from '@sahabat/shared/unit-conversion';
 import type { CatalogProduct, CatalogVariant, CatalogVariantUnit, StorageSite } from '../types';
-import {
-  buildVariantSiteStockRows,
-  pickDefaultFulfillmentSiteId,
-} from '../utils/siteStock';
+import { buildVariantSiteStockRows } from '../utils/siteStock';
 
 interface UnitCalculatorModalProps {
   visible: boolean;
@@ -33,7 +30,6 @@ interface UnitCalculatorModalProps {
     variant: CatalogVariant;
     unit: CatalogVariantUnit;
     qtyUnit: number;
-    fulfillmentSiteId: string;
   }) => void;
 }
 
@@ -50,7 +46,6 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
 
   const [selectedUnitId, setSelectedUnitId] = useState('');
   const [qtyText, setQtyText] = useState('1');
-  const [selectedSiteId, setSelectedSiteId] = useState('');
 
   const siteRows = useMemo(
     () => (variant ? buildVariantSiteStockRows(variant, sites) : []),
@@ -62,8 +57,7 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
     const defUnit = getBaseUnit(variant.units) || variant.units[0];
     setSelectedUnitId(defUnit?.id || '');
     setQtyText('1');
-    setSelectedSiteId(pickDefaultFulfillmentSiteId(siteRows, 1));
-  }, [visible, variant, siteRows]);
+  }, [visible, variant]);
 
   const activeUnit = useMemo(
     () => units.find((u) => u.id === selectedUnitId) || baseUnit || units[0] || null,
@@ -76,11 +70,6 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
     if (!activeUnit || units.length === 0) return null;
     return convertFromUnit(qtyNumber, activeUnit.id, units);
   }, [activeUnit, qtyNumber, units]);
-
-  const selectedSiteRow = useMemo(
-    () => siteRows.find((r) => r.site_id === selectedSiteId) || siteRows[0] || null,
-    [siteRows, selectedSiteId]
-  );
 
   const estimatedSellTotal = useMemo(() => {
     if (!activeUnit) return 0;
@@ -95,10 +84,12 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
   }, [activeUnit, qtyNumber]);
 
   const baseQtyNeeded = conversionSummary?.baseQty ?? 0;
-  const isSelectedSiteUnverified = Boolean(selectedSiteRow && !selectedSiteRow.is_stock_verified);
-  const isOverSiteStockRaw =
-    Boolean(selectedSiteRow) && baseQtyNeeded > (selectedSiteRow?.available_stock ?? 0);
-  const isOverSiteStock = !isSelectedSiteUnverified && isOverSiteStockRaw;
+  const totalAvailableStock = useMemo(
+    () => siteRows.reduce((sum, r) => sum + Math.max(0, r.available_stock), 0),
+    [siteRows]
+  );
+  const hasAnyUnverified = siteRows.some((r) => !r.is_stock_verified);
+  const isOverTotalStock = !hasAnyUnverified && siteRows.length > 0 && baseQtyNeeded > totalAvailableStock;
 
   if (!product || !variant) return null;
 
@@ -206,25 +197,22 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
               </View>
             </View>
 
-            {/* Pilih Lokasi Pengambilan */}
+            {/* Info Lokasi Pengambilan (Read-Only) */}
             <View style={styles.panel}>
               <Text style={styles.panelTitle}>
-                3. Pilih Titik Ambil Barang (Cek Stok Bebas Jual)
+                3. Info Stok per Lokasi (Otomatis Dipilih Sistem)
               </Text>
               <View style={styles.sitesGrid}>
                 {siteRows.map((row) => {
-                  const selected = row.site_id === selectedSiteId;
                   const factor = Math.max(0.0001, parseDecimal(activeUnit?.conversion_factor, 1));
                   const maxInSelectedUnit = roundQty(row.available_stock / factor);
                   const isMainStore = row.site_type === 'MAIN_STORE';
                   return (
-                    <Pressable
+                    <View
                       key={row.site_id}
-                      onPress={() => setSelectedSiteId(row.site_id)}
                       style={[
                         styles.siteCard,
                         isMainStore ? styles.siteCardStore : styles.siteCardWarehouse,
-                        selected && styles.siteCardSelected,
                       ]}
                     >
                       <Text style={styles.siteCardTitle}>
@@ -243,23 +231,22 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
                           ≈ {formatQty(maxInSelectedUnit)} {activeUnit?.unit_name}
                         </Text>
                       ) : null}
-                    </Pressable>
+                    </View>
                   );
                 })}
               </View>
 
-              {isOverSiteStock ? (
+              {isOverTotalStock ? (
                 <Text style={styles.warnText}>
-                  Permintaan ({formatQty(baseQtyNeeded)} {baseUnit?.unit_name}) melebihi Stok Bebas di{' '}
-                  {selectedSiteRow?.site_name} ({formatQty(selectedSiteRow?.available_stock || 0)}{' '}
-                  {baseUnit?.unit_name}).
+                  Permintaan ({formatQty(baseQtyNeeded)} {baseUnit?.unit_name}) melebihi total Stok Bebas (
+                  {formatQty(totalAvailableStock)} {baseUnit?.unit_name}).
                 </Text>
-              ) : isSelectedSiteUnverified && isOverSiteStockRaw ? (
+              ) : (
                 <Text style={styles.unverifiedInfoText}>
-                  Info: Stok {selectedSiteRow?.site_name} berstatus Belum Opname ({formatQty(selectedSiteRow?.available_stock || 0)}{' '}
-                  {baseUnit?.unit_name}). Transaksi tetap diizinkan dan akan direkonsiliasi saat opname.
+                  Total stok bebas lintas lokasi: {formatQty(totalAvailableStock)}{' '}
+                  {baseUnit?.unit_name || 'Unit'}. Sistem memilih gudang terbaik saat ditambahkan ke nota.
                 </Text>
-              ) : null}
+              )}
             </View>
           </ScrollView>
 
@@ -269,21 +256,20 @@ export const UnitCalculatorModal: React.FC<UnitCalculatorModalProps> = ({
             </Pressable>
             {onAddToCart ? (
               <Pressable
-                disabled={!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock}
+                disabled={!activeUnit || qtyNumber <= 0 || isOverTotalStock}
                 onPress={() => {
-                  if (!activeUnit || qtyNumber <= 0 || !selectedSiteId) return;
+                  if (!activeUnit || qtyNumber <= 0) return;
                   onAddToCart({
                     product,
                     variant,
                     unit: activeUnit,
                     qtyUnit: qtyNumber,
-                    fulfillmentSiteId: selectedSiteId,
                   });
                   onClose();
                 }}
                 style={[
                   styles.addBtn,
-                  (!activeUnit || qtyNumber <= 0 || !selectedSiteId || isOverSiteStock) &&
+                  (!activeUnit || qtyNumber <= 0 || isOverTotalStock) &&
                     styles.addBtnDisabled,
                 ]}
               >

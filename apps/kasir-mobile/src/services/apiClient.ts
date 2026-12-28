@@ -4,19 +4,25 @@ import type {
   AuthMePayload,
   AuthSessionPayload,
   BarcodeLookupPayload,
+  CartSoftHold,
+  CartSoftHoldMutationResponse,
   CashierReservation,
   CatalogProduct,
+  ClearCartSoftHoldsRequest,
   ConfirmServiceOrderRequest,
   CreateServiceOrderRequest,
   IssueReservationPickupCouponRequest,
   PickupReservationInput,
   ProductListFilters,
+  ReleaseCartSoftHoldRequest,
+  ReleaseCartSoftHoldResponse,
   ReservationAlertStats,
   ReservationListFilters,
   ReservationListPayload,
   ReservationPickupCoupon,
   ReservationPickupCouponListFilters,
   ReservationPickupCouponListResponse,
+  ReserveCartSoftHoldRequest,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderListFilters,
@@ -27,6 +33,7 @@ import type {
   StockTransferListFilters,
   StockTransferListResponse,
   StorageSite,
+  UpdateCartSoftHoldQtyRequest,
   UpdateServiceOrderRequest,
 } from '../types';
 
@@ -539,4 +546,32 @@ export const kasirApi = {
 
   getStockTransferById: (id: string) =>
     fetchJson<StockTransfer>(`/stock-transfers/${encodeURIComponent(id.trim())}`),
+
+  // Cart Soft Holds & Automatic Warehouse Allocation (Issue #74 / #76)
+  reserveCartHold: (payload: ReserveCartSoftHoldRequest) =>
+    fetchJson<CartSoftHoldMutationResponse>('/cart-holds/reserve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCartHoldQty: (payload: UpdateCartSoftHoldQtyRequest) =>
+    fetchJson<CartSoftHoldMutationResponse>('/cart-holds/qty', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  releaseCartHold: (payload: ReleaseCartSoftHoldRequest) =>
+    fetchJson<ReleaseCartSoftHoldResponse>('/cart-holds/release', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  clearCartHolds: (payload: ClearCartSoftHoldsRequest) =>
+    fetchJson<ReleaseCartSoftHoldResponse>('/cart-holds/clear', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listCartHolds: (cartSessionId: string) =>
+    fetchJson<CartSoftHold[]>(`/cart-holds/${encodeURIComponent(cartSessionId.trim())}`),
 };

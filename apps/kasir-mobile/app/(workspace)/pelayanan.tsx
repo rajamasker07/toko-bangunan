@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
 import { formatQty, formatRupiah } from '@sahabat/shared/format';
 import { getBaseUnit } from '@sahabat/shared/unit-conversion';
+import { AllocationBadges } from '../../src/components/AllocationBadges';
 import { BarcodeScannerModal } from '../../src/components/BarcodeScannerModal';
 import { UnitCalculatorModal } from '../../src/components/UnitCalculatorModal';
 import { useAuth } from '../../src/context/AuthContext';
@@ -30,11 +31,16 @@ import type {
   ServiceOrder,
 } from '../../src/types';
 import { getSoftHoldRemainingInfo } from '../../src/utils/countdown';
+import { toServiceOrderItemsPayload } from '../../src/utils/kasirOrder';
 import {
   buildVariantSiteStockRows,
   pickDefaultFulfillmentSiteId,
   sortStorageSites,
 } from '../../src/utils/siteStock';
+
+function createCartSessionId(): string {
+  return `cs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 type SearchMode = 'hybrid' | 'keyword';
 type RightPanelTab = 'cart' | 'queue';
@@ -63,6 +69,8 @@ export default function PelayananWorkspaceScreen() {
 
   // Kiri: Pencarian AI Hybrid + Barcode
   const [searchInput, setSearchInput] = useState('');
+  const [cartSessionId, setCartSessionId] = useState<string>(() => createCartSessionId());
+  const [holdingVariantIds, setHoldingVariantIds] = useState<Record<string, boolean>>({});
   const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
   const debouncedSearch = useDebouncedValue(searchInput, 300);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -178,6 +186,64 @@ export default function PelayananWorkspaceScreen() {
     return map;
   }, [cartLines]);
 
+  const syncVariantHold = useCallback(
+    async (
+      sessionId: string,
+      variantId: string,
+      totalQtyBase: number,
+      mode: 'reserve' | 'update' | 'release'
+    ) => {
+      setHoldingVariantIds((prev) => ({ ...prev, [variantId]: true }));
+      try {
+        if (mode === 'release' || totalQtyBase <= 0) {
+          await kasirApi.releaseCartHold({ cart_session_id: sessionId, variant_id: variantId });
+          return;
+        }
+        const res =
+          mode === 'reserve'
+            ? await kasirApi.reserveCartHold({
+                cart_session_id: sessionId,
+                variant_id: variantId,
+                qty_base: totalQtyBase,
+              })
+            : await kasirApi.updateCartHoldQty({
+                cart_session_id: sessionId,
+                variant_id: variantId,
+                qty_base: totalQtyBase,
+              });
+        setCartLines((prev) =>
+          prev.map((l) =>
+            l.variantId === variantId
+              ? {
+                  ...l,
+                  fulfillmentSiteId:
+                    res.allocation.allocations[0]?.site_id || l.fulfillmentSiteId,
+                  allocations: res.allocation.allocations,
+                  holdExpiresAt: res.expires_at,
+                  holdError: null,
+                }
+              : l
+          )
+        );
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          'Stok bebas tidak mencukupi atau gagal mengunci alokasi gudang.';
+        setCartLines((prev) =>
+          prev.map((l) => (l.variantId === variantId ? { ...l, holdError: msg } : l))
+        );
+        setFeedbackBanner({ type: 'error', text: msg });
+      } finally {
+        setHoldingVariantIds((prev) => {
+          const next = { ...prev };
+          delete next[variantId];
+          return next;
+        });
+      }
+    },
+    []
+  );
+
   const addLineToCart = useCallback(
     (params: {
       product: CatalogProduct;
@@ -211,46 +277,62 @@ export default function PelayananWorkspaceScreen() {
       const qtyToAdd = Math.max(0.01, roundQty(params.qtyUnit ?? 1));
       const baseUnit = getBaseUnit(units);
       const factor = Math.max(0.0001, parseDecimal(chosenUnit.conversion_factor, 1));
-      const lineKey = `${params.variant.id}::${chosenUnit.unit_name}::${chosenSiteId}`;
+      const lineKey = `${params.variant.id}::${chosenUnit.unit_name}`;
 
+      let nextTotalBase = 0;
+      let existed = false;
       setCartLines((prev) => {
         const existingIdx = prev.findIndex((item) => item.key === lineKey);
+        let nextList: OrderCartLine[];
         if (existingIdx !== -1) {
-          const updated = [...prev];
-          updated[existingIdx] = {
-            ...updated[existingIdx],
-            qtyUnit: roundQty(updated[existingIdx].qtyUnit + qtyToAdd),
+          existed = true;
+          nextList = [...prev];
+          nextList[existingIdx] = {
+            ...nextList[existingIdx],
+            qtyUnit: roundQty(nextList[existingIdx].qtyUnit + qtyToAdd),
           };
-          return updated;
+        } else {
+          const nextLine: OrderCartLine = {
+            key: lineKey,
+            productId: params.product.id,
+            productName: params.product.name,
+            variantId: params.variant.id,
+            variantName: params.variant.variant_name,
+            sku: params.variant.sku,
+            baseUnitName: baseUnit?.unit_name || chosenUnit.unit_name,
+            units,
+            unitName: chosenUnit.unit_name,
+            conversionFactor: factor,
+            sellPrice: parseDecimal(chosenUnit.sell_price, 0),
+            wholesalePrice:
+              chosenUnit.wholesale_price != null
+                ? parseDecimal(chosenUnit.wholesale_price, 0)
+                : null,
+            qtyUnit: qtyToAdd,
+            fulfillmentSiteId: chosenSiteId,
+          };
+          nextList = [...prev, nextLine];
         }
-
-        const nextLine: OrderCartLine = {
-          key: lineKey,
-          productId: params.product.id,
-          productName: params.product.name,
-          variantId: params.variant.id,
-          variantName: params.variant.variant_name,
-          sku: params.variant.sku,
-          baseUnitName: baseUnit?.unit_name || chosenUnit.unit_name,
-          units,
-          unitName: chosenUnit.unit_name,
-          conversionFactor: factor,
-          sellPrice: parseDecimal(chosenUnit.sell_price, 0),
-          wholesalePrice:
-            chosenUnit.wholesale_price != null
-              ? parseDecimal(chosenUnit.wholesale_price, 0)
-              : null,
-          qtyUnit: qtyToAdd,
-          fulfillmentSiteId: chosenSiteId,
-        };
-        return [...prev, nextLine];
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === params.variant.id)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+        return nextList;
       });
 
       setSubmittedOrder(null);
       setRightTab('cart');
       setFeedbackBanner(null);
+
+      void syncVariantHold(
+        cartSessionId,
+        params.variant.id,
+        nextTotalBase || roundQty(qtyToAdd * factor),
+        existed ? 'update' : 'reserve'
+      );
     },
-    [sortedSites]
+    [sortedSites, cartSessionId, syncVariantHold]
   );
 
   const handleBarcodeScanned = useCallback(
@@ -284,53 +366,85 @@ export default function PelayananWorkspaceScreen() {
 
   const updateCartLineQty = (key: string, nextQty: number) => {
     const safeQty = Math.max(0.01, roundQty(nextQty));
-    setCartLines((prev) =>
-      prev.map((l) => (l.key === key ? { ...l, qtyUnit: safeQty } : l))
-    );
+    let targetVariantId = '';
+    let nextTotalBase = 0;
+    setCartLines((prev) => {
+      const nextList = prev.map((l) => {
+        if (l.key === key) {
+          targetVariantId = l.variantId;
+          return { ...l, qtyUnit: safeQty };
+        }
+        return l;
+      });
+      if (targetVariantId) {
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === targetVariantId)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+      }
+      return nextList;
+    });
+    if (targetVariantId && nextTotalBase > 0) {
+      void syncVariantHold(cartSessionId, targetVariantId, nextTotalBase, 'update');
+    }
   };
 
   const updateCartLineUnit = (key: string, unit: CatalogVariantUnit) => {
     const factor = Math.max(0.0001, parseDecimal(unit.conversion_factor, 1));
-    setCartLines((prev) =>
-      prev.map((l) =>
-        l.key === key
-          ? {
-              ...l,
-              unitName: unit.unit_name,
-              conversionFactor: factor,
-              sellPrice: parseDecimal(unit.sell_price, 0),
-              wholesalePrice:
-                unit.wholesale_price != null ? parseDecimal(unit.wholesale_price, 0) : null,
-            }
-          : l
-      )
-    );
-  };
-
-  const updateCartLineSite = (key: string, siteId: string) => {
-    setCartLines((prev) =>
-      prev.map((l) => (l.key === key ? { ...l, fulfillmentSiteId: siteId } : l))
-    );
+    let targetVariantId = '';
+    let nextTotalBase = 0;
+    setCartLines((prev) => {
+      const nextList = prev.map((l) => {
+        if (l.key === key) {
+          targetVariantId = l.variantId;
+          return {
+            ...l,
+            unitName: unit.unit_name,
+            conversionFactor: factor,
+            sellPrice: parseDecimal(unit.sell_price, 0),
+            wholesalePrice:
+              unit.wholesale_price != null ? parseDecimal(unit.wholesale_price, 0) : null,
+          };
+        }
+        return l;
+      });
+      if (targetVariantId) {
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === targetVariantId)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+      }
+      return nextList;
+    });
+    if (targetVariantId && nextTotalBase > 0) {
+      void syncVariantHold(cartSessionId, targetVariantId, nextTotalBase, 'update');
+    }
   };
 
   const removeCartLine = (key: string) => {
-    setCartLines((prev) => prev.filter((l) => l.key !== key));
+    const target = cartLines.find((l) => l.key === key);
+    const nextList = cartLines.filter((l) => l.key !== key);
+    setCartLines(nextList);
+    if (target) {
+      const remainingBase = roundQty(
+        nextList
+          .filter((l) => l.variantId === target.variantId)
+          .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+      );
+      void syncVariantHold(
+        cartSessionId,
+        target.variantId,
+        remainingBase,
+        remainingBase > 0 ? 'update' : 'release'
+      );
+    }
   };
 
   const hasStockViolation = useMemo(() => {
-    for (const line of cartLines) {
-      const siteRows = variantStockMap.get(line.variantId);
-      if (!siteRows) continue;
-      const siteRow = siteRows.find((r) => r.site_id === line.fulfillmentSiteId);
-      if (!siteRow) continue;
-      const totalRequested =
-        cartDemandByVariantSite.get(`${line.variantId}::${line.fulfillmentSiteId}`) || 0;
-      if (totalRequested > siteRow.available_stock) {
-        return true;
-      }
-    }
-    return false;
-  }, [cartLines, variantStockMap, cartDemandByVariantSite]);
+    return cartLines.some((line) => Boolean(line.holdError));
+  }, [cartLines]);
 
   const cartSummary = useMemo(() => {
     let totalEstimatedSell = 0;
@@ -355,15 +469,11 @@ export default function PelayananWorkspaceScreen() {
         customer_name: customerName.trim() || null,
         customer_phone: customerPhone.trim() || null,
         notes: orderNotes.trim() || null,
-        items: cartLines.map((l) => ({
-          variant_id: l.variantId,
-          fulfillment_site_id: l.fulfillmentSiteId,
-          unit_name: l.unitName,
-          qty_unit: l.qtyUnit,
-          notes: l.notes || null,
-        })),
+        items: toServiceOrderItemsPayload(cartLines),
       }),
     onSuccess: async (created) => {
+      void kasirApi.clearCartHolds({ cart_session_id: cartSessionId }).catch(() => undefined);
+      setCartSessionId(createCartSessionId());
       setSubmittedOrder(created);
       setCartLines([]);
       setCustomerName('');
@@ -535,37 +645,6 @@ export default function PelayananWorkspaceScreen() {
                     Ditahan: {formatQty(sr.soft_hold_stock)} nota • {formatQty(sr.reserved_stock)} titip
                   </Text>
                 ) : null}
-
-                <Pressable
-                  disabled={!canCreateOrder || outOfStock}
-                  onPress={() =>
-                    addLineToCart({
-                      product: item,
-                      variant: activeVariant,
-                      unit: baseUnit,
-                      qtyUnit: 1,
-                      fulfillmentSiteId: sr.site_id,
-                    })
-                  }
-                  style={[
-                    styles.quickAddBtn,
-                    (!canCreateOrder || outOfStock) && styles.quickAddBtnDisabled,
-                  ]}
-                >
-                  <Ionicons
-                    name="add-circle-outline"
-                    size={14}
-                    color={!canCreateOrder || outOfStock ? '#94a3b8' : '#ffffff'}
-                  />
-                  <Text
-                    style={[
-                      styles.quickAddText,
-                      (!canCreateOrder || outOfStock) && styles.quickAddTextDisabled,
-                    ]}
-                  >
-                    + Ambil di {sr.site_name}
-                  </Text>
-                </Pressable>
               </View>
             );
           })}
@@ -586,6 +665,36 @@ export default function PelayananWorkspaceScreen() {
             </View>
           ))}
         </View>
+
+        <Pressable
+          disabled={!canCreateOrder}
+          onPress={() =>
+            addLineToCart({
+              product: item,
+              variant: activeVariant,
+              unit: baseUnit,
+              qtyUnit: 1,
+            })
+          }
+          style={[
+            styles.quickAddBtn,
+            !canCreateOrder && styles.quickAddBtnDisabled,
+          ]}
+        >
+          <Ionicons
+            name="add-circle-outline"
+            size={14}
+            color={!canCreateOrder ? '#94a3b8' : '#ffffff'}
+          />
+          <Text
+            style={[
+              styles.quickAddText,
+              !canCreateOrder && styles.quickAddTextDisabled,
+            ]}
+          >
+            + Tambah ke Nota (Otomatis)
+          </Text>
+        </Pressable>
       </View>
     );
   };
@@ -999,53 +1108,18 @@ export default function PelayananWorkspaceScreen() {
                             </ScrollView>
                           </View>
 
-                          {/* Titik Ambil Per Baris Item (Toko Utama vs Gudang) */}
-                          <View style={styles.pickupSiteRow}>
-                            <Text style={styles.pickupLabel}>Titik Ambil:</Text>
-                            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                              <View style={{ flexDirection: 'row', gap: 6 }}>
-                                {(siteRows.length > 0
-                                  ? siteRows
-                                  : sortedSites.map((s) => ({
-                                      site_id: s.id,
-                                      site_name: s.name,
-                                      site_type: s.site_type,
-                                      available_stock: 0,
-                                    }))
-                                ).map((sr) => {
-                                  const selected = sr.site_id === line.fulfillmentSiteId;
-                                  const isMain = sr.site_type === 'MAIN_STORE';
-                                  return (
-                                    <Pressable
-                                      key={sr.site_id}
-                                      onPress={() => updateCartLineSite(line.key, sr.site_id)}
-                                      style={[
-                                        styles.siteSelectPill,
-                                        isMain ? styles.siteSelectStore : styles.siteSelectWarehouse,
-                                        selected && styles.siteSelectPillActive,
-                                      ]}
-                                    >
-                                      <Text
-                                        style={[
-                                          styles.siteSelectText,
-                                          selected && styles.siteSelectTextActive,
-                                        ]}
-                                      >
-                                        {sr.site_name} ({formatQty(sr.available_stock)})
-                                      </Text>
-                                    </Pressable>
-                                  );
-                                })}
-                              </View>
-                            </ScrollView>
-                          </View>
-
-                          {isOver ? (
-                            <Text style={styles.lineWarnText}>
-                              Stok bebas di {selectedSiteRow?.site_name} tersisa{' '}
-                              {formatQty(selectedSiteRow?.available_stock || 0)} {line.baseUnitName}.
-                            </Text>
-                          ) : null}
+                          {/* Badge Alokasi Gudang Otomatis (Read-Only) */}
+                          <AllocationBadges
+                            allocations={line.allocations}
+                            baseUnitName={line.baseUnitName}
+                            loading={Boolean(holdingVariantIds[line.variantId])}
+                            expired={Boolean(
+                              line.holdExpiresAt &&
+                                new Date(line.holdExpiresAt).getTime() <= nowMs
+                            )}
+                            errorText={line.holdError}
+                            fallbackSiteName={selectedSiteRow?.site_name}
+                          />
                         </View>
                       );
                     })
