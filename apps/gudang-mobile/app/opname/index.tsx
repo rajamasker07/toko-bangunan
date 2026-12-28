@@ -304,6 +304,34 @@ export default function StockOpnameListScreen() {
           </Pressable>
         </View>
 
+        {/* Pintasan Quick Opname 1 Item (Issue #69) */}
+        <Pressable
+          onPress={() => {
+            triggerFieldFeedback('tap');
+            router.push('/opname/quick' as any);
+          }}
+          style={[
+            styles.configBar,
+            {
+              backgroundColor: colors.warningSoft,
+              borderColor: colors.warningBorder,
+              borderWidth: colors.borderWidth,
+              marginBottom: 10,
+            },
+          ]}
+        >
+          <Ionicons name="flash-outline" size={20} color={colors.warning} />
+          <View style={styles.flex}>
+            <Text style={[styles.configTitle, { color: colors.text }]}>
+              Quick Opname 1 Item
+            </Text>
+            <Text style={[styles.configSub, { color: colors.textSecondary }]}>
+              Cek cepat & verifikasi stok Belum Opname tanpa sesi panjang
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.warning} />
+        </Pressable>
+
         {/* 2. Konfigurasi Threshold (Admin / Owner) */}
         {isApprover ? (
           <View style={styles.topActions}>

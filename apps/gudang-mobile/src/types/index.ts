@@ -554,6 +554,27 @@ export interface RecordOpnameItemCountRequest {
   location_note?: string | null;
   notes?: string | null;
   expected_previous_stock?: number;
+  stock_at_count?: number;
+}
+
+export interface QuickOpnameRequest {
+  site_id?: string | null;
+  variant_id: string;
+  counted_qty_base: number;
+  count_breakdown?: StockOpnameCountBreakdownItem[];
+  stock_at_count?: number | null;
+  location_note?: string | null;
+  notes?: string | null;
+}
+
+export interface QuickOpnameResponse {
+  session: StockOpnameSessionSummary;
+  item: StockOpnameItem;
+  commit_status: 'PENDING' | 'COMMITTED' | 'CONFLICT';
+  rebased_new_stock: number | null;
+  live_drift_since_count: number | null;
+  verified_now: boolean;
+  requires_approval: boolean;
 }
 
 export interface SubmitStockOpnameRequest {
@@ -886,6 +907,7 @@ export type OutboxOperationType =
   | 'STOCK_ADJUST'
   | 'OPNAME_RECORD_ITEM'
   | 'OPNAME_SUBMIT'
+  | 'QUICK_OPNAME'
   | 'RESERVATION_PICKUP'
   | 'GOODS_ISSUE_CREATE';
 

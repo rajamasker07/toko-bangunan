@@ -981,6 +981,31 @@ export const mobileApi = {
       }
     ),
 
+  quickOpname: (payload: import('../types').QuickOpnameRequest) =>
+    fetchJson<import('../types').QuickOpnameResponse>('/stock-opnames/quick', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getSiteStocks: (
+    siteId: string,
+    opts?: { search?: string; onlyInStock?: boolean; limit?: number; offset?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.search) qs.set('search', opts.search);
+    if (opts?.onlyInStock) qs.set('onlyInStock', 'true');
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.offset) qs.set('offset', String(opts.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<{
+      site: import('../types').StorageSite;
+      total: number;
+      limit: number;
+      offset: number;
+      items: import('../types').SiteVariantStock[];
+    }>(`/sites/${encodeURIComponent(siteId.trim())}/stocks${suffix}`);
+  },
+
   submitOpnameSession: (
     sessionId: string,
     payload: SubmitStockOpnameRequest,

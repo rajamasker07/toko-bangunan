@@ -51,6 +51,7 @@ export interface SyncApiTransport {
     variantId: string,
     payload: RecordOpnameItemCountRequest
   ) => Promise<any>;
+  quickOpname?: (payload: import('../types').QuickOpnameRequest) => Promise<any>;
   submitOpnameSession: (
     sessionId: string,
     payload: SubmitStockOpnameRequest,
@@ -138,6 +139,7 @@ export function createSyncEngine(deps?: {
     adjustStock: (payload, key) => mobileApi.adjustStock(payload, key),
     recordOpnameItemCount: (sid, vid, payload) =>
       mobileApi.recordOpnameItemCount(sid, vid, payload),
+    quickOpname: (payload) => mobileApi.quickOpname(payload),
     submitOpnameSession: (sid, payload, key) =>
       mobileApi.submitOpnameSession(sid, payload, key),
     uploadMedia: (input) => mobileApi.uploadPodMedia(input),
@@ -565,6 +567,13 @@ export function createSyncEngine(deps?: {
               const variantId = String(item.payload.variant_id || item.entity_id || '');
               const body = (item.payload.body || {}) as RecordOpnameItemCountRequest;
               await api.recordOpnameItemCount(sessionId, variantId, body);
+            } else if (item.operation_type === 'QUICK_OPNAME') {
+              const body = (item.payload.body || {}) as import('../types').QuickOpnameRequest;
+              if (api.quickOpname) {
+                await api.quickOpname(body);
+              } else {
+                await mobileApi.quickOpname(body);
+              }
             } else if (item.operation_type === 'OPNAME_SUBMIT') {
               const sessionId = String(item.payload.session_id || item.entity_id || '');
               const body = (item.payload.body || {}) as SubmitStockOpnameRequest;

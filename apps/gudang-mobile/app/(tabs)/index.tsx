@@ -599,6 +599,16 @@ export default function HomeDashboardScreen() {
                 onPress: () => router.push('/opname' as any),
               },
               {
+                key: 'quick-opname',
+                label: 'Quick Opname',
+                icon: 'flash-outline' as const,
+                tint: colors.warning,
+                bg: colors.warningSoft,
+                badge: 0,
+                badgeBg: colors.warning,
+                onPress: () => router.push('/opname/quick' as any),
+              },
+              {
                 key: 'locations',
                 label: 'Lokasi Rak',
                 icon: 'location-outline' as const,
