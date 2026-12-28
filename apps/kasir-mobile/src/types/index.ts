@@ -1,15 +1,23 @@
 import type { Permission, UserRole } from '@sahabat/shared/rbac';
 import type {
+  WarehouseAllocationItem,
+  CartSoftHold,
+  CartSoftHoldMutationResponse,
+  ClearCartSoftHoldsRequest,
   ConfirmServiceOrderRequest,
   CreateServiceOrderItemInput,
   CreateServiceOrderRequest,
   IssueReservationPickupCouponRequest,
+  ItemAllocationResult,
   CancelReservationPickupCouponRequest,
+  ReleaseCartSoftHoldRequest,
+  ReleaseCartSoftHoldResponse,
   ReservationPickupCoupon,
   ReservationPickupCouponItem,
   ReservationPickupCouponListFilters,
   ReservationPickupCouponListResponse,
   ReservationPickupCouponStatus,
+  ReserveCartSoftHoldRequest,
   ServiceOrder,
   ServiceOrderConfig,
   ServiceOrderFulfillmentMode,
@@ -25,6 +33,7 @@ import type {
   StockTransferStatus,
   StorageSite,
   StorageSiteType,
+  UpdateCartSoftHoldQtyRequest,
   UpdateServiceOrderRequest,
   WarehousePickupTicket,
 } from '@sahabat/shared/types';
@@ -32,6 +41,15 @@ import type {
 export type {
   Permission,
   UserRole,
+  WarehouseAllocationItem,
+  ItemAllocationResult,
+  CartSoftHold,
+  ReserveCartSoftHoldRequest,
+  UpdateCartSoftHoldQtyRequest,
+  ReleaseCartSoftHoldRequest,
+  ClearCartSoftHoldsRequest,
+  CartSoftHoldMutationResponse,
+  ReleaseCartSoftHoldResponse,
   StorageSite,
   StorageSiteType,
   SiteVariantStock,
@@ -181,6 +199,9 @@ export interface OrderCartLine {
   wholesalePrice: number | null;
   qtyUnit: number;
   fulfillmentSiteId: string;
+  allocations?: WarehouseAllocationItem[];
+  holdExpiresAt?: string | null;
+  holdError?: string | null;
   notes?: string;
 }
 

@@ -42,6 +42,8 @@
     "test:issue64": "tsx src/scripts/testRealtimeOpnameSchema.ts",
     "test:issue66": "tsx src/scripts/testIssue66UnverifiedSalesBypass.ts",
     "test:issue67": "tsx src/scripts/testRealtimeStockOpname.ts",
+    "test:issue72": "tsx src/scripts/testIssue72AutoAllocationSchema.ts",
+    "test:issue74": "tsx src/scripts/testIssue74AutoAllocation.ts",
     "test:stock": "tsx src/scripts/testStockGuardrails.ts",
     "test:reservation": "tsx src/scripts/testReservationAudit.ts",
     "test:rbac-supplier": "tsx src/scripts/testRbacAndSupplierRedaction.ts",

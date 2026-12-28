@@ -28,6 +28,7 @@ import { PriceHistoryController } from '../controllers/priceHistoryController.js
 import { LogController } from '../controllers/logController.js';
 import { StorageSiteController } from '../controllers/storageSiteController.js';
 import { ServiceOrderController } from '../controllers/serviceOrderController.js';
+import { CartSoftHoldController } from '../controllers/cartSoftHoldController.js';
 import { AppUpdateController } from '../controllers/appUpdateController.js';
 import { FeatureFlagController } from '../controllers/featureFlagController.js';
 import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
@@ -877,5 +878,12 @@ router.post(
   requireAnyPermission('logs:manage', 'users:manage', 'roles:manage'),
   LogController.rotateFiles
 );
+
+// Cart Soft Holds & Automatic Warehouse Allocation (Issue #74)
+router.post('/cart-holds/reserve', CartSoftHoldController.reserve);
+router.put('/cart-holds/qty', CartSoftHoldController.updateQty);
+router.post('/cart-holds/release', CartSoftHoldController.release);
+router.post('/cart-holds/clear', CartSoftHoldController.clear);
+router.get('/cart-holds/:cartSessionId', CartSoftHoldController.listBySession);
 
 export default router;

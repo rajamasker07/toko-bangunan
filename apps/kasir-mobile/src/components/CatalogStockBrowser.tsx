@@ -259,38 +259,6 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
                   </Text>
                 ) : null}
 
-                {onAddLine ? (
-                  <Pressable
-                    disabled={!canAddToOrder || outOfStock}
-                    onPress={() =>
-                      onAddLine({
-                        product: item,
-                        variant: activeVariant,
-                        unit: baseUnit,
-                        qtyUnit: 1,
-                        fulfillmentSiteId: sr.site_id,
-                      })
-                    }
-                    style={[
-                      styles.quickAddBtn,
-                      (!canAddToOrder || outOfStock) && styles.quickAddBtnDisabled,
-                    ]}
-                  >
-                    <Ionicons
-                      name="add-circle-outline"
-                      size={14}
-                      color={!canAddToOrder || outOfStock ? '#94a3b8' : '#ffffff'}
-                    />
-                    <Text
-                      style={[
-                        styles.quickAddText,
-                        (!canAddToOrder || outOfStock) && styles.quickAddTextDisabled,
-                      ]}
-                    >
-                      {addButtonLabelPrefix} {sr.site_name}
-                    </Text>
-                  </Pressable>
-                ) : null}
               </View>
             );
           })}
@@ -311,6 +279,38 @@ export const CatalogStockBrowser: React.FC<CatalogStockBrowserProps> = ({
             </View>
           ))}
         </View>
+
+        {onAddLine ? (
+          <Pressable
+            disabled={!canAddToOrder}
+            onPress={() =>
+              onAddLine({
+                product: item,
+                variant: activeVariant,
+                unit: baseUnit,
+                qtyUnit: 1,
+              })
+            }
+            style={[
+              styles.quickAddBtn,
+              !canAddToOrder && styles.quickAddBtnDisabled,
+            ]}
+          >
+            <Ionicons
+              name="add-circle-outline"
+              size={14}
+              color={!canAddToOrder ? '#94a3b8' : '#ffffff'}
+            />
+            <Text
+              style={[
+                styles.quickAddText,
+                !canAddToOrder && styles.quickAddTextDisabled,
+              ]}
+            >
+              {addButtonLabelPrefix} ke Nota (Otomatis)
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   };

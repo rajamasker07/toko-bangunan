@@ -20,6 +20,7 @@ import { parseDecimal, roundQty } from '@sahabat/shared/decimal';
 import { FEATURE_FLAGS } from '@sahabat/shared/feature-flags';
 import { formatQty, formatRupiah } from '@sahabat/shared/format';
 import { getBaseUnit } from '@sahabat/shared/unit-conversion';
+import { AllocationBadges } from '../../src/components/AllocationBadges';
 import { CatalogStockBrowser } from '../../src/components/CatalogStockBrowser';
 import { OrderReceiptPreviewModal } from '../../src/components/OrderReceiptPreviewModal';
 import { useAuth } from '../../src/context/AuthContext';
@@ -44,6 +45,10 @@ import {
   type CashierOrderDraftLine,
 } from '../../src/utils/kasirOrder';
 import { pickDefaultFulfillmentSiteId, sortStorageSites } from '../../src/utils/siteStock';
+
+function createCartSessionId(): string {
+  return `ks-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 type QueueStatusFilter = 'WAITING_CASHIER' | 'CONFIRMED' | 'ALL';
 
@@ -107,6 +112,8 @@ export default function KasirWorkspaceScreen() {
 
   // Pilihan nota aktif atau mode buat nota baru langsung di Kasir
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [cartSessionId, setCartSessionId] = useState<string>(() => createCartSessionId());
+  const [holdingVariantIds, setHoldingVariantIds] = useState<Record<string, boolean>>({});
   const [isNewDraft, setIsNewDraft] = useState(false);
 
   // State editor nota
@@ -270,6 +277,64 @@ export default function KasirWorkspaceScreen() {
     setFeedbackBanner(null);
   };
 
+  const syncVariantHold = useCallback(
+    async (
+      sessionId: string,
+      variantId: string,
+      totalQtyBase: number,
+      mode: 'reserve' | 'update' | 'release'
+    ) => {
+      setHoldingVariantIds((prev) => ({ ...prev, [variantId]: true }));
+      try {
+        if (mode === 'release' || totalQtyBase <= 0) {
+          await kasirApi.releaseCartHold({ cart_session_id: sessionId, variant_id: variantId });
+          return;
+        }
+        const res =
+          mode === 'reserve'
+            ? await kasirApi.reserveCartHold({
+                cart_session_id: sessionId,
+                variant_id: variantId,
+                qty_base: totalQtyBase,
+              })
+            : await kasirApi.updateCartHoldQty({
+                cart_session_id: sessionId,
+                variant_id: variantId,
+                qty_base: totalQtyBase,
+              });
+        setDraftLines((prev) =>
+          prev.map((l) =>
+            l.variantId === variantId
+              ? {
+                  ...l,
+                  fulfillmentSiteId:
+                    res.allocation.allocations[0]?.site_id || l.fulfillmentSiteId,
+                  allocations: res.allocation.allocations,
+                  holdExpiresAt: res.expires_at,
+                  holdError: null,
+                }
+              : l
+          )
+        );
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          'Stok bebas tidak mencukupi atau gagal mengunci alokasi gudang.';
+        setDraftLines((prev) =>
+          prev.map((l) => (l.variantId === variantId ? { ...l, holdError: msg } : l))
+        );
+        setFeedbackBanner({ type: 'error', text: msg });
+      } finally {
+        setHoldingVariantIds((prev) => {
+          const next = { ...prev };
+          delete next[variantId];
+          return next;
+        });
+      }
+    },
+    []
+  );
+
   const handleAddLineFromCatalog = useCallback(
     (params: {
       product: CatalogProduct;
@@ -309,81 +374,140 @@ export default function KasirWorkspaceScreen() {
       const qtyToAdd = Math.max(0.01, roundQty(params.qtyUnit ?? 1));
       const baseUnit = getBaseUnit(units);
       const factor = Math.max(0.0001, parseDecimal(chosenUnit.conversion_factor, 1));
-      const lineKey = `${params.variant.id}::${chosenUnit.unit_name}::${chosenSiteId}`;
+      const lineKey = `${params.variant.id}::${chosenUnit.unit_name}`;
 
+      let nextTotalBase = 0;
+      let existed = false;
       setDraftLines((prev) => {
         const idx = prev.findIndex(
           (l) =>
             l.variantId === params.variant.id &&
-            l.unitName.toLowerCase() === chosenUnit.unit_name.toLowerCase() &&
-            l.fulfillmentSiteId === chosenSiteId
+            l.unitName.toLowerCase() === chosenUnit.unit_name.toLowerCase()
         );
+        let nextList: CashierOrderDraftLine[];
         if (idx !== -1) {
-          const updated = [...prev];
-          updated[idx] = {
-            ...updated[idx],
-            qtyUnit: roundQty(updated[idx].qtyUnit + qtyToAdd),
+          existed = true;
+          nextList = [...prev];
+          nextList[idx] = {
+            ...nextList[idx],
+            qtyUnit: roundQty(nextList[idx].qtyUnit + qtyToAdd),
           };
-          return updated;
+        } else {
+          nextList = [
+            ...prev,
+            {
+              key: `${lineKey}::${Date.now()}`,
+              productId: params.product.id,
+              productName: params.product.name,
+              variantId: params.variant.id,
+              variantName: params.variant.variant_name,
+              sku: params.variant.sku,
+              baseUnitName: baseUnit?.unit_name || chosenUnit.unit_name,
+              units,
+              unitName: chosenUnit.unit_name,
+              conversionFactor: factor,
+              sellPrice: parseDecimal(chosenUnit.sell_price, 0),
+              qtyUnit: qtyToAdd,
+              fulfillmentSiteId: chosenSiteId,
+            },
+          ];
         }
-        return [
-          ...prev,
-          {
-            key: `${lineKey}::${Date.now()}`,
-            productId: params.product.id,
-            productName: params.product.name,
-            variantId: params.variant.id,
-            variantName: params.variant.variant_name,
-            sku: params.variant.sku,
-            baseUnitName: baseUnit?.unit_name || chosenUnit.unit_name,
-            units,
-            unitName: chosenUnit.unit_name,
-            conversionFactor: factor,
-            sellPrice: parseDecimal(chosenUnit.sell_price, 0),
-            qtyUnit: qtyToAdd,
-            fulfillmentSiteId: chosenSiteId,
-          },
-        ];
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === params.variant.id)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+        return nextList;
       });
       setIsDirty(true);
       setCatalogModalOpen(false);
+      void syncVariantHold(
+        cartSessionId,
+        params.variant.id,
+        nextTotalBase || roundQty(qtyToAdd * factor),
+        existed ? 'update' : 'reserve'
+      );
     },
-    [sortedSites]
+    [sortedSites, cartSessionId, syncVariantHold]
   );
 
   const updateLineQty = (key: string, nextQty: number) => {
     const safeQty = Math.max(0.01, roundQty(nextQty));
-    setDraftLines((prev) => prev.map((l) => (l.key === key ? { ...l, qtyUnit: safeQty } : l)));
+    let targetVariantId = '';
+    let nextTotalBase = 0;
+    setDraftLines((prev) => {
+      const nextList = prev.map((l) => {
+        if (l.key === key) {
+          targetVariantId = l.variantId;
+          return { ...l, qtyUnit: safeQty };
+        }
+        return l;
+      });
+      if (targetVariantId) {
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === targetVariantId)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+      }
+      return nextList;
+    });
     setIsDirty(true);
+    if (targetVariantId && nextTotalBase > 0) {
+      void syncVariantHold(cartSessionId, targetVariantId, nextTotalBase, 'update');
+    }
   };
 
   const updateLineUnit = (key: string, unit: CatalogVariantUnit) => {
     const factor = Math.max(0.0001, parseDecimal(unit.conversion_factor, 1));
-    setDraftLines((prev) =>
-      prev.map((l) =>
-        l.key === key
-          ? {
-              ...l,
-              unitName: unit.unit_name,
-              conversionFactor: factor,
-              sellPrice: parseDecimal(unit.sell_price, 0),
-            }
-          : l
-      )
-    );
+    let targetVariantId = '';
+    let nextTotalBase = 0;
+    setDraftLines((prev) => {
+      const nextList = prev.map((l) => {
+        if (l.key === key) {
+          targetVariantId = l.variantId;
+          return {
+            ...l,
+            unitName: unit.unit_name,
+            conversionFactor: factor,
+            sellPrice: parseDecimal(unit.sell_price, 0),
+          };
+        }
+        return l;
+      });
+      if (targetVariantId) {
+        nextTotalBase = roundQty(
+          nextList
+            .filter((l) => l.variantId === targetVariantId)
+            .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+        );
+      }
+      return nextList;
+    });
     setIsDirty(true);
-  };
-
-  const updateLineSite = (key: string, siteId: string) => {
-    setDraftLines((prev) =>
-      prev.map((l) => (l.key === key ? { ...l, fulfillmentSiteId: siteId } : l))
-    );
-    setIsDirty(true);
+    if (targetVariantId && nextTotalBase > 0) {
+      void syncVariantHold(cartSessionId, targetVariantId, nextTotalBase, 'update');
+    }
   };
 
   const removeLine = (key: string) => {
-    setDraftLines((prev) => prev.filter((l) => l.key !== key));
+    const target = draftLines.find((l) => l.key === key);
+    const nextList = draftLines.filter((l) => l.key !== key);
+    setDraftLines(nextList);
     setIsDirty(true);
+    if (target) {
+      const remainingBase = roundQty(
+        nextList
+          .filter((l) => l.variantId === target.variantId)
+          .reduce((sum, l) => sum + l.qtyUnit * l.conversionFactor, 0)
+      );
+      void syncVariantHold(
+        cartSessionId,
+        target.variantId,
+        remainingBase,
+        remainingBase > 0 ? 'update' : 'release'
+      );
+    }
   };
 
   const draftSummary = useMemo(() => {
@@ -1020,38 +1144,20 @@ export default function KasirWorkspaceScreen() {
                         </ScrollView>
                       </View>
 
-                      {/* Pilih Lokasi Pengambilan */}
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.chipRow}
-                      >
-                        {sortedSites.map((site) => {
-                          const active = site.id === line.fulfillmentSiteId;
-                          const isStore = site.site_type === 'MAIN_STORE';
-                          return (
-                            <Pressable
-                              key={`${line.key}-${site.id}`}
-                              disabled={!isWaitingEditable}
-                              onPress={() => updateLineSite(line.key, site.id)}
-                              style={[
-                                styles.siteChip,
-                                isStore ? styles.siteChipStore : styles.siteChipWarehouse,
-                                active && styles.siteChipActive,
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.siteChipText,
-                                  active && styles.siteChipTextActive,
-                                ]}
-                              >
-                                {isStore ? 'Potong:' : 'Tiket PKP:'} {site.name}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </ScrollView>
+                      {/* Badge Alokasi Gudang Otomatis (Read-Only) */}
+                      <AllocationBadges
+                        allocations={line.allocations}
+                        baseUnitName={line.baseUnitName}
+                        loading={Boolean(holdingVariantIds[line.variantId])}
+                        expired={Boolean(
+                          line.holdExpiresAt &&
+                            new Date(line.holdExpiresAt).getTime() <= nowMs
+                        )}
+                        errorText={line.holdError}
+                        fallbackSiteName={
+                          sortedSites.find((s) => s.id === line.fulfillmentSiteId)?.name
+                        }
+                      />
                     </View>
                   );
                 })

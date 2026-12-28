@@ -77,6 +77,7 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
   const [notes, setNotes] = useState('');
   const [isDefault, setIsDefault] = useState(false);
   const [isActive, setIsActive] = useState(true);
+  const [allowAutoAllocation, setAllowAutoAllocation] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -136,6 +137,7 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
     setNotes('');
     setIsDefault(false);
     setIsActive(true);
+    setAllowAutoAllocation(true);
     setIsFormOpen(true);
   };
 
@@ -148,6 +150,7 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
     setNotes(site.notes || '');
     setIsDefault(site.is_default);
     setIsActive(site.is_active);
+    setAllowAutoAllocation(site.allow_auto_allocation !== false);
     setIsFormOpen(true);
   };
 
@@ -175,6 +178,7 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
           notes: notes.trim() || null,
           is_default: isDefault,
           is_active: isActive,
+          allow_auto_allocation: allowAutoAllocation,
         };
         await api.updateSite(editingSite.id, payload);
         showToast(`Titik lokasi "${cleanName}" (${cleanCode}) berhasil diperbarui.`, 'success');
@@ -187,6 +191,7 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
           notes: notes.trim() || null,
           is_default: isDefault,
           is_active: isActive,
+          allow_auto_allocation: allowAutoAllocation,
         };
         await api.createSite(payload);
         showToast(`Titik lokasi "${cleanName}" (${cleanCode}) berhasil ditambahkan.`, 'success');
@@ -492,6 +497,15 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
                               Nonaktif
                             </span>
                           )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              site.allow_auto_allocation !== false
+                                ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60'
+                                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                            }`}
+                          >
+                            {site.allow_auto_allocation !== false ? 'Auto' : 'Manual'}
+                          </span>
                         </div>
                       </td>
 
@@ -724,6 +738,21 @@ export const StorageSiteManagementView: React.FC<StorageSiteManagementViewProps>
                   />
                   <span>Status Aktif</span>
                 </label>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={allowAutoAllocation}
+                    onChange={(e) => setAllowAutoAllocation(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>Izinkan alokasi otomatis (kasir)</span>
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 pl-6">
+                  Nonaktifkan untuk gudang retur, rusak, atau transit agar tidak dipilih otomatis saat checkout kasir.
+                </p>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
