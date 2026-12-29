@@ -19,6 +19,7 @@ import { formatQty, formatRupiah } from '@sahabat/shared/format';
 import { getBaseUnit } from '@sahabat/shared/unit-conversion';
 import { AllocationBadges } from '../../src/components/AllocationBadges';
 import { BarcodeScannerModal } from '../../src/components/BarcodeScannerModal';
+import { PinTransactionModal } from '../../src/components/PinTransactionModal';
 import { UnitCalculatorModal } from '../../src/components/UnitCalculatorModal';
 import { VariantPickerModal } from '../../src/components/VariantPickerModal';
 import { useAuth } from '../../src/context/AuthContext';
@@ -72,6 +73,8 @@ export default function PelayananWorkspaceScreen() {
   // Kiri: Pencarian AI Hybrid + Barcode
   const [searchInput, setSearchInput] = useState('');
   const [cartSessionId, setCartSessionId] = useState<string>(() => createCartSessionId());
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
   const [holdingVariantIds, setHoldingVariantIds] = useState<Record<string, boolean>>({});
   const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
   const debouncedSearch = useDebouncedValue(searchInput, 300);
@@ -467,14 +470,17 @@ export default function PelayananWorkspaceScreen() {
   }, [cartLines, sortedSites]);
 
   const createOrderMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (pin: string) =>
       kasirApi.createServiceOrder({
         customer_name: customerName.trim() || null,
         customer_phone: customerPhone.trim() || null,
         notes: orderNotes.trim() || null,
+        pin,
         items: toServiceOrderItemsPayload(cartLines),
       }),
     onSuccess: async (created) => {
+      setPinModalOpen(false);
+      setPinError(null);
       void kasirApi.clearCartHolds({ cart_session_id: cartSessionId }).catch(() => undefined);
       setCartSessionId(createCartSessionId());
       setSubmittedOrder(created);
@@ -484,7 +490,7 @@ export default function PelayananWorkspaceScreen() {
       setOrderNotes('');
       setFeedbackBanner({
         type: 'success',
-        text: `Nota ${created.queue_code} terkirim ke Kasir. Stok ditahan (soft-hold).`,
+        text: `Nota ${created.queue_code} terkirim ke Kasir oleh ${created.created_by_name || 'Pelayan'}. Stok ditahan (soft-hold).`,
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['products'] }),
@@ -492,9 +498,11 @@ export default function PelayananWorkspaceScreen() {
       ]);
     },
     onError: (err: any) => {
+      const msg = err?.message || 'Gagal mengirim nota pesanan ke Kasir.';
+      setPinError(msg);
       setFeedbackBanner({
         type: 'error',
-        text: err?.message || 'Gagal mengirim nota pesanan ke Kasir.',
+        text: msg,
       });
     },
   });
@@ -1113,7 +1121,10 @@ export default function PelayananWorkspaceScreen() {
                       hasStockViolation ||
                       createOrderMutation.isPending
                     }
-                    onPress={() => createOrderMutation.mutate()}
+                    onPress={() => {
+                      setPinError(null);
+                      setPinModalOpen(true);
+                    }}
                     style={[
                       styles.submitOrderBtn,
                       (!canCreateOrder ||
@@ -1167,6 +1178,22 @@ export default function PelayananWorkspaceScreen() {
           </View>
         )}
       </View>
+
+      <PinTransactionModal
+        visible={pinModalOpen}
+        submitting={createOrderMutation.isPending}
+        errorMessage={pinError}
+        onClose={() => {
+          if (!createOrderMutation.isPending) {
+            setPinModalOpen(false);
+            setPinError(null);
+          }
+        }}
+        onSubmit={(pin) => {
+          setPinError(null);
+          createOrderMutation.mutate(pin);
+        }}
+      />
 
       <BarcodeScannerModal
         visible={scannerOpen}

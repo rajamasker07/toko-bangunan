@@ -1351,6 +1351,14 @@ export async function initializeDatabase() {
     if (!(await columnExists(client, 'users', 'quick_pin_updated_at'))) {
       await client.query('ALTER TABLE users ADD COLUMN quick_pin_updated_at TIMESTAMPTZ;');
     }
+    if (!(await columnExists(client, 'users', 'quick_pin_lookup'))) {
+      await client.query('ALTER TABLE users ADD COLUMN quick_pin_lookup VARCHAR(64);');
+    }
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_users_quick_pin_lookup_active
+        ON users(quick_pin_lookup)
+        WHERE is_active = TRUE AND quick_pin_lookup IS NOT NULL;
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS user_push_tokens (

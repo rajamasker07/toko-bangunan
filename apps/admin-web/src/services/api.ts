@@ -525,6 +525,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  setUserPin: (id: string, pin: string) =>
+    fetchJson<AuthUser>(`/users/${id}/pin`, {
+      method: 'PUT',
+      body: JSON.stringify({ pin }),
+    }),
+  removeUserPin: (id: string) =>
+    fetchJson<AuthUser>(`/users/${id}/pin`, {
+      method: 'DELETE',
+    }),
   deleteUser: (id: string) =>
     fetchJson<void>(`/users/${id}`, {
       method: 'DELETE',

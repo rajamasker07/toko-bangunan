@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { pool, query } from '../config/db.js';
 import { env } from '../config/env.js';
@@ -17,8 +18,18 @@ import { validateShiftPin } from '../validators/notificationValidator.js';
 
 export const USER_PUBLIC_COLUMNS = `
   id, username, email, full_name, role, is_active,
-  must_change_password, last_login_at, created_at, updated_at
+  must_change_password, (quick_pin_hash IS NOT NULL) AS has_pin,
+  last_login_at, created_at, updated_at
 `;
+
+export const POS_PIN_ALLOWED_ROLES = new Set(['kasir', 'admin', 'owner']);
+
+export function computePinLookup(pin: string): string {
+  return crypto
+    .createHmac('sha256', env.jwtAccessSecret)
+    .update(`sahabat-pin:${pin}`)
+    .digest('hex');
+}
 
 interface UserRow extends UserPublic {
   password_hash: string;
@@ -74,6 +85,7 @@ function toUserPublic(row: UserRow | UserPublic): UserPublic {
     role: row.role,
     is_active: row.is_active,
     must_change_password: row.must_change_password,
+    has_pin: row.has_pin !== undefined ? Boolean(row.has_pin) : undefined,
     last_login_at: row.last_login_at,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -679,18 +691,128 @@ export class AuthService {
     }
 
     const pinHash = await hashPassword(pin);
-    await query(
-      `UPDATE users
-       SET quick_pin_hash = $2,
-           quick_pin_updated_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1`,
-      [userId, pinHash]
+    const pinLookup = computePinLookup(pin);
+
+    const dupRes = await query(
+      `SELECT id FROM users
+       WHERE is_active = TRUE
+         AND quick_pin_lookup = $1
+         AND id <> $2
+       LIMIT 1`,
+      [pinLookup, userId]
     );
+    if (dupRes.rows.length > 0) {
+      throw new AppHttpError(
+        409,
+        'PIN ini sudah digunakan oleh staf aktif lain. Gunakan kombinasi 6 digit lain.',
+        'PIN_ALREADY_USED'
+      );
+    }
+
+    try {
+      await query(
+        `UPDATE users
+         SET quick_pin_hash = $2,
+             quick_pin_lookup = $3,
+             quick_pin_updated_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [userId, pinHash, pinLookup]
+      );
+    } catch (err: any) {
+      if (err?.code === '23505') {
+        throw new AppHttpError(
+          409,
+          'PIN ini sudah digunakan oleh staf aktif lain. Gunakan kombinasi 6 digit lain.',
+          'PIN_ALREADY_USED'
+        );
+      }
+      throw err;
+    }
 
     return {
       pin_configured: true,
       updated_at: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Resolusi user pelayanan (kasir/admin/owner) hanya dari 6 digit PIN unik.
+   */
+  static async resolveCashierByPin(rawPin: unknown): Promise<{
+    id: string;
+    username: string;
+    full_name: string;
+    role: UserRole;
+  }> {
+    const pin = validateShiftPin(rawPin);
+    const pinLookup = computePinLookup(pin);
+
+    const lookupRes = await query(
+      `SELECT id, username, full_name, role, is_active, quick_pin_hash
+       FROM users
+       WHERE is_active = TRUE
+         AND quick_pin_lookup = $1
+       LIMIT 1`,
+      [pinLookup]
+    );
+
+    let matchedRow = lookupRes.rows[0] as
+      | {
+          id: string;
+          username: string;
+          full_name: string;
+          role: UserRole;
+          is_active: boolean;
+          quick_pin_hash: string | null;
+        }
+      | undefined;
+
+    if (!matchedRow) {
+      // Fallback untuk user lama yang punya quick_pin_hash sebelum kolom quick_pin_lookup ada
+      const legacyRes = await query(
+        `SELECT id, username, full_name, role, is_active, quick_pin_hash
+         FROM users
+         WHERE is_active = TRUE
+           AND quick_pin_hash IS NOT NULL
+           AND quick_pin_lookup IS NULL`
+      );
+      for (const candidate of legacyRes.rows) {
+        const ok = await verifyPassword(pin, candidate.quick_pin_hash);
+        if (ok) {
+          matchedRow = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!matchedRow || !matchedRow.quick_pin_hash) {
+      await verifyPassword(pin, DUMMY_SCRYPT_HASH);
+      throw new AppHttpError(
+        401,
+        'PIN tidak dikenali atau belum diaktifkan.',
+        'INVALID_POS_PIN'
+      );
+    }
+
+    const pinValid = await verifyPassword(pin, matchedRow.quick_pin_hash);
+    if (!pinValid) {
+      throw new AppHttpError(401, 'PIN tidak dikenali atau salah.', 'INVALID_POS_PIN');
+    }
+
+    if (!POS_PIN_ALLOWED_ROLES.has(String(matchedRow.role).toLowerCase())) {
+      throw new AppHttpError(
+        403,
+        `Akun "${matchedRow.full_name}" (role: ${matchedRow.role}) tidak diizinkan memproses transaksi kasir/pelayanan.`,
+        'ROLE_NOT_ALLOWED_FOR_POS_PIN'
+      );
+    }
+
+    return {
+      id: matchedRow.id,
+      username: matchedRow.username,
+      full_name: matchedRow.full_name,
+      role: matchedRow.role,
     };
   }
 
@@ -723,6 +845,7 @@ export class AuthService {
     await query(
       `UPDATE users
        SET quick_pin_hash = NULL,
+           quick_pin_lookup = NULL,
            quick_pin_updated_at = NULL,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1`,

@@ -459,6 +459,17 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ showToas
                               Wajib Ganti Sandi
                             </span>
                           )}
+                          {['kasir', 'admin', 'owner'].includes(String(u.role).toLowerCase()) && (
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                                u.has_pin
+                                  ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 border-sky-200/70 dark:border-sky-800/60'
+                                  : 'bg-slate-50 text-slate-500 dark:bg-slate-800/60 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                              }`}
+                            >
+                              {u.has_pin ? 'PIN Aktif' : 'Belum Ada PIN'}
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -527,6 +538,25 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ showToas
                             >
                               <Edit2 className="w-4 h-4" />
                             </button>
+
+                            {/* Set / Reset PIN Pelayanan */}
+                            {['kasir', 'admin', 'owner'].includes(String(u.role).toLowerCase()) && (
+                              <button
+                                type="button"
+                                onClick={() => openModal('set-pin', u)}
+                                disabled={(!isSelf && !canManageTarget) || isBusy}
+                                title={
+                                  !isSelf && !canManageTarget
+                                    ? 'Hanya Owner yang dapat mengatur PIN akun ini'
+                                    : u.has_pin
+                                      ? 'Ubah / Hapus PIN Pelayanan (6 digit)'
+                                      : 'Atur PIN Pelayanan (6 digit)'
+                                }
+                                className="px-2 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800/60 text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                              >
+                                PIN
+                              </button>
+                            )}
 
                             {/* Reset Password */}
                             <button

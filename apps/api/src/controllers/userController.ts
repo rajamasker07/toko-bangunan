@@ -119,6 +119,39 @@ export class UserController {
     }
   }
 
+  static async setPin(req: Request, res: Response): Promise<void> {
+    try {
+      const user = await UserService.setUserPin(
+        req.user!,
+        String(req.params.id),
+        req.body?.pin
+      );
+      res.json({
+        success: true,
+        message: `PIN 6 digit untuk "${user.full_name}" berhasil disimpan`,
+        data: user,
+      });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
+  static async removePin(req: Request, res: Response): Promise<void> {
+    try {
+      const user = await UserService.removeUserPin(
+        req.user!,
+        String(req.params.id)
+      );
+      res.json({
+        success: true,
+        message: `PIN untuk "${user.full_name}" berhasil dihapus`,
+        data: user,
+      });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  }
+
   static async delete(req: Request, res: Response): Promise<void> {
     try {
       const deleted = await UserService.deleteUser(req.user!, String(req.params.id));

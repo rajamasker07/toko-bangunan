@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { AuthService } from '../services/authService.js';
 import { ServiceOrderService } from '../services/serviceOrderService.js';
 import { sendErrorResponse } from '../utils/errors.js';
 import { resolveIdempotencyKey } from '../utils/idempotency.js';
@@ -112,7 +113,15 @@ export class ServiceOrderController {
 
   static async create(req: Request, res: Response) {
     try {
-      const actor = resolveActor(req);
+      let actor = resolveActor(req);
+      const rawPin = req.body?.pin;
+      if (rawPin !== undefined && rawPin !== null && String(rawPin).trim() !== '') {
+        const cashier = await AuthService.resolveCashierByPin(rawPin);
+        actor = {
+          userId: cashier.id,
+          fullName: cashier.full_name || cashier.username,
+        };
+      }
       const created = await ServiceOrderService.createOrder(req.body || {}, actor);
       res.status(201).json({
         success: true,

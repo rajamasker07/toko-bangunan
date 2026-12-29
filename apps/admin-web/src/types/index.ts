@@ -281,6 +281,7 @@ export interface AuthUser {
   role: UserRole;
   is_active: boolean;
   must_change_password: boolean;
+  has_pin?: boolean;
   last_login_at: string | null;
   created_at: string;
   updated_at?: string;

@@ -1242,6 +1242,7 @@ export interface CreateServiceOrderRequest {
   customer_name?: string | null;
   customer_phone?: string | null;
   notes?: string | null;
+  pin?: string | null;
   items: CreateServiceOrderItemInput[];
 }
 

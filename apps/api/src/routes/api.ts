@@ -107,6 +107,16 @@ router.post(
   requirePermission('users:manage'),
   UserController.resetPassword
 );
+router.put(
+  '/users/:id/pin',
+  requirePermission('users:manage'),
+  UserController.setPin
+);
+router.delete(
+  '/users/:id/pin',
+  requirePermission('users:manage'),
+  UserController.removePin
+);
 router.delete('/users/:id', requirePermission('users:delete'), UserController.delete);
 
 // Role & Permission Management (Dynamic RBAC)

@@ -13,9 +13,12 @@ import { hashPassword } from '../utils/password.js';
 import { generateUUIDv7 } from '../utils/uuid.js';
 import {
   AuthService,
+  computePinLookup,
   mapUserUniqueViolation,
+  POS_PIN_ALLOWED_ROLES,
   USER_PUBLIC_COLUMNS,
 } from './authService.js';
+import { validateShiftPin } from '../validators/notificationValidator.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -103,6 +106,7 @@ export class UserService {
         u.role,
         u.is_active,
         u.must_change_password,
+        (u.quick_pin_hash IS NOT NULL) AS has_pin,
         u.last_login_at,
         u.created_at,
         u.updated_at
@@ -518,6 +522,137 @@ export class UserService {
 
       await client.query('COMMIT');
       return deletedRes.rows[0] as UserPublic;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  static async setUserPin(
+    actor: AuthenticatedUser,
+    targetId: string,
+    rawPin: unknown
+  ): Promise<UserPublic> {
+    assertValidUuid(targetId);
+    const pin = validateShiftPin(rawPin);
+    const pinHash = await hashPassword(pin);
+    const pinLookup = computePinLookup(pin);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const targetRes = await client.query(
+        `SELECT ${USER_PUBLIC_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+        [targetId]
+      );
+      const target = targetRes.rows[0] as UserPublic | undefined;
+      if (!target) {
+        throw new AppHttpError(404, 'Pengguna tidak ditemukan.');
+      }
+
+      if (target.id !== actor.id && !canManageTargetRole(actor.role, target.role)) {
+        throw new AppHttpError(
+          403,
+          `Anda tidak memiliki izin untuk mengatur PIN akun dengan peran ${target.role}.`,
+          'FORBIDDEN'
+        );
+      }
+
+      if (!POS_PIN_ALLOWED_ROLES.has(String(target.role).toLowerCase())) {
+        throw new AppHttpError(
+          400,
+          'PIN pelayanan hanya dapat diatur untuk role kasir, admin, atau owner.',
+          'ROLE_NOT_ALLOWED_FOR_POS_PIN'
+        );
+      }
+
+      const dupRes = await client.query(
+        `SELECT id FROM users
+         WHERE is_active = TRUE
+           AND quick_pin_lookup = $1
+           AND id <> $2
+         LIMIT 1`,
+        [pinLookup, targetId]
+      );
+      if (dupRes.rows.length > 0) {
+        throw new AppHttpError(
+          409,
+          'PIN ini sudah digunakan oleh staf aktif lain. Gunakan kombinasi 6 digit lain.',
+          'PIN_ALREADY_USED'
+        );
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE users
+         SET quick_pin_hash = $1,
+             quick_pin_lookup = $2,
+             quick_pin_updated_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3
+         RETURNING ${USER_PUBLIC_COLUMNS}`,
+        [pinHash, pinLookup, targetId]
+      );
+
+      await client.query('COMMIT');
+      return updatedRes.rows[0] as UserPublic;
+    } catch (err: any) {
+      await client.query('ROLLBACK');
+      if (err?.code === '23505') {
+        throw new AppHttpError(
+          409,
+          'PIN ini sudah digunakan oleh staf aktif lain. Gunakan kombinasi 6 digit lain.',
+          'PIN_ALREADY_USED'
+        );
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  static async removeUserPin(
+    actor: AuthenticatedUser,
+    targetId: string
+  ): Promise<UserPublic> {
+    assertValidUuid(targetId);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const targetRes = await client.query(
+        `SELECT ${USER_PUBLIC_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+        [targetId]
+      );
+      const target = targetRes.rows[0] as UserPublic | undefined;
+      if (!target) {
+        throw new AppHttpError(404, 'Pengguna tidak ditemukan.');
+      }
+
+      if (target.id !== actor.id && !canManageTargetRole(actor.role, target.role)) {
+        throw new AppHttpError(
+          403,
+          `Anda tidak memiliki izin untuk menghapus PIN akun dengan peran ${target.role}.`,
+          'FORBIDDEN'
+        );
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE users
+         SET quick_pin_hash = NULL,
+             quick_pin_lookup = NULL,
+             quick_pin_updated_at = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING ${USER_PUBLIC_COLUMNS}`,
+        [targetId]
+      );
+
+      await client.query('COMMIT');
+      return updatedRes.rows[0] as UserPublic;
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;

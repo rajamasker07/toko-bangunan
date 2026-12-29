@@ -260,6 +260,11 @@ export const OrderReceiptPreviewModal: React.FC<OrderReceiptPreviewModalProps> =
           <ScrollView contentContainerStyle={styles.scrollContent}>
             {order ? (
               <View style={styles.metaCard}>
+                {order.created_by_name ? (
+                  <Text style={styles.metaText}>
+                    Pelayan: <Text style={styles.bold}>{order.created_by_name}</Text>
+                  </Text>
+                ) : null}
                 <Text style={styles.metaText}>
                   Dikonfirmasi oleh: <Text style={styles.bold}>{order.confirmed_by_name || 'Kasir'}</Text>{' '}
                   • {formatDateTime(order.confirmed_at || order.updated_at)}

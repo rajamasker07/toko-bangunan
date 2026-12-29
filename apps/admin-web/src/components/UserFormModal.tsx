@@ -17,7 +17,7 @@ import { api } from '../services/api';
 import { ROLE_META, getAssignableRoles, getRoleMeta } from '../utils/rbac';
 import { validatePasswordStrength, validateUsernameFormat } from '../utils/validation';
 
-export type UserFormModalMode = 'create' | 'edit' | 'reset-password';
+export type UserFormModalMode = 'create' | 'edit' | 'reset-password' | 'set-pin';
 
 interface UserFormModalProps {
   isOpen: boolean;
@@ -48,6 +48,7 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [forceChangeOnLogin, setForceChangeOnLogin] = useState(true);
+  const [pinInput, setPinInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -59,6 +60,7 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
     setFormError(null);
     setPassword('');
     setConfirmPassword('');
+    setPinInput('');
     setShowPassword(false);
 
     if (mode === 'create') {
@@ -79,11 +81,50 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
   }, [isOpen, mode, targetUser]);
 
   if (!isOpen || !currentUser) return null;
-  if ((mode === 'edit' || mode === 'reset-password') && !targetUser) return null;
+  if ((mode === 'edit' || mode === 'reset-password' || mode === 'set-pin') && !targetUser) return null;
+
+  const handleRemovePin = async () => {
+    if (!targetUser) return;
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      await api.removeUserPin(targetUser.id);
+      showToast(`PIN pelayanan "${targetUser.full_name}" berhasil dihapus.`, 'success');
+      onSuccess();
+      onClose();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus PIN.';
+      setFormError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (mode === 'set-pin' && targetUser) {
+      if (!/^\d{6}$/.test(pinInput)) {
+        setFormError('PIN harus tepat 6 digit angka.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        await api.setUserPin(targetUser.id, pinInput);
+        showToast(`PIN 6 digit "${targetUser.full_name}" berhasil disimpan.`, 'success');
+        onSuccess();
+        onClose();
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal menyimpan PIN.';
+        setFormError(msg);
+        showToast(msg, 'error');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (mode === 'reset-password' && targetUser) {
       const pwdErr = validatePasswordStrength(password);
@@ -182,6 +223,7 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
     create: 'Tambah Pengguna Baru',
     edit: `Edit Pengguna: ${targetUser?.full_name || ''}`,
     'reset-password': `Reset Kata Sandi: ${targetUser?.full_name || ''}`,
+    'set-pin': `Atur PIN Pelayanan: ${targetUser?.full_name || ''}`,
   };
 
   const HeaderIcon = mode === 'create' ? UserPlus : mode === 'edit' ? UserCog : KeyRound;
@@ -226,7 +268,7 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
             </div>
           )}
 
-          {mode !== 'reset-password' && (
+          {mode !== 'reset-password' && mode !== 'set-pin' && (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
@@ -354,7 +396,32 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
           )}
 
           {/* Checkboxes / Active switch */}
-          {mode !== 'reset-password' ? (
+          {mode === 'set-pin' && targetUser && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/50 text-xs text-sky-800 dark:text-sky-200">
+                Masukkan 6 digit angka unik. PIN ini dipakai saat proses transaksi & cetak kupon pembayaran di kasir bersama.
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  PIN Pelayanan (6 digit angka)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Contoh: 482910"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-center text-lg font-mono tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Status saat ini: {targetUser.has_pin ? 'PIN sudah aktif' : 'Belum diatur'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {mode !== 'reset-password' && mode !== 'set-pin' ? (
             <div className="space-y-3 pt-1">
               <label
                 className={`flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 ${
@@ -400,7 +467,7 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
                 </label>
               )}
             </div>
-          ) : (
+          ) : mode === 'reset-password' ? (
             <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
               <input
                 type="checkbox"
@@ -417,34 +484,50 @@ export const UserFormModal: React.FC<UserFormModalProps> = ({
                 </div>
               </div>
             </label>
-          )}
+          ) : null}
 
           {/* Footer Buttons */}
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm disabled:opacity-60"
-            >
-              {submitting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5" />
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div>
+              {mode === 'set-pin' && targetUser?.has_pin && (
+                <button
+                  type="button"
+                  onClick={handleRemovePin}
+                  disabled={submitting}
+                  className="px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800/60 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-60"
+                >
+                  Hapus PIN
+                </button>
               )}
-              {mode === 'create'
-                ? 'Tambah Pengguna'
-                : mode === 'edit'
-                  ? 'Simpan Perubahan'
-                  : 'Reset Kata Sandi'}
-            </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={submitting}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || (mode === 'set-pin' && pinInput.length !== 6)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm disabled:opacity-60"
+              >
+                {submitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                {mode === 'create'
+                  ? 'Tambah Pengguna'
+                  : mode === 'edit'
+                    ? 'Simpan Perubahan'
+                    : mode === 'set-pin'
+                      ? 'Simpan PIN'
+                      : 'Reset Kata Sandi'}
+              </button>
+            </div>
           </div>
         </form>
       </div>
