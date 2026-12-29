@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRoleDisplayLabel } from '@sahabat/shared/rbac';
 import { useAuth } from '../context/AuthContext';
 import { kasirApi } from '../services/apiClient';
+import { getFriendlyErrorMessage } from '../utils/errorMessage';
 
 interface PinSwitchModalProps {
   visible: boolean;
@@ -109,7 +110,9 @@ export const PinSwitchModal: React.FC<PinSwitchModalProps> = ({
       );
       onClose();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'PIN atau username operator tidak valid.');
+      setErrorMsg(
+        getFriendlyErrorMessage(err, 'PIN Shift salah atau username operator tidak ditemukan.')
+      );
       setPin('');
     } finally {
       setSubmitting(false);
@@ -137,7 +140,7 @@ export const PinSwitchModal: React.FC<PinSwitchModalProps> = ({
       await queryClient.invalidateQueries({ queryKey: ['shift-operators'] });
       setSuccessMsg('PIN Shift 6 digit berhasil disimpan.');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menyimpan PIN Shift.');
+      setErrorMsg(getFriendlyErrorMessage(err, 'Gagal menyimpan PIN Shift. Silakan coba lagi.'));
     } finally {
       setSubmitting(false);
     }

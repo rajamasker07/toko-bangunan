@@ -54,6 +54,34 @@ function createCartSessionId(): string {
 
 type QueueStatusFilter = 'WAITING_CASHIER' | 'INCOMPLETE_PICKUP' | 'CONFIRMED' | 'ALL';
 
+function formatDateTimeShort(iso?: string | null): string {
+  if (!iso) return '-';
+  try {
+    return new Date(iso).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function getTicketBadgeColors(status: string): { bg: string; text: string } {
+  switch (status) {
+    case 'COMPLETED':
+      return { bg: '#dcfce7', text: '#166534' };
+    case 'PARTIAL_PICKUP':
+      return { bg: '#dbeafe', text: '#1d4ed8' };
+    case 'CANCELLED':
+      return { bg: '#fee2e2', text: '#b91c1c' };
+    default:
+      return { bg: '#fef3c7', text: '#92400e' };
+  }
+}
+
 function askConfirm(
   title: string,
   message: string,
@@ -1248,18 +1276,112 @@ export default function KasirWorkspaceScreen() {
                 })
               )}
 
-              {/* Tampilkan Tiket PKP / TTP jika nota sudah selesai */}
+              {/* Tampilkan Riwayat Pengambilan & Dokumen Terbit */}
               {selectedOrderDetail?.status === 'CONFIRMED' &&
-              (selectedOrderDetail.pickup_tickets?.length ||
+              (selectedOrderDetail.confirmed_at ||
+                selectedOrderDetail.pickup_tickets?.length ||
                 selectedOrderDetail.reservation_refs?.length) ? (
                 <View style={styles.confirmedRefsCard}>
-                  <Text style={styles.confirmedRefsTitle}>Dokumen Terbit</Text>
-                  {(selectedOrderDetail.pickup_tickets || []).map((t) => (
-                    <Text key={t.id} style={styles.confirmedRefLine}>
-                      • Tiket Ambil: <Text style={styles.bold}>{t.ticket_code}</Text> ({t.site_name}
-                      ) — {getPickupTicketStatusLabel(t.status)}
+                  <Text style={styles.confirmedRefsTitle}>
+                    Riwayat Pengambilan &amp; Dokumen Terbit
+                  </Text>
+                  {selectedOrderDetail.confirmed_at ? (
+                    <Text style={styles.confirmedMetaLine}>
+                      Dikonfirmasi: {formatDateTimeShort(selectedOrderDetail.confirmed_at)}
+                      {selectedOrderDetail.confirmed_by_name
+                        ? ` • Kasir: ${selectedOrderDetail.confirmed_by_name}`
+                        : ''}
                     </Text>
-                  ))}
+                  ) : null}
+
+                  {(selectedOrderDetail.pickup_tickets || []).map((t) => {
+                    const badge = getTicketBadgeColors(t.status);
+                    const handovers = t.handovers || [];
+                    return (
+                      <View key={t.id} style={styles.ticketDetailBox}>
+                        <View style={styles.ticketDetailHeader}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.confirmedRefLine}>
+                              Tiket Ambil: <Text style={styles.bold}>{t.ticket_code}</Text>
+                              {t.site_name ? ` (${t.site_name})` : ''}
+                            </Text>
+                          </View>
+                          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                            <Text style={[styles.statusText, { color: badge.text }]}>
+                              {getPickupTicketStatusLabel(t.status)}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {handovers.length > 0 ? (
+                          <View style={styles.timelineWrap}>
+                            {handovers.map((h, idx) => {
+                              const isLast = idx === handovers.length - 1;
+                              return (
+                                <View key={h.id} style={styles.timelineRow}>
+                                  <View style={styles.timelineRail}>
+                                    <View
+                                      style={[
+                                        styles.timelineDot,
+                                        isLast && t.status === 'COMPLETED' && styles.timelineDotDone,
+                                      ]}
+                                    />
+                                    {!isLast ? <View style={styles.timelineLine} /> : null}
+                                  </View>
+                                  <View style={styles.timelineBody}>
+                                    <View style={styles.timelineTopRow}>
+                                      <Text style={styles.timelineTripLabel}>
+                                        Tahap #{h.trip_number}
+                                      </Text>
+                                      <Text style={styles.timelineTime}>
+                                        {formatDateTimeShort(h.handed_at)}
+                                      </Text>
+                                    </View>
+                                    <Text style={styles.timelineMeta}>
+                                      Penerima:{' '}
+                                      <Text style={styles.bold}>{h.receiver_name || '-'}</Text>
+                                      {h.handed_by_name
+                                        ? ` • Petugas: ${h.handed_by_name}`
+                                        : ''}
+                                    </Text>
+                                    {(h.items || []).map((hi) => (
+                                      <Text key={hi.id} style={styles.timelineItemText}>
+                                        • {hi.product_name || 'Produk'}
+                                        {hi.variant_name ? ` (${hi.variant_name})` : ''}:{' '}
+                                        {formatQty(hi.qty_unit)} {hi.unit_name}
+                                        {hi.qty_remaining_after !== undefined &&
+                                        hi.qty_remaining_after > 0
+                                          ? ` (sisa ${formatQty(hi.qty_remaining_after)} ${hi.unit_name})`
+                                          : ''}
+                                      </Text>
+                                    ))}
+                                    {h.notes ? (
+                                      <Text style={styles.timelineNote}>Catatan: {h.notes}</Text>
+                                    ) : null}
+                                  </View>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        ) : t.picked_up_at || t.receiver_name ? (
+                          <View style={styles.singlePickupBox}>
+                            <Text style={styles.timelineMeta}>
+                              Waktu Ambil: {formatDateTimeShort(t.picked_up_at)}
+                            </Text>
+                            <Text style={styles.timelineMeta}>
+                              Penerima: <Text style={styles.bold}>{t.receiver_name || '-'}</Text>
+                              {t.handed_by_name ? ` • Petugas: ${t.handed_by_name}` : ''}
+                            </Text>
+                          </View>
+                        ) : (
+                          <Text style={styles.ticketPendingHint}>
+                            Menunggu konfirmasi pengambilan dari gudang.
+                          </Text>
+                        )}
+                      </View>
+                    );
+                  })}
+
                   {(selectedOrderDetail.reservation_refs || []).map((r) => (
                     <Text key={r.id} style={styles.confirmedRefLine}>
                       • Reservasi: <Text style={styles.bold}>{r.reservation_code}</Text> (
@@ -1946,5 +2068,100 @@ const styles = StyleSheet.create({
     backgroundColor: '#1d4ed8',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  confirmedMetaLine: {
+    fontSize: 12,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  ticketDetailBox: {
+    backgroundColor: '#ffffff',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    padding: 10,
+    gap: 8,
+    marginTop: 4,
+  },
+  ticketDetailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  timelineWrap: {
+    paddingTop: 4,
+    gap: 0,
+  },
+  timelineRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  timelineRail: {
+    width: 14,
+    alignItems: 'center',
+  },
+  timelineDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#2563eb',
+    marginTop: 4,
+  },
+  timelineDotDone: {
+    backgroundColor: '#16a34a',
+  },
+  timelineLine: {
+    flex: 1,
+    width: 2,
+    backgroundColor: '#cbd5e1',
+    marginTop: 2,
+    minHeight: 16,
+  },
+  timelineBody: {
+    flex: 1,
+    paddingBottom: 10,
+    gap: 2,
+  },
+  timelineTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  timelineTripLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0f172a',
+  },
+  timelineTime: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  timelineMeta: {
+    fontSize: 12,
+    color: '#334155',
+  },
+  timelineItemText: {
+    fontSize: 11,
+    color: '#475569',
+    marginLeft: 4,
+  },
+  timelineNote: {
+    fontSize: 11,
+    color: '#64748b',
+    fontStyle: 'italic',
+  },
+  singlePickupBox: {
+    backgroundColor: '#f8fafc',
+    borderRadius: 8,
+    padding: 8,
+    gap: 2,
+  },
+  ticketPendingHint: {
+    fontSize: 12,
+    color: '#92400e',
+    fontStyle: 'italic',
   },
 });

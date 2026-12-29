@@ -899,8 +899,8 @@ export default function KasirReservationsScreen() {
                 <Ionicons name="lock-closed-outline" size={14} color="#92400e" />
                 <Text style={styles.couponLockedNoticeText}>
                   Seluruh sisa saldo ({formatQty(couponAvailability.totalRemainingBase)}) sedang
-                  terkunci kupon aktif. Tebus di Gudang atau batalkan kupon PENDING_PICKUP terlebih
-                  dahulu.
+                  terkunci kupon aktif. Tebus di Gudang atau batalkan kupon yang menunggu diambil
+                  terlebih dahulu.
                 </Text>
               </View>
             ) : null}

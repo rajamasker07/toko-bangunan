@@ -1,5 +1,6 @@
 import type { FeatureFlag } from '@sahabat/shared/feature-flags';
 import { KASIR_SECURE_KEYS, secureStorage } from '../storage/secureStorage';
+import { getFriendlyErrorMessage } from '../utils/errorMessage';
 import type {
   AuthMePayload,
   AuthSessionPayload,
@@ -208,10 +209,17 @@ async function rawFetch(
     });
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      throw new ApiError('Permintaan ke server timeout. Periksa koneksi jaringan toko.', 0, 'NETWORK_TIMEOUT');
+      throw new ApiError(
+        'Koneksi ke server terlalu lama (timeout). Periksa jaringan toko lalu coba lagi.',
+        0,
+        'NETWORK_TIMEOUT'
+      );
     }
     throw new ApiError(
-      err?.message || 'Gagal menghubungi server API.',
+      getFriendlyErrorMessage(
+        { message: err?.message, code: 'NETWORK_ERROR' },
+        'Tidak dapat terhubung ke server toko. Periksa koneksi Wi-Fi/jaringan atau alamat server.'
+      ),
       0,
       'NETWORK_ERROR'
     );
@@ -295,7 +303,14 @@ async function fetchJson<T>(
   const body = await parseJsonSafe(res);
   if (!res.ok || body?.success === false) {
     throw new ApiError(
-      body?.message || `Permintaan gagal (${res.status})`,
+      getFriendlyErrorMessage(
+        {
+          message: body?.message,
+          status: res.status,
+          code: body?.code,
+        },
+        'Permintaan gagal diproses. Silakan coba lagi.'
+      ),
       res.status,
       body?.code,
       body?.details
@@ -322,7 +337,14 @@ async function fetchRawEnvelope<T>(
   const body = await parseJsonSafe(res);
   if (!res.ok || body?.success === false) {
     throw new ApiError(
-      body?.message || `Permintaan gagal (${res.status})`,
+      getFriendlyErrorMessage(
+        {
+          message: body?.message,
+          status: res.status,
+          code: body?.code,
+        },
+        'Permintaan gagal diproses. Silakan coba lagi.'
+      ),
       res.status,
       body?.code,
       body?.details

@@ -16,6 +16,7 @@ import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/context/AuthContext';
 import { getServerOrigin, setApiBaseUrl } from '../../src/services/apiClient';
+import { getFriendlyErrorMessage } from '../../src/utils/errorMessage';
 
 export default function LoginScreen() {
   const { login } = useAuth();
@@ -37,7 +38,7 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!identifier.trim() || !password) {
-      setErrorMsg('Username/email dan password wajib diisi.');
+      setErrorMsg('Username atau email dan kata sandi wajib diisi.');
       return;
     }
     setSubmitting(true);
@@ -45,7 +46,12 @@ export default function LoginScreen() {
     try {
       await login(identifier.trim(), password);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal login. Periksa kredensial dan koneksi server.');
+      setErrorMsg(
+        getFriendlyErrorMessage(
+          err,
+          'Gagal masuk. Periksa username, kata sandi, dan koneksi server.'
+        )
+      );
     } finally {
       setSubmitting(false);
     }
