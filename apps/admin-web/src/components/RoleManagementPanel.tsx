@@ -19,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { getPermissionGroups } from '@sahabat/shared/rbac';
 import { Permission, RoleDefinition } from '../types';
 import { BADGE_COLOR_STYLES, BadgeColor, getRoleMeta } from '../utils/rbac';
 import { api } from '../services/api';
@@ -42,168 +43,16 @@ interface ModuleDefinition {
   permissions: PermissionItem[];
 }
 
-const PERMISSION_MODULES: ModuleDefinition[] = [
-  {
-    id: 'dashboard',
-    name: 'Dashboard & Ringkasan',
-    description: 'Akses statistik penjualan, mutasi, dan performa toko',
-    permissions: [
-      {
-        code: 'dashboard:read',
-        label: 'Lihat Dashboard',
-        description: 'Melihat ringkasan metrik produk, stok kritis, dan aktivitas terkini',
-      },
-    ],
-  },
-  {
-    id: 'products',
-    name: 'Katalog & Produk',
-    description: 'Manajemen master produk, varian, satuan konversi, dan harga',
-    permissions: [
-      {
-        code: 'products:read',
-        label: 'Lihat Daftar Produk',
-        description: 'Melihat katalog produk, daftar varian, dan harga jual umum',
-      },
-      {
-        code: 'products:create',
-        label: 'Tambah Produk Baru',
-        description: 'Membuat produk baru, varian bertingkat, dan barcode',
-      },
-      {
-        code: 'products:update',
-        label: 'Ubah Data Produk',
-        description: 'Memperbarui nama, deskripsi, kategori, brand, dan varian',
-      },
-      {
-        code: 'products:delete',
-        label: 'Hapus Produk',
-        description: 'Menghapus permanen atau menonaktifkan produk beserta variannya',
-      },
-      {
-        code: 'products:view_buy_price',
-        label: 'Lihat Harga Beli (Modal)',
-        description: 'Melihat rincian harga beli/pokok per varian produk',
-      },
-      {
-        code: 'pricing:write',
-        label: 'Kelola Harga Jual & Grosir',
-        description: 'Mengubah harga jual eceran dan tier diskon grosir per satuan',
-      },
-    ],
-  },
-  {
-    id: 'stock',
-    name: 'Manajemen Stok & Opname',
-    description: 'Pencatatan mutasi fisik, kartu stok, dan penyesuaian opname',
-    permissions: [
-      {
-        code: 'stock:read',
-        label: 'Lihat Stok & Mutasi',
-        description: 'Melihat saldo stok fisik, stok tersedia, dan kartu mutasi per barang',
-      },
-      {
-        code: 'stock:adjust',
-        label: 'Penyesuaian & Opname Stok',
-        description: 'Melakukan penyesuaian masuk/keluar serta opname koreksi stok',
-      },
-    ],
-  },
-  {
-    id: 'reservations',
-    name: 'Titip Simpan Stok (Reservasi)',
-    description: 'Pemesanan bayar lunas dengan titip simpan barang untuk diambil bertahap',
-    permissions: [
-      {
-        code: 'reservations:read',
-        label: 'Lihat Nota Titip Simpan',
-        description: 'Melihat seluruh daftar reservasi titipan, tenggat waktu, dan status pengambilan',
-      },
-      {
-        code: 'reservations:create',
-        label: 'Buat Titip Simpan Baru',
-        description: 'Membuat nota titipan baru dan menahan alokasi stok variant',
-      },
-      {
-        code: 'reservations:pickup',
-        label: 'Serah Terima & Perpanjang Tenggat',
-        description: 'Mencatat penyerahan barang titipan ke pelanggan dan perpanjang tenggat waktu',
-      },
-      {
-        code: 'reservations:cancel',
-        label: 'Selesai Sebagian & Batalkan Titip',
-        description: 'Menutup nota dengan penyelesaian refund/tukar dan membatalkan pesanan',
-      },
-    ],
-  },
-  {
-    id: 'master',
-    name: 'Master Data & Supplier',
-    description: 'Pengelolaan kategori barang, satuan ukuran, dan data pemasok toko',
-    permissions: [
-      {
-        code: 'master:read',
-        label: 'Lihat Kategori & Satuan',
-        description: 'Melihat daftar kategori pohon (hirarkis) dan master satuan unit',
-      },
-      {
-        code: 'suppliers:read',
-        label: 'Lihat Supplier & Kontak Sales',
-        description: 'Melihat profil pemasok dan daftar kontak sales per supplier',
-      },
-      {
-        code: 'master:write',
-        label: 'Tambah/Ubah Master & Supplier',
-        description: 'Menambah atau memperbarui kategori, satuan, dan data supplier/sales',
-      },
-      {
-        code: 'master:delete',
-        label: 'Hapus Master Data & Supplier',
-        description: 'Menghapus kategori kosong, satuan non-aktif, atau data supplier',
-      },
-    ],
-  },
-  {
-    id: 'users',
-    name: 'Pengguna & Posisi (RBAC)',
-    description: 'Manajemen akun login staf, pembagian wewenang, dan matriks hak akses',
-    permissions: [
-      {
-        code: 'users:read',
-        label: 'Lihat Daftar Pengguna',
-        description: 'Melihat daftar akun staf toko, peran, dan riwayat login',
-      },
-      {
-        code: 'users:manage',
-        label: 'Kelola Akun Pengguna',
-        description: 'Membuat akun staf baru, mengubah profil, status aktif, dan reset sandi',
-      },
-      {
-        code: 'users:delete',
-        label: 'Hapus Akun Pengguna',
-        description: 'Menghapus akun staf secara permanen dari basis data',
-      },
-      {
-        code: 'roles:manage',
-        label: 'Kelola Posisi & Hak Akses',
-        description: 'Membuat posisi kustom, mengubah izin role, dan mengonfigurasi RBAC',
-      },
-    ],
-  },
-  {
-    id: 'import',
-    name: 'Import Data Massal',
-    description: 'Mengunduh template dan mengimpor data produk, supplier, kategori, dan merek via Excel/CSV',
-    permissions: [
-      {
-        code: 'data:import',
-        label: 'Import Data (Excel / CSV)',
-        description:
-          'Mengakses halaman Import Data, mengunduh template, memvalidasi pratinjau, dan mengeksekusi import sesuai izin tulis entitas terkait',
-      },
-    ],
-  },
-];
+const PERMISSION_MODULES: ModuleDefinition[] = getPermissionGroups().map((group) => ({
+  id: group.module.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+  name: group.module,
+  description: `Hak akses modul ${group.module}`,
+  permissions: group.permissions.map((perm) => ({
+    code: perm.id,
+    label: perm.label,
+    description: perm.description,
+  })),
+}));
 
 const AVAILABLE_COLORS: { key: BadgeColor; label: string; previewClass: string }[] = [
   { key: 'purple', label: 'Ungu', previewClass: 'bg-purple-500' },
