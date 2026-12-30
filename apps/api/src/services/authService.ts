@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { pool, query } from '../config/db.js';
 import { env } from '../config/env.js';
-import { getPermissionsForRole } from '../config/rbac.js';
+import { getPermissionsForRole, hasPermission } from '../config/rbac.js';
 import type { AuthTokensResponse, UserPublic, UserRole } from '../types/auth.js';
 import { AppHttpError } from '../utils/errors.js';
 import {
@@ -21,8 +21,6 @@ export const USER_PUBLIC_COLUMNS = `
   must_change_password, (quick_pin_hash IS NOT NULL) AS has_pin,
   last_login_at, created_at, updated_at
 `;
-
-export const POS_PIN_ALLOWED_ROLES = new Set(['kasir', 'admin', 'owner']);
 
 export function computePinLookup(pin: string): string {
   return crypto
@@ -800,10 +798,10 @@ export class AuthService {
       throw new AppHttpError(401, 'PIN tidak dikenali atau salah.', 'INVALID_POS_PIN');
     }
 
-    if (!POS_PIN_ALLOWED_ROLES.has(String(matchedRow.role).toLowerCase())) {
+    if (!hasPermission(matchedRow.role, 'orders:create')) {
       throw new AppHttpError(
         403,
-        `Akun "${matchedRow.full_name}" (role: ${matchedRow.role}) tidak diizinkan memproses transaksi kasir/pelayanan.`,
+        `Akun "${matchedRow.full_name}" (role: ${matchedRow.role}) tidak memiliki izin membuat pesanan pelayanan.`,
         'ROLE_NOT_ALLOWED_FOR_POS_PIN'
       );
     }

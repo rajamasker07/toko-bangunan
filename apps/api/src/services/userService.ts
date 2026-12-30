@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { pool, query } from '../config/db.js';
-import { canManageTargetRole, getAllCachedRoles } from '../config/rbac.js';
+import { canManageTargetRole, getAllCachedRoles, hasPermission } from '../config/rbac.js';
 import type {
   AuthenticatedUser,
   UserListResult,
@@ -15,7 +15,6 @@ import {
   AuthService,
   computePinLookup,
   mapUserUniqueViolation,
-  POS_PIN_ALLOWED_ROLES,
   USER_PUBLIC_COLUMNS,
 } from './authService.js';
 import { validateShiftPin } from '../validators/notificationValidator.js';
@@ -561,10 +560,10 @@ export class UserService {
         );
       }
 
-      if (!POS_PIN_ALLOWED_ROLES.has(String(target.role).toLowerCase())) {
+      if (!hasPermission(target.role, 'orders:create')) {
         throw new AppHttpError(
           400,
-          'PIN pelayanan hanya dapat diatur untuk role kasir, admin, atau owner.',
+          'PIN pelayanan hanya dapat diatur untuk role yang memiliki izin orders:create.',
           'ROLE_NOT_ALLOWED_FOR_POS_PIN'
         );
       }

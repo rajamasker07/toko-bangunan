@@ -62,6 +62,10 @@ export function getFriendlyErrorMessage(
     return 'Username atau kata sandi salah, atau sesi Anda telah berakhir.';
   }
 
+  if (code === 'ROLE_NOT_ALLOWED_FOR_POS_PIN' && rawMessage && !TECHNICAL_PATTERN.test(rawMessage)) {
+    return rawMessage;
+  }
+
   if (status === 403 || code === 'FORBIDDEN') {
     return 'Anda tidak memiliki izin untuk melakukan tindakan ini.';
   }

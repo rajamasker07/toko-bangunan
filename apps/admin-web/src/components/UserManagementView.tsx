@@ -60,6 +60,19 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ showToas
     }));
   }, [roles]);
 
+  const roleCanUsePosPin = useCallback(
+    (roleCode: string): boolean => {
+      const code = String(roleCode || '').toLowerCase();
+      if (code === 'owner') return true;
+      if (roles && roles.length > 0) {
+        const roleDef = roles.find((r) => String(r.code).toLowerCase() === code);
+        return Boolean(roleDef?.permissions?.includes('orders:create'));
+      }
+      return ['pelayanan', 'kasir', 'admin', 'owner'].includes(code);
+    },
+    [roles]
+  );
+
   // Filters & pagination
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -459,7 +472,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ showToas
                               Wajib Ganti Sandi
                             </span>
                           )}
-                          {['kasir', 'admin', 'owner'].includes(String(u.role).toLowerCase()) && (
+                          {roleCanUsePosPin(u.role) && (
                             <span
                               className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
                                 u.has_pin
@@ -540,7 +553,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ showToas
                             </button>
 
                             {/* Set / Reset PIN Pelayanan */}
-                            {['kasir', 'admin', 'owner'].includes(String(u.role).toLowerCase()) && (
+                            {roleCanUsePosPin(u.role) && (
                               <button
                                 type="button"
                                 onClick={() => openModal('set-pin', u)}
