@@ -681,6 +681,31 @@ export async function initializeDatabase() {
       );
     }
 
+    // 4c-ter. Backfill satu kali izin pesanan pelayanan (antrean P-...) untuk role 'pelayanan'
+    const rbacV3PelayananMigrated = await client.query(
+      `SELECT 1 FROM store_settings WHERE key = 'rbac_migration_v3_pelayanan_orders' LIMIT 1`
+    );
+    if (rbacV3PelayananMigrated.rowCount === 0) {
+      const pelayananRow = await client.query(
+        `SELECT id, permissions FROM roles WHERE LOWER(code) = 'pelayanan' LIMIT 1`
+      );
+      if ((pelayananRow.rowCount ?? 0) > 0) {
+        const existing: string[] = Array.isArray(pelayananRow.rows[0].permissions)
+          ? pelayananRow.rows[0].permissions
+          : [];
+        const merged = Array.from(new Set([...existing, ...DEFAULT_ROLE_PERMISSIONS.pelayanan]));
+        await client.query(
+          `UPDATE roles SET permissions = $1::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+          [JSON.stringify(merged), pelayananRow.rows[0].id]
+        );
+      }
+      await client.query(
+        `INSERT INTO store_settings (key, value, description)
+         VALUES ('rbac_migration_v3_pelayanan_orders', '{"migrated": true}'::jsonb, 'Backfill satu kali izin antrean pesanan pelayanan (P-...) ke role pelayanan')
+         ON CONFLICT (key) DO NOTHING`
+      );
+    }
+
     // 4d. Snapshot baseline harga awal untuk varian yang sudah ada jika price_history masih kosong
     const priceHistCount = await client.query('SELECT COUNT(*)::int AS count FROM price_history');
     if (priceHistCount.rows[0].count === 0) {
